@@ -129,6 +129,8 @@ Every suspension installs two kinds of wake-up:
 - A root-level ping is attached during render. If that render is restarted or abandoned, resolving the promise can still revive the suspended lanes.
 - A targeted boundary retry is recorded during render but attached only after commit, when the boundary fiber is known to be current.
 
+Wake-up listeners run through a native promise reaction in the async context where they were attached, including for custom thenables that invoke callbacks in the resolver’s context. Fulfillment and rejection both schedule one retry, without adopting the settlement value. Notification takes a microtask; it does not run synchronously inside the thenable’s resolver. This preserves the originating interaction context when the retry schedules work.
+
 If an inner Suspense fallback also suspends, the surviving outer boundary inherits the discarded inner boundary's retry promises. Resolving either the primary content or its fallback can then retry the outer boundary; listeners never target an uncommitted inner fiber. Error-boundary capture still discards retries from its failed subtree.
 
 A capturing boundary also takes over the data reads its discarded content was waiting on (reads that suspended or failed) and commits them with its fallback as its own data subscription. The waiting fallback therefore keeps those entries held, which is what keeps a push-only resource's watch open while it waits, and unmounting the fallback releases them so an abandoned load or watch can stop. A boundary drops those keys the next time it renders; if it suspends again, it takes over whatever its new attempt waits on. See [Watched Resources](./data.md#watched-resources).

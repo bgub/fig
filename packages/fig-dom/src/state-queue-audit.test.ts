@@ -416,3 +416,39 @@ it("retains attempted updates when an outer fallback discards an inner fallback"
   await waitForHostTurns();
   expect(container.textContent).toBe("2");
 });
+
+it("does not spin deferred work while hydration is suspended", async () => {
+  const gate = deferred<string>();
+  let renders = 0;
+  function App() {
+    renders += 1;
+    if (renders > 50) throw new Error("Hydration retries did not settle");
+    const value = useDeferredValue("ready", "loading");
+    readPromise(gate.promise);
+    return createElement("span", null, value);
+  }
+  const container = new FakeElement("root");
+  const span = new FakeElement("span");
+  span.appendChild(new FakeText("ready"));
+  container.appendChild(span);
+  const errors: unknown[] = [];
+  flushSync(() => {
+    roots.push(
+      hydrateRoot(container as unknown as Element, createElement(App), {
+        onRecoverableError(error) {
+          errors.push(error);
+        },
+      }),
+    );
+  });
+  await waitForHostTurns();
+  const suspendedRenders = renders;
+  await waitForHostTurns();
+  expect(renders).toBe(suspendedRenders);
+  expect(container.childNodes).toEqual([span]);
+  gate.resolve("ready");
+  await waitForHostTurns();
+  expect(errors).toEqual([]);
+  expect(container.childNodes).toEqual([span]);
+  expect(container.textContent).toBe("ready");
+});
