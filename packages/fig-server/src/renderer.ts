@@ -15,6 +15,7 @@ import {
   type ViewTransitionProps,
 } from "@bgub/fig";
 import {
+  attachThenableRetry,
   ACTIVITY_TEMPLATE_ATTRIBUTE,
   assetResourceFromHostProps,
   attachDataStore,
@@ -1299,7 +1300,7 @@ function spawnSuspendedTask(
 
   const task = createTask(node, forkFrame(frame, segment), childIndexBase);
   const ping = () => pingTask(task);
-  thenable.then(ping, ping);
+  attachThenableRetry(thenable, ping);
 }
 
 function pingTask(task: Task): void {
