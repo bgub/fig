@@ -1,4 +1,4 @@
-import { createElement, Fragment } from "@bgub/fig";
+import { createElement, Fragment, type FigNode, useState } from "@bgub/fig";
 import { describe, expect, it } from "vitest";
 import { createRoot, flushSync } from "./index.ts";
 import { FakeElement, installFakeDocument } from "./test-utils.ts";
@@ -6,6 +6,60 @@ import { FakeElement, installFakeDocument } from "./test-utils.ts";
 installFakeDocument();
 
 describe("@bgub/fig-dom reconciliation", () => {
+  it.each<[string, (show: boolean) => FigNode]>([
+    [
+      "positional children",
+      (show) =>
+        createElement(
+          "div",
+          null,
+          createElement("b", null, "head"),
+          show ? createElement("i", null, "new") : null,
+          createElement(Counter),
+        ),
+    ],
+    [
+      "a children array",
+      (show) =>
+        createElement("div", {
+          children: [
+            createElement("b", null, "head"),
+            show && createElement("i", null, "new"),
+            createElement(Counter),
+          ],
+        }),
+    ],
+    [
+      "a growing nested array",
+      (show) =>
+        createElement(
+          "div",
+          null,
+          [
+            createElement("b", { key: "head" }, "head"),
+            show ? createElement("i", { key: "new" }, "new") : null,
+          ],
+          createElement(Counter),
+        ),
+    ],
+  ])(
+    "keeps an unkeyed sibling's state when an empty child fills in (%s)",
+    (_label, view) => {
+      const container = new FakeElement("root");
+      const root = createRoot(container as unknown as Element);
+
+      flushSync(() => root.render(view(false)));
+      flushSync(() => bumpCounter!());
+      expect(container.textContent).toBe("headn=1");
+
+      flushSync(() => root.render(view(true)));
+      expect(container.textContent).toBe("headnewn=1");
+
+      flushSync(() => root.render(view(false)));
+      expect(container.textContent).toBe("headn=1");
+    },
+  );
+
   it("replaces text, elements, and empty children at the same position", () => {
     const container = new FakeElement("root");
     const root = createRoot(container as unknown as Element);
@@ -91,3 +145,11 @@ describe("@bgub/fig-dom reconciliation", () => {
     expect(main.textContent).toBe("C");
   });
 });
+
+let bumpCounter: (() => void) | null = null;
+
+function Counter() {
+  const [count, setCount] = useState(0);
+  bumpCounter = () => setCount((value) => value + 1);
+  return createElement("span", null, `n=${count}`);
+}

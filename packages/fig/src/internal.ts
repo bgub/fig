@@ -4,6 +4,7 @@
  * @module
  */
 export {
+  type ChildSlot,
   collectChildren,
   describeInvalidChild,
   invalidChildError,
