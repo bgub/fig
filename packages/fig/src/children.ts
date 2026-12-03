@@ -17,20 +17,39 @@ export type NormalizedChild =
   | PromiseLike<AwaitedFigNode>
   | string;
 
+/**
+ * Where an unkeyed child sat before normalization: its index in the
+ * children array, counting empty holes, or a dotted path for a child of a
+ * nested array. Reconciliation matches unkeyed children by slot, so a
+ * conditional sibling that renders nothing keeps the rest in place.
+ */
+export type ChildSlot = number | string;
+
 // Child normalization shared by the reconciler and the server renderer.
 // Adjacent text merging here MUST match on both sides: the server emits
 // merged text nodes into HTML, and hydration matches them against the
 // client's fiber children — divergence is a hydration mismatch.
+//
+// When `slots` is passed, it receives each normalized child's slot, unless
+// the children were already normalized; then it stays empty and each
+// child's slot is its index.
 /** Collect children. */
-export function collectChildren(node: FigNode): NormalizedChild[] {
-  if (Array.isArray(node)) return collectArrayChildren(node);
+export function collectChildren(
+  node: FigNode,
+  slots?: ChildSlot[],
+): NormalizedChild[] {
+  if (Array.isArray(node)) return collectArrayChildren(node, slots);
 
+  // A lone child's slot is 0, its index.
   const children: NormalizedChild[] = [];
-  collectChild(node, children);
+  collectChild(node, children, undefined, null, 0);
   return children;
 }
 
-function collectArrayChildren(children: FigNode[]): NormalizedChild[] {
+function collectArrayChildren(
+  children: FigNode[],
+  slots: ChildSlot[] | undefined,
+): NormalizedChild[] {
   let previousWasText = false;
   for (let index = 0; index < children.length; index += 1) {
     const child = children[index];
@@ -56,41 +75,74 @@ function collectArrayChildren(children: FigNode[]): NormalizedChild[] {
     }
 
     const normalized = children.slice(0, index) as NormalizedChild[];
+    if (slots !== undefined) {
+      for (let slot = 0; slot < index; slot += 1) slots.push(slot);
+    }
     for (; index < children.length; index += 1) {
-      collectChild(children[index], normalized);
+      collectChild(children[index], normalized, slots, null, index);
     }
     return normalized;
   }
   return children as NormalizedChild[];
 }
 
-function collectChild(node: FigNode, children: NormalizedChild[]): void {
+// A child's slot is `index` within the array at `path` (null at the top
+// level). Paths are only built for unkeyed children of nested arrays, so
+// keyed lists pay nothing for them.
+function collectChild(
+  node: FigNode,
+  children: NormalizedChild[],
+  slots: ChildSlot[] | undefined,
+  path: string | null,
+  index: number,
+): void {
   if (Array.isArray(node)) {
-    for (const child of node) collectChild(child, children);
+    const nested =
+      slots === undefined
+        ? null
+        : path === null
+          ? String(index)
+          : `${path}.${index}`;
+    for (let child = 0; child < node.length; child += 1) {
+      collectChild(node[child], children, slots, nested, child);
+    }
     return;
   }
 
   if (node === null || node === undefined || typeof node === "boolean") return;
 
   if (typeof node === "string" || typeof node === "number") {
-    appendTextChild(children, String(node));
+    appendTextChild(children, String(node), slots, path, index);
     return;
   }
 
   if (isValidElement(node) || isPortal(node)) {
     children.push(node);
+    // A keyed child is matched by key; its slot is never read.
+    slots?.push(node.key === null ? slotPath(path, index) : index);
     return;
   }
 
   if (isThenable(node)) {
     children.push(node);
+    slots?.push(slotPath(path, index));
     return;
   }
 
   throw invalidChildError(node);
 }
 
-function appendTextChild(children: NormalizedChild[], text: string): void {
+function slotPath(path: string | null, index: number): ChildSlot {
+  return path === null ? index : `${path}.${index}`;
+}
+
+function appendTextChild(
+  children: NormalizedChild[],
+  text: string,
+  slots: ChildSlot[] | undefined,
+  path: string | null,
+  index: number,
+): void {
   if (text === "") return;
 
   const previous = children.at(-1);
@@ -99,6 +151,7 @@ function appendTextChild(children: NormalizedChild[], text: string): void {
     children[children.length - 1] = `${previous}${text}`;
   } else {
     children.push(text);
+    slots?.push(slotPath(path, index));
   }
 }
 
