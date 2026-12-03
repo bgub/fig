@@ -28,6 +28,8 @@ Client and server rendering share the same normalization code. It:
 
 The internal union is `element | portal | thenable | string`.
 
+Removing empty children does not shift identity. An unkeyed child keeps the slot it had in its children array, counting `null`, booleans, `undefined`, and empty strings, so `{open && <Panel />}<Counter />` keeps `Counter`'s state when `Panel` appears. A nested array gives its children their own slots, like a Fragment in React, so an unkeyed sibling after a list keeps its state as the list grows. Merged text takes the slot of its first piece. Slots only affect matching: hydration, placement, and `useId` still use positions among the normalized children.
+
 A promise child gets its own fiber but adds no DOM wrapper. Pending promises suspend, fulfilled values render in that slot, and rejected or invalid values reach `ErrorBoundary`. Even an empty result keeps the slot so reconciliation and hydration agree about where it was.
 
 Promise identity is the slot's async identity. Server renderers retain the exact promise in their task, and Payload decoding produces stable promises. Client code must also preserve identity across retries:

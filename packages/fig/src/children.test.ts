@@ -1,5 +1,5 @@
 import { createElement } from "./element.ts";
-import { collectChildren } from "./children.ts";
+import { type ChildSlot, collectChildren } from "./children.ts";
 import { describe, expect, it } from "vitest";
 
 describe("child normalization", () => {
@@ -56,5 +56,25 @@ describe("child normalization", () => {
     });
 
     expect(collectChildren(element)).toEqual([element]);
+  });
+
+  it("reports each child's slot before empty children were removed", () => {
+    const a = createElement("a");
+    const b = createElement("b");
+    const c = createElement("c");
+    const slots: ChildSlot[] = [];
+
+    expect(
+      collectChildren([null, a, false, "x", 1, [b, undefined, c], ""], slots),
+    ).toEqual([a, "x1", b, c]);
+    expect(slots).toEqual([1, 3, "5.0", "5.2"]);
+  });
+
+  it("leaves slots empty when children were already normalized", () => {
+    const slots: ChildSlot[] = [];
+    const children = [createElement("a"), "text"];
+
+    expect(collectChildren(children, slots)).toBe(children);
+    expect(slots).toEqual([]);
   });
 });
