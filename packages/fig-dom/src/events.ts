@@ -559,20 +559,21 @@ function dispatchRootEvent(
   passive: boolean,
   event: Event,
 ): void {
-  const targetListenerTarget = listenerTargetFor(event.target);
-  if (targetListenerTarget !== listenerTarget) {
-    const targetRecord =
-      targetListenerTarget === null
-        ? null
-        : (containerRecords.get(targetListenerTarget) ?? null);
+  let current: unknown = event.target;
+  for (
+    ;
+    current !== null && current !== listenerTarget;
+    current = parentOf(current)
+  ) {
     if (
-      targetListenerTarget === root ||
-      targetRecord?.portalOwner?.root === root
+      current === root ||
+      (isContainer(current) &&
+        containerRecords.get(current)?.portalOwner?.root === root)
     ) {
       return;
     }
-    if (!targetWithinRoot(listenerTarget, event.target)) return;
   }
+  if (current === null) return;
   if (hydrateForEvent(root, type, event) === "blocked") return;
 
   const entries = extractDispatches(

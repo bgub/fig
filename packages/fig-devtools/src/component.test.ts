@@ -153,16 +153,21 @@ describe("FigDevtools panel", () => {
       return createElement("span", null, "Contexts read");
     }
 
+    const devtoolsContainer = document.createElement("aside");
+    const appContainer = document.createElement("div");
+    let appRoot: ReturnType<typeof createRoot> | null = null;
+    let devtoolsRoot: ReturnType<typeof createRoot> | null = null;
+
     try {
-      const devtoolsContainer = document.createElement("aside");
-      const appContainer = document.createElement("div");
       document.body.append(devtoolsContainer, appContainer);
 
       await act(() => {
-        createRoot(appContainer).render(createElement(ContextReader, null));
+        appRoot = createRoot(appContainer);
+        appRoot.render(createElement(ContextReader, null));
       });
       await act(() => {
-        createRoot(devtoolsContainer, { devtools: false }).render(
+        devtoolsRoot = createRoot(devtoolsContainer, { devtools: false });
+        devtoolsRoot.render(
           createElement(FigDevtools, { hook, placement: "sidebar" }),
         );
       });
@@ -184,6 +189,12 @@ describe("FigDevtools panel", () => {
         "Context",
       ]);
     } finally {
+      await act(() => {
+        devtoolsRoot?.unmount();
+        appRoot?.unmount();
+      });
+      devtoolsContainer.remove();
+      appContainer.remove();
       target[FIG_DEVTOOLS_HOOK_KEY] = previous;
     }
   });

@@ -329,6 +329,108 @@ describe("@bgub/fig-dom portals", () => {
     expect(calls).toEqual(["button", "parent"]);
   });
 
+  it("does not dispatch nested-root events twice when an outer portal targets an ancestor of the outer root", () => {
+    const calls: string[] = [];
+    const target = new FakeElement("portal-root");
+    const outerContainer = new FakeElement("outer-root");
+    target.appendChild(outerContainer);
+    const outerRoot = createRoot(outerContainer as unknown as Element);
+    let innerRoot: ReturnType<typeof createRoot> | null = null;
+
+    try {
+      flushSync(() =>
+        outerRoot.render(
+          createElement(
+            "main",
+            {
+              mix: [
+                on("click", () => calls.push("outer:capture"), {
+                  capture: true,
+                }),
+                on("click", () => calls.push("outer:bubble")),
+              ],
+            },
+            createElement("div", null),
+            createPortal(
+              createElement("aside", null, "Portal"),
+              portalTarget(target),
+            ),
+          ),
+        ),
+      );
+
+      const main = outerContainer.childNodes[0] as FakeElement;
+      const innerContainer = main.childNodes[0] as FakeElement;
+      const createdInnerRoot = createRoot(innerContainer as unknown as Element);
+      innerRoot = createdInnerRoot;
+
+      flushSync(() =>
+        createdInnerRoot.render(
+          createElement("button", {
+            mix: [on("click", () => calls.push("inner"))],
+          }),
+        ),
+      );
+
+      const button = innerContainer.childNodes[0] as FakeElement;
+      button.dispatch("click");
+
+      expect(calls).toEqual(["outer:capture", "inner", "outer:bubble"]);
+    } finally {
+      flushSync(() => innerRoot?.unmount());
+      flushSync(() => outerRoot.unmount());
+    }
+  });
+
+  it("does not dispatch nested-root events twice when the nested root lives inside a portal within the outer root", () => {
+    const calls: string[] = [];
+    const outerContainer = new FakeElement("outer-root");
+    const target = new FakeElement("portal-root");
+    outerContainer.appendChild(target);
+    const outerRoot = createRoot(outerContainer as unknown as Element);
+    let innerRoot: ReturnType<typeof createRoot> | null = null;
+
+    try {
+      flushSync(() =>
+        outerRoot.render(
+          createElement(
+            "main",
+            { mix: [on("click", () => calls.push("outer"))] },
+            createPortal(
+              createElement(
+                "section",
+                { mix: [on("click", () => calls.push("portal"))] },
+                createElement("div", null),
+              ),
+              portalTarget(target),
+            ),
+          ),
+        ),
+      );
+
+      const section = target.childNodes[0] as FakeElement;
+      const innerContainer = section.childNodes[0] as FakeElement;
+      const createdInnerRoot = createRoot(innerContainer as unknown as Element);
+      innerRoot = createdInnerRoot;
+
+      flushSync(() =>
+        createdInnerRoot.render(
+          createElement("button", {
+            mix: [on("click", () => calls.push("inner"))],
+          }),
+        ),
+      );
+
+      const button = innerContainer.childNodes[0] as FakeElement;
+      button.dispatch("click");
+
+      expect(calls).toEqual(["inner", "portal", "outer"]);
+    } finally {
+      flushSync(() => innerRoot?.unmount());
+      flushSync(() => outerRoot.unmount());
+    }
+  });
+
   it("removes portal content on unmount", () => {
     const container = new FakeElement("root");
     const target = new FakeElement("portal-root");

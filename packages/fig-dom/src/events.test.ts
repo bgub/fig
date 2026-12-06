@@ -600,6 +600,72 @@ describe("@bgub/fig-dom events", () => {
     },
   );
 
+  it("reports ancestor capture errors and continues into descendant capture and bubble", () => {
+    const container = new FakeElement("root");
+    const root = createRoot(container as unknown as Element);
+    const error = new Error("Capture failed");
+    const report = vi.fn();
+    const calls: string[] = [];
+    vi.stubGlobal("reportError", report);
+    try {
+      flushSync(() =>
+        root.render(
+          createElement(
+            "main",
+            {
+              mix: [
+                on(
+                  "click",
+                  () => {
+                    throw error;
+                  },
+                  { capture: true },
+                ),
+                on(
+                  "click",
+                  () => {
+                    calls.push("parent:capture");
+                  },
+                  { capture: true },
+                ),
+                on("click", () => {
+                  calls.push("parent:bubble");
+                }),
+              ],
+            },
+            createElement("button", {
+              mix: [
+                on(
+                  "click",
+                  () => {
+                    calls.push("child:capture");
+                  },
+                  { capture: true },
+                ),
+                on("click", () => {
+                  calls.push("child:bubble");
+                }),
+              ],
+            }),
+          ),
+        ),
+      );
+      const main = container.childNodes[0] as FakeElement;
+      const button = main.childNodes[0] as FakeElement;
+      expect(() => button.dispatch("click")).not.toThrow();
+      expect(report).toHaveBeenCalledExactlyOnceWith(error);
+      expect(calls).toEqual([
+        "parent:capture",
+        "child:capture",
+        "child:bubble",
+        "parent:bubble",
+      ]);
+    } finally {
+      flushSync(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("delegates the native bubbling focusin/focusout with Fig bubble semantics", () => {
     for (const type of ["focusin", "focusout"]) {
       const calls: string[] = [];
