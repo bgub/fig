@@ -30,6 +30,7 @@ import {
   type ViewTransitionProps,
 } from "@bgub/fig";
 import {
+  attachThenableRetry,
   type ChildSlot,
   collectChildren,
   attachDataStore,
@@ -5133,10 +5134,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     root.suspendedThenables.set(thenable, mergeLanes(previousLanes, lanes));
 
     if (previousLanes !== NoLanes) return;
-    thenable.then(
-      () => ping(root, thenable),
-      () => ping(root, thenable),
-    );
+    attachThenableRetry(thenable, () => ping(root, thenable));
   }
 
   function ping(root: R, thenable: object): void {
@@ -5426,7 +5424,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       attached.add(boundary);
 
       const retry = () => scheduleFiber(boundary, suspenseRetryLane(lanes));
-      thenable.then(retry, retry);
+      attachThenableRetry(thenable, retry);
     }
   }
 

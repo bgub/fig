@@ -15,6 +15,7 @@ import {
   type Props,
 } from "@bgub/fig";
 import {
+  attachThenableRetry,
   checkpointPayloadGraph,
   clientOnlyHostBehavior,
   createRendererDataStore,
@@ -339,7 +340,7 @@ function retryTask(request: PayloadRequest, task: Task): void {
       // this attempt's assets must ship now; the task still settles into id.
       flushFrameAssets(frame, task.id);
       const ping = () => pingTask(request, task);
-      error.then(ping, ping);
+      attachThenableRetry(error, ping);
       return;
     }
 
@@ -847,7 +848,7 @@ function outlineTask(
   );
 
   const ping = () => pingTask(request, task);
-  wakeable.then(ping, ping);
+  attachThenableRetry(wakeable, ping);
 
   return outline;
 }

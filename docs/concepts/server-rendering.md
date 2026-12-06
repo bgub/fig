@@ -4,6 +4,10 @@ Status: stable
 
 Fig's server renderer writes Web `ReadableStream`s, works across runtimes, and treats streaming and static output as two different semantics.
 
+## Retry Context
+
+HTML and Payload suspension retries preserve the async context in which their listeners were attached. A custom thenable resolved by another request must not move the retry into that request’s async context (including its `AsyncLocalStorage` stores). Listeners bridge through native promise reactions, so this works without importing a runtime-specific async-context API. Each listener schedules at most one retry, on fulfillment or rejection, and ignores the settlement value.
+
 ## Entry Points
 
 |          | Stream                   | Buffered string        |

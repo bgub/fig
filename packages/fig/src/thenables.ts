@@ -66,3 +66,39 @@ export function isThenable(value: unknown): value is Thenable {
 
   return "then" in value && typeof value.then === "function";
 }
+
+/** Schedules one retry in the async context where the listener is attached. */
+export function attachThenableRetry(
+  thenable: Thenable,
+  retry: () => void,
+): void {
+  // Native promises already capture the subscriber's async context in .then().
+  if (
+    thenable instanceof Promise &&
+    Object.getPrototypeOf(thenable) === Promise.prototype &&
+    thenable.constructor === Promise &&
+    thenable.then === Promise.prototype.then
+  ) {
+    try {
+      void thenable.then(retry, retry);
+      return;
+    } catch {
+      // Fall through for non-Promise receivers inheriting Promise.prototype.
+    }
+  }
+  // Custom thenables invoke listeners in the resolver's context. Native
+  // promise reactions capture the subscriber's context instead, preserving
+  // request-local values on servers and interaction attribution in browsers.
+  let resolve = () => {};
+  const settled = new Promise<void>((resolvePromise) => {
+    resolve = resolvePromise;
+  });
+  void settled.then(retry);
+  // Ignore the value: adopting a nested thenable could delay the retry forever.
+  const settle = () => resolve();
+  try {
+    thenable.then(settle, settle);
+  } catch {
+    settle();
+  }
+}

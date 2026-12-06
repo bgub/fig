@@ -183,7 +183,7 @@
     {
       "name": "Fig DOM createRoot without View Transitions",
       "path": "scripts/size-fixtures/fig-dom-base.mjs",
-      "limit": "29.9 kB"
+      "limit": "30 kB"
     },
     {
       "name": "Fig DOM createRoot with View Transitions",

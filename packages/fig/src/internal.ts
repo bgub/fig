@@ -170,6 +170,7 @@ export {
   VIEW_TRANSITION_TIMEOUT_MS,
 } from "./suspense-protocol.ts";
 export {
+  attachThenableRetry,
   isThenable,
   readThenable,
   type Thenable,

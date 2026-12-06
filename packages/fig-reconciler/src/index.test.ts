@@ -1,3 +1,5 @@
+/// <reference types="node" />
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   Activity,
   assets,
@@ -214,6 +216,126 @@ afterEach(() => {
 });
 
 describe("reconciler", () => {
+  it.each([
+    [false, false],
+    [false, true],
+    [true, false],
+    [true, true],
+  ])(
+    "retries a deferred placeholder independently of the final value (early ping: %s, boundary: %s)",
+    async (earlyPing, withBoundary) => {
+      const initial = deferred<string>();
+      const final = deferred<string>();
+      const { createRoot, flushSync } = createRenderer(host);
+      const container = new TestElement("root");
+      const root = createRoot(container);
+      let renders = 0;
+      function App() {
+        renders += 1;
+        if (renders > 50) throw new Error("Deferred retries did not settle");
+        const value = useDeferredValue(final.promise, initial.promise);
+        return createElement("span", null, readPromise(value));
+      }
+      const app = createElement(App);
+      flushSync(() =>
+        root.render(
+          withBoundary
+            ? createElement(Suspense, { fallback: "Loading" }, app)
+            : app,
+        ),
+      );
+      if (!earlyPing) await waitForHostTurns();
+      initial.resolve("Initial");
+      await waitForHostTurns();
+      expect(container.textContent).toBe("Initial");
+      const suspendedRenders = renders;
+      await waitForHostTurns();
+      expect(renders).toBe(suspendedRenders);
+      final.resolve("Final");
+      await waitForHostTurns();
+      expect(container.textContent).toBe("Final");
+      flushSync(() => root.unmount());
+    },
+  );
+
+  it("keeps a committed mount placeholder until the final value is ready", async () => {
+    const final = deferred<string>();
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+    function App({ initial }: { initial?: string }) {
+      const value = useDeferredValue<string | Promise<string> | undefined>(
+        final.promise,
+        initial,
+      );
+      return createElement(
+        "span",
+        null,
+        typeof value === "string" || value === undefined
+          ? value
+          : readPromise(value),
+      );
+    }
+    flushSync(() => root.render(createElement(App, { initial: "Initial" })));
+    expect(container.textContent).toBe("Initial");
+    await waitForHostTurns();
+    flushSync(() => root.render(createElement(App, { initial: "Changed" })));
+    expect(container.textContent).toBe("Initial");
+    flushSync(() => root.render(createElement(App)));
+    expect(container.textContent).toBe("Initial");
+    final.resolve("Final");
+    await waitForHostTurns();
+    expect(container.textContent).toBe("Final");
+    flushSync(() => root.render(createElement(App, { initial: "Late" })));
+    expect(container.textContent).toBe("Final");
+    flushSync(() => root.unmount());
+  });
+
+  it.each([false, true])(
+    "preserves retry context with a committed boundary: %s",
+    async (withBoundary) => {
+      const storage = new AsyncLocalStorage<string>();
+      const callbacks: Array<() => void> = [];
+      const wakeable = {
+        // oxlint-disable-next-line unicorn/no-thenable -- exercises synchronous custom thenable notifications
+        then(resolve: () => void) {
+          callbacks.push(resolve);
+        },
+      };
+      let ready = false;
+      const seen: Array<string | undefined> = [];
+      const { createRoot, flushSync } = createRenderer(host);
+      const container = new TestElement("root");
+      const root = createRoot(container);
+      function Child() {
+        seen.push(storage.getStore());
+        if (!ready) throw wakeable;
+        return createElement("span", null, storage.getStore());
+      }
+      const child = createElement(Child);
+      storage.run("interaction-A", () =>
+        flushSync(() =>
+          root.render(
+            withBoundary
+              ? createElement(Suspense, { fallback: "Loading" }, child)
+              : child,
+          ),
+        ),
+      );
+      await waitForHostTurns();
+      seen.length = 0;
+      storage.run("response-B", () => {
+        ready = true;
+        callbacks.forEach((callback) => callback());
+      });
+      await waitForHostTurns();
+      expect(container.textContent).toBe("interaction-A");
+      expect(seen.length).toBeGreaterThan(0);
+      expect(seen.every((context) => context === "interaction-A")).toBe(true);
+      flushSync(() => root.unmount());
+    },
+  );
+
   it("does not expose a pending root transition during an urgent child update", async () => {
     const { createRoot, flushSync } = createRenderer(host);
     const container = new TestElement("root");
