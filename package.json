@@ -42,7 +42,7 @@
     },
     {
       "path": "packages/fig-dom/dist/index.js",
-      "limit": "39.6 kB"
+      "limit": "39.7 kB"
     },
     {
       "path": "packages/fig-headless/dist/accordion.js",

@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createElement, useState } from "@bgub/fig";
+import { createContext, createElement, readContext, useState } from "@bgub/fig";
 import { createRoot } from "@bgub/fig-dom";
 import { act } from "@bgub/fig-dom/test-utils";
 import { describe, expect, it } from "vitest";
@@ -134,6 +134,55 @@ describe("FigDevtools panel", () => {
       const panelText = devtoolsContainer.textContent ?? "";
       expect(panelText).not.toContain("Render a Fig root.");
       expect(panelText).toContain("Counter");
+    } finally {
+      target[FIG_DEVTOOLS_HOOK_KEY] = previous;
+    }
+  });
+
+  it("renders multiple anonymous context dependencies", async () => {
+    const hook = createFigDevtoolsGlobalHook();
+    const target = globalThis as FigDevtoolsGlobalTarget;
+    const previous = target[FIG_DEVTOOLS_HOOK_KEY];
+    target[FIG_DEVTOOLS_HOOK_KEY] = hook;
+    const FirstContext = createContext("first");
+    const SecondContext = createContext("second");
+
+    function ContextReader() {
+      readContext(FirstContext);
+      readContext(SecondContext);
+      return createElement("span", null, "Contexts read");
+    }
+
+    try {
+      const devtoolsContainer = document.createElement("aside");
+      const appContainer = document.createElement("div");
+      document.body.append(devtoolsContainer, appContainer);
+
+      await act(() => {
+        createRoot(appContainer).render(createElement(ContextReader, null));
+      });
+      await act(() => {
+        createRoot(devtoolsContainer, { devtools: false }).render(
+          createElement(FigDevtools, { hook, placement: "sidebar" }),
+        );
+      });
+
+      const readerButton = Array.from(
+        devtoolsContainer.querySelectorAll<HTMLButtonElement>(
+          ".fig-devtools__tree-button",
+        ),
+      ).find((button) => button.textContent?.includes("ContextReader"));
+      expect(readerButton).toBeDefined();
+      await act(() => readerButton?.click());
+
+      const contextChips = devtoolsContainer.querySelectorAll(
+        ".fig-devtools__value-chip",
+      );
+      expect(contextChips).toHaveLength(2);
+      expect(Array.from(contextChips, (chip) => chip.textContent)).toEqual([
+        "Context",
+        "Context",
+      ]);
     } finally {
       target[FIG_DEVTOOLS_HOOK_KEY] = previous;
     }
