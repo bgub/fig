@@ -1,3 +1,21 @@
+## @bgub/fig-dom@2.2.2
+
+### Fix ancestor-portal event deduplication and delegated handler error isolation
+
+- DOM events are no longer dispatched twice when a portal target contains its own Fig root.
+- Delegated event handler errors now report globally via `reportError` (matching native listener semantics) without interrupting remaining listeners or aborting event replay.
+
+### Preserve async context across Suspense retries
+
+Keep HTML and Payload retries in their originating request context when custom
+thenables settle inside a different request. Client root pings and committed
+boundary retries also preserve the context where their listeners were attached,
+so scheduling retains the originating interaction attribution.
+
+Retry notifications now pass through a native promise reaction, including for
+synchronously notifying thenables. Fulfillment and rejection each wake a listener
+at most once without adopting the settlement value.
+
 ## @bgub/fig-dom@2.2.0
 
 ### Stream transfer dependencies after the reveal
