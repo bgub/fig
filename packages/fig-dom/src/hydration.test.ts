@@ -13,7 +13,7 @@ import {
 } from "@bgub/fig/internal";
 import { prerender, renderToHtml } from "@bgub/fig-server";
 import type { DehydratedSuspenseBoundary } from "@bgub/fig-reconciler";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { type Bind, createRoot, flushSync, hydrateRoot, on } from "./index.ts";
 import { hydrateElement } from "./props.ts";
 import {
@@ -1815,6 +1815,79 @@ describe("@bgub/fig-dom hydration", () => {
     // must not drop the replayed handlers, and handler-visible reads of
     // event.cancelBubble must reflect the replay, not the spent dispatch.
     expect(calls).toEqual(["replayed:false"]);
+  });
+
+  it("reports replayed handler errors without aborting remaining phases or queued events", async () => {
+    const first = suspenseDom("pending", "button", "LoadingA");
+    const second = suspenseDom("pending", "button", "LoadingB");
+    second.start.data = "fig:suspense:pending:1";
+    const container = new FakeElement("root");
+    const error = new Error("Replay handler failed");
+    const report = vi.fn();
+    const calls: string[] = [];
+
+    for (const boundary of [first, second]) {
+      container.appendChild(boundary.start);
+      if (boundary.placeholder !== null) {
+        container.appendChild(boundary.placeholder);
+      }
+      container.appendChild(boundary.content);
+      container.appendChild(boundary.end);
+    }
+
+    vi.stubGlobal("reportError", report);
+    let root: ReturnType<typeof hydrateRoot> | null = null;
+    try {
+      root = flushSync(() =>
+        hydrateRoot(container as unknown as Element, [
+          createElement(
+            Suspense,
+            { fallback: createElement("button", null, "LoadingA"), key: "a" },
+            createElement(
+              "button",
+              {
+                mix: [
+                  on(
+                    "click",
+                    () => {
+                      throw error;
+                    },
+                    { capture: true },
+                  ),
+                  on("click", () => calls.push("first:bubble")),
+                ],
+              },
+              "ClientA",
+            ),
+          ),
+          createElement(
+            Suspense,
+            { fallback: createElement("button", null, "LoadingB"), key: "b" },
+            createElement(
+              "button",
+              { mix: [on("click", () => calls.push("second:click"))] },
+              "ClientB",
+            ),
+          ),
+        ]),
+      );
+
+      first.content.dispatch("click");
+      second.content.dispatch("click");
+      expect(calls).toEqual([]);
+
+      first.content.textContent = "ClientA";
+      completePendingBoundary(container, first);
+      second.content.textContent = "ClientB";
+      completePendingBoundary(container, second);
+      await waitForHostTurns();
+
+      expect(report).toHaveBeenCalledExactlyOnceWith(error);
+      expect(calls).toEqual(["first:bubble", "second:click"]);
+    } finally {
+      flushSync(() => root?.unmount());
+      vi.unstubAllGlobals();
+    }
   });
 
   it("honors legacy cancelBubble assignment during replay", async () => {

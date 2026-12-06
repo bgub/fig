@@ -1033,8 +1033,12 @@ function contextSection(items: string[]): FigNode | null {
     h(
       "div",
       { class: "fig-devtools__chips" },
-      items.map((name) =>
-        h("span", { class: "fig-devtools__value-chip", key: name }, name),
+      items.map((name, index) =>
+        h(
+          "span",
+          { class: "fig-devtools__value-chip", key: `${index}:${name}` },
+          name,
+        ),
       ),
     ),
   );

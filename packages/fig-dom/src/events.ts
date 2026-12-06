@@ -559,15 +559,21 @@ function dispatchRootEvent(
   passive: boolean,
   event: Event,
 ): void {
-  const targetListenerTarget = listenerTargetFor(event.target);
-  if (targetListenerTarget !== listenerTarget) {
-    const targetRecord =
-      targetListenerTarget === null
-        ? null
-        : (containerRecords.get(targetListenerTarget) ?? null);
-    if (targetRecord?.portalOwner?.root === root) return;
-    if (!targetWithinRoot(listenerTarget, event.target)) return;
+  let current: unknown = event.target;
+  for (
+    ;
+    current !== null && current !== listenerTarget;
+    current = parentOf(current)
+  ) {
+    if (
+      current === root ||
+      (isContainer(current) &&
+        containerRecords.get(current)?.portalOwner?.root === root)
+    ) {
+      return;
+    }
   }
+  if (current === null) return;
   if (hydrateForEvent(root, type, event) === "blocked") return;
 
   const entries = extractDispatches(
@@ -748,6 +754,10 @@ function invokeDispatches(
 
     try {
       dispatchEventSlot(entry, event);
+    } catch (error) {
+      // A delegated callback is a native listener: reporting its error must
+      // not stop other listeners or turn event replay into a render failure.
+      reportHandlerError(error);
     } finally {
       // A slot detached mid-dispatch still ran — it was subscribed when the
       // event fired — but its signal must end aborted per the abort-on-removal
@@ -758,6 +768,14 @@ function invokeDispatches(
       }
     }
   }
+}
+
+function reportHandlerError(error: unknown): void {
+  if (typeof reportError === "function") reportError(error);
+  else
+    setTimeout(() => {
+      throw error;
+    });
 }
 
 function dispatchEventSlot(entry: DispatchEntry, event: Event): void {
