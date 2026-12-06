@@ -144,6 +144,9 @@ export function createStaticDispatcher(
           : initialState;
       return [value, rejectUpdate];
     },
+    useOptimistic<S>(value: S): [S, StateSetter<S>] {
+      return [value, rejectUpdate];
+    },
     useActionState<S, Args extends unknown[]>(
       _action: ActionStateAction<S, Args>,
       initialState: S,

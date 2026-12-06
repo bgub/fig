@@ -18,6 +18,7 @@ export const ExternalStoreHook = 7;
 export const MemoHook = 8;
 export const TransitionHook = 9;
 export const StableEventHook = 10;
+export const OptimisticHook = 11;
 
 export type HookKind = number;
 
@@ -33,6 +34,7 @@ export const hookKindNames = [
   "memo",
   "transition",
   "stable-event",
+  "optimistic",
 ] as const;
 
 export function isEffectHook(kind: HookKind): boolean {

@@ -97,6 +97,7 @@ export {
   useId,
   useDeferredValue,
   useMemo,
+  useOptimistic,
   useReactive,
   useStableEvent,
   useState,

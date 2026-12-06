@@ -45,6 +45,7 @@ export type BrowserRenderReason = string | (() => unknown);
 /** Describes render dispatcher. */
 export interface RenderDispatcher {
   useState<S>(initialState: S | (() => S)): [S, StateSetter<S>];
+  useOptimistic<S>(value: S): [S, StateSetter<S>];
   useActionState<S, Args extends unknown[]>(
     action: ActionStateAction<S, Args>,
     initialState: S,
@@ -97,6 +98,18 @@ let currentDispatcher: RenderDispatcher | null = null;
 /** Returns state. */
 export function useState<S>(initialState: S | (() => S)): [S, StateSetter<S>] {
   return resolveDispatcher().useState(initialState);
+}
+
+/**
+ * Projects an optimistic overlay onto `value` while a transition or action is
+ * in flight. Updates scheduled through the returned setter apply immediately
+ * and replay on top of the latest committed `value` until their owning
+ * transition commits, aborts, or is superseded.
+ *
+ * Optimistic updates must occur inside a transition or action scope.
+ */
+export function useOptimistic<S>(value: S): [S, StateSetter<S>] {
+  return resolveDispatcher().useOptimistic(value);
 }
 
 /**
