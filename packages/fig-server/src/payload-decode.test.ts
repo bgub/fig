@@ -15,6 +15,7 @@ import {
   readPromise,
   stylesheet,
   Suspense,
+  useOptimistic,
   useState,
 } from "@bgub/fig";
 import { readThenable, setCurrentDispatcher } from "@bgub/fig/internal";
@@ -544,6 +545,17 @@ describe("renderToPayloadStream → decodePayloadStream", () => {
 
     await expect(decode).rejects.toThrow(
       "useState cannot be used during payload render: serialized components are render-only.",
+    );
+
+    function Optimistic() {
+      const [value] = useOptimistic("initial");
+      return createElement("span", null, value);
+    }
+
+    await expect(
+      decodeRender(createElement(Optimistic, null)).decode,
+    ).rejects.toThrow(
+      "useOptimistic cannot be used during payload render: serialized components are render-only.",
     );
   });
 });

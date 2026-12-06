@@ -121,6 +121,29 @@ Actions are last-run-wins. Saved runners invoked after unmount or while hidden r
 
 Prefer returning the next action state rather than scheduling it through a separate setter. The returned value retains its transition lane even when unrelated async transitions are pending. The action signal retires on settlement, while `isPending` can remain true until that value commits (for example, if rendering it suspends). Actions receive no `update` handle; use `useTransition` when a workflow needs explicit ownership of several post-`await` setters.
 
+## Optimistic State
+
+`useOptimistic(value)` returns `[optimisticValue, setOptimistic]` using the same `StateSetter<S>` contract as `useState` (no separate reducer overload). Calling `setOptimistic` inside a `transition()`, `useTransition()`, or `useActionState()` scope renders the optimistic overlay immediately at sync priority and replays updater functions on top of the latest committed `value` while that transition is in flight.
+
+```tsx
+const [committed, submit, isPending] = useActionState(
+  async (_prev, formData: FormData, signal) => {
+    const name = String(formData.get("name") ?? "");
+    setOptimistic({ name });
+    return await saveName({ data: formData, signal });
+  },
+  initialState,
+);
+const [state, setOptimistic] = useOptimistic(committed);
+```
+
+Each optimistic update belongs to its owning transition scope:
+
+- It stays visible until that transition commits—including while a settling transition is suspended under an already-revealed Suspense boundary—then drops atomically with the committed state.
+- If the transition settles without changing state, fails, is superseded by a newer run, or is retired when an enclosing `Activity` hides, the optimistic overlay reverts automatically.
+- Multiple concurrent transitions targeting the same hook drop independently as each one settles, rebasing remaining updaters onto newly committed values.
+- Calling `setOptimistic` outside a transition or action throws in development and is ignored in production. Server HTML rendering returns `value` unchanged; Payload rendering rejects `useOptimistic` in development alongside other client-only hooks.
+
 ## Other Hooks
 
 - `useMemo` and `useCallback` preserve values and callback identities.

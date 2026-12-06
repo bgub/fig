@@ -25,6 +25,7 @@ import {
   useId,
   useDeferredValue,
   useMemo,
+  useOptimistic,
   useState,
   useTransition,
   ViewTransition,
@@ -583,6 +584,9 @@ describe("@bgub/fig", () => {
 
   it("throws when hooks are called outside render", () => {
     expect(() => useState(0)).toThrow(
+      "Hooks can only be called while rendering a component.",
+    );
+    expect(() => useOptimistic("value")).toThrow(
       "Hooks can only be called while rendering a component.",
     );
     expect(() =>

@@ -385,18 +385,38 @@ export function getLaneSchedulerPriority(lane: Lane): PriorityLevel {
   return IdlePriority;
 }
 
+export interface ActiveTransitionScope {
+  lane: Lane;
+  signal: AbortSignal;
+  // Set true when a transition is cancelled/superseded/hidden rather than
+  // settled normally, so optimistic overlays drop immediately on DefaultLane
+  // instead of waiting for a transition lane that will never commit state.
+  cancelled: boolean;
+}
+
+let activeTransitionScope: ActiveTransitionScope | null = null;
+
+export function currentTransitionScope(): ActiveTransitionScope | null {
+  return activeTransitionScope;
+}
+
 export function requestUpdateLane(): Lane {
   return currentUpdateLane;
 }
 
 export function runWithPriority<T>(lane: Lane, callback: () => T): T {
   const previousLane = currentUpdateLane;
+  const previousScope = activeTransitionScope;
   currentUpdateLane = lane;
+  if (!includesSomeLane(AllTransitionLanes, lane)) {
+    activeTransitionScope = null;
+  }
 
   try {
     return callback();
   } finally {
     currentUpdateLane = previousLane;
+    activeTransitionScope = previousScope;
   }
 }
 
@@ -415,6 +435,11 @@ export function runWithTransitionLane<T>(
   callback: TransitionCallback<T>,
   options?: TransitionOptions,
   controller = new AbortController(),
+  scope: ActiveTransitionScope = {
+    lane,
+    signal: controller.signal,
+    cancelled: false,
+  },
 ): T {
   const release = transitionOptionsHooks.retain?.(lane, options);
   if (release !== undefined) {
@@ -423,7 +448,16 @@ export function runWithTransitionLane<T>(
   }
   return runTransitionScope(
     callback,
-    (run) => runWithPriority(lane, run),
+    (run) =>
+      runWithPriority(lane, () => {
+        const previousScope = activeTransitionScope;
+        activeTransitionScope = scope;
+        try {
+          return run();
+        } finally {
+          activeTransitionScope = previousScope;
+        }
+      }),
     controller,
   );
 }

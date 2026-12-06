@@ -438,6 +438,7 @@ function createPayloadDispatcher(frame: RenderFrame): RenderDispatcher {
       );
     };
     dispatcher.useState = throwClientApi("useState");
+    dispatcher.useOptimistic = throwClientApi("useOptimistic");
     dispatcher.useActionState = throwClientApi("useActionState");
     dispatcher.useTransition = throwClientApi("useTransition");
     dispatcher.useStableEvent = throwClientApi("useStableEvent");
