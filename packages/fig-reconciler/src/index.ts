@@ -30,6 +30,7 @@ import {
   type ViewTransitionProps,
 } from "@bgub/fig";
 import {
+  type ChildSlot,
   collectChildren,
   attachDataStore,
   dataResourceKeysForError,
@@ -756,7 +757,11 @@ interface Fiber<
   return: Fiber<Container, Instance, TextInstance> | null;
   child: Fiber<Container, Instance, TextInstance> | null;
   sibling: Fiber<Container, Instance, TextInstance> | null;
+  // Position among the parent's normalized children (placement, useId).
   index: number;
+  // Identity of an unkeyed child: its position before empty children were
+  // removed (see ChildSlot).
+  slot: ChildSlot;
   alternate: Fiber<Container, Instance, TextInstance> | null;
   flags: Flag;
   subtreeFlags: Flag;
@@ -3634,7 +3639,11 @@ export function createRenderer<Container, Instance, TextInstance>(
     forcePlacement: boolean,
     root = rootOf(parent),
   ): void {
-    const nextChildren = collectChildren(children);
+    // Reconcile never re-enters itself, so one scratch array serves every
+    // call. Empty means each child's slot is its index.
+    const slots = childSlots;
+    if (slots.length !== 0) slots.length = 0;
+    const nextChildren = collectChildren(children, slots);
     const seenKeys = __DEV__ ? new Set<string>() : null;
 
     parent.child = null;
@@ -3651,13 +3660,17 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     for (; old !== null && index < nextChildren.length; index += 1) {
       const child = nextChildren[index];
-      if (!sameChildKey(old, child, index) || !sameType(old, child)) {
+      if (
+        !sameChildKey(old, child, slotAt(slots, index)) ||
+        !sameType(old, child)
+      ) {
         break;
       }
       validateChildKey(child, seenKeys);
 
       const next = createWorkInProgress(old, propsFor(child));
       next.index = index;
+      next.slot = slotAt(slots, index);
       next.return = parent;
 
       if (forcePlacement) {
@@ -3682,6 +3695,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         if (next === null) continue;
 
         next.index = index;
+        next.slot = slotAt(slots, index);
         next.return = parent;
         if (!isHydratingNewTree) next.flags |= PlacementFlag;
         previous = appendChild(parent, previous, next);
@@ -3689,16 +3703,21 @@ export function createRenderer<Container, Instance, TextInstance>(
       return;
     }
 
-    const existing = new Map<string | number, F>();
+    // Explicit keys and implicit slots are separate namespaces: key "1" and
+    // slot 1 never match each other.
+    const keyed = new Map<string, F>();
+    const unkeyed = new Map<ChildSlot, F>();
     for (; old !== null; old = old.sibling) {
-      existing.set(old.key === null ? old.index : String(old.key), old);
+      if (old.key === null) unkeyed.set(old.slot, old);
+      else keyed.set(String(old.key), old);
     }
 
     for (; index < nextChildren.length; index += 1) {
       const child = nextChildren[index];
       validateChildKey(child, seenKeys);
-      const key = childExplicitKey(child) ?? index;
-      const matched = existing.get(key);
+      const key = childExplicitKey(child);
+      const slot = slotAt(slots, index);
+      const matched = key === null ? unkeyed.get(slot) : keyed.get(key);
       const canReuse = matched !== undefined && sameType(matched, child);
       const next = canReuse
         ? createWorkInProgress(matched, propsFor(child))
@@ -3707,10 +3726,12 @@ export function createRenderer<Container, Instance, TextInstance>(
       if (next === null) continue;
 
       next.index = index;
+      next.slot = slot;
       next.return = parent;
 
       if (canReuse) {
-        existing.delete(key);
+        if (key === null) unkeyed.delete(slot);
+        else keyed.delete(key);
         if (forcePlacement || matched.index < lastPlacedIndex) {
           next.flags |= PlacementFlag;
         } else {
@@ -3724,12 +3745,8 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
 
     // Preserve the existing keyed-before-unkeyed cleanup order.
-    for (const child of existing.values()) {
-      if (child.key !== null) appendDeletion(parent, child);
-    }
-    for (const child of existing.values()) {
-      if (child.key === null) appendDeletion(parent, child);
-    }
+    for (const child of keyed.values()) appendDeletion(parent, child);
+    for (const child of unkeyed.values()) appendDeletion(parent, child);
   }
 
   function appendDeletions(parent: F, firstChild: F | null): void {
@@ -5550,6 +5567,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     next.child = null;
     next.sibling = null;
     next.index = current.index;
+    next.slot = current.slot;
     // Exactly the host identity bits survive the clone, in both directions:
     // - HoistedStaticFlag MUST carry. It is set once, when the instance is
     //   resolved, and never re-derived; a clone without it would misroute
@@ -5650,6 +5668,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       child: null,
       sibling: null,
       index: 0,
+      slot: 0,
       alternate: null,
       flags: NoFlags,
       subtreeFlags: NoFlags,
@@ -6718,14 +6737,20 @@ function validateChildKey(
   seenKeys.add(key);
 }
 
+const childSlots: ChildSlot[] = [];
+
+function slotAt(slots: ChildSlot[], index: number): ChildSlot {
+  return slots.length === 0 ? index : slots[index];
+}
+
 function sameChildKey<Container, Instance, TextInstance>(
   fiber: Fiber<Container, Instance, TextInstance>,
   child: NormalizedChild,
-  index: number,
+  slot: ChildSlot,
 ): boolean {
   const key = childExplicitKey(child);
   return key === null
-    ? fiber.key === null && fiber.index === index
+    ? fiber.key === null && fiber.slot === slot
     : fiber.key !== null && String(fiber.key) === key;
 }
 
