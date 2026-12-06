@@ -306,9 +306,6 @@ importers:
       '@bgub/fig-tanstack-start':
         specifier: workspace:*
         version: link:../../packages/fig-tanstack-start
-      '@tanstack/devtools':
-        specifier: 'catalog:'
-        version: 0.15.0(csstype@3.2.3)
       '@tanstack/history':
         specifier: 'catalog:'
         version: 1.162.5
@@ -325,6 +322,9 @@ importers:
       '@tailwindcss/vite':
         specifier: 4.3.3
         version: 4.3.3(vite@8.2.4(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0))
+      '@tanstack/devtools':
+        specifier: 'catalog:'
+        version: 0.15.0(csstype@3.2.3)
       '@types/node':
         specifier: catalog:node24
         version: 24.13.3
