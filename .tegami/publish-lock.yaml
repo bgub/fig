@@ -1,31 +1,44 @@
 core:changelogs:
-  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n  \"@bgub/fig-server\":\n    type: patch\n---\n\n## Stream shell dependencies after the shell\n\nThe shell's reads now get the same treatment as a streamed Suspense\nboundary's. Their opted-in `transfer` dependencies, such as a TanStack DB\ncollection behind a live query, follow the shell in a `d` operation instead\nof riding in `takeData()`'s snapshot. The renderer writes their markers\nahead of the shell, first in `<head>` for a document, so the browser holds\nthose loads until the forms arrive or the document finishes loading. A page\nthat awaits a query in its route loader, with no Suspense boundary, now\nhydrates from the query's rows before the collection's rows download.\n\n`takeData()` no longer returns those dependency keys; `hydrateRoot` applies\nthem from the stream. `streamData: false` and prerendering are unchanged.\n"
-    filename: defer-shell-dependencies.md
+  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Keep sibling state when a conditional child appears\n\nAn unkeyed child now keeps its identity when an earlier sibling switches\nbetween rendering nothing and rendering something. `{open && <Panel />}<Counter />`\nno longer remounts `Counter`, and an unkeyed sibling after a growing array\nkeeps its state. This matches React.\n"
+    filename: child-slot-identity.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n  \"@bgub/fig-server\":\n    type: patch\n---\n\n## Preserve async context across Suspense retries\n\nKeep HTML and Payload retries in their originating request context when custom\nthenables settle inside a different request. Client root pings and committed\nboundary retries also preserve the context where their listeners were attached,\nso scheduling retains the originating interaction attribution.\n\nRetry notifications now pass through a native promise reaction, including for\nsynchronously notifying thenables. Fulfillment and rejection each wake a listener\nat most once without adopting the settlement value.\n"
+    filename: preserve-retry-context.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## Fix ancestor-portal event deduplication and delegated handler error isolation\n\n- DOM events are no longer dispatched twice when a portal target contains its own Fig root.\n- Delegated event handler errors now report globally via `reportError` (matching native listener semantics) without interrupting remaining listeners or aborting event replay.\n"
+    filename: events-and-devtools-fixes.md
     v: 0.0.0
 core:packages:
   - changelogIds:
-      - defer-shell-dependencies.md
+      - child-slot-identity.md
+      - preserve-retry-context.md
     id: npm:@bgub/fig
     updated: true
-  - id: npm:@bgub/fig-dom
+  - changelogIds:
+      - events-and-devtools-fixes.md
+      - preserve-retry-context.md
+    id: npm:@bgub/fig-dom
     updated: true
   - id: npm:@bgub/fig-headless
     updated: false
-  - id: npm:@bgub/fig-reconciler
+  - changelogIds:
+      - child-slot-identity.md
+      - preserve-retry-context.md
+    id: npm:@bgub/fig-reconciler
     updated: true
   - id: npm:@bgub/fig-refresh
     updated: false
   - changelogIds:
-      - defer-shell-dependencies.md
+      - preserve-retry-context.md
     id: npm:@bgub/fig-server
     updated: true
   - id: npm:@bgub/fig-tanstack-db
     updated: false
   - id: npm:@bgub/fig-tanstack-router
     updated: false
-  - id: npm:@bgub/fig-vite
-    updated: false
   - id: npm:@bgub/fig-tanstack-start
+    updated: false
+  - id: npm:@bgub/fig-vite
     updated: false
 npm:packages:
   - distTag: latest
@@ -45,9 +58,9 @@ npm:packages:
   - distTag: latest
     id: npm:@bgub/fig-tanstack-router
   - distTag: latest
-    id: npm:@bgub/fig-vite
-  - distTag: latest
     id: npm:@bgub/fig-tanstack-start
+  - distTag: latest
+    id: npm:@bgub/fig-vite
   - id: npm:@bgub/fig-demo-client
   - id: npm:@bgub/fig-demo-payload
   - id: npm:@bgub/fig-demo-ssr

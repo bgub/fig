@@ -1,3 +1,23 @@
+## @bgub/fig-reconciler@2.2.2
+
+### Keep sibling state when a conditional child appears
+
+An unkeyed child now keeps its identity when an earlier sibling switches
+between rendering nothing and rendering something. `{open && <Panel />}<Counter />`
+no longer remounts `Counter`, and an unkeyed sibling after a growing array
+keeps its state. This matches React.
+
+### Preserve async context across Suspense retries
+
+Keep HTML and Payload retries in their originating request context when custom
+thenables settle inside a different request. Client root pings and committed
+boundary retries also preserve the context where their listeners were attached,
+so scheduling retains the originating interaction attribution.
+
+Retry notifications now pass through a native promise reaction, including for
+synchronously notifying thenables. Fulfillment and rejection each wake a listener
+at most once without adopting the settlement value.
+
 ## @bgub/fig-reconciler@2.2.0
 
 ### Add transfer rules for data resources
