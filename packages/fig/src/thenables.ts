@@ -13,27 +13,26 @@ const thenableRecords = new WeakMap<object, ThenableRecord<unknown>>();
 
 function recordFor<T>(thenable: PromiseLike<T>): ThenableRecord<T> {
   const key = thenable as Thenable<T>;
-  let record = thenableRecords.get(key) as ThenableRecord<T> | undefined;
+  const existing = thenableRecords.get(key) as ThenableRecord<T> | undefined;
+  if (existing !== undefined) return existing;
 
-  if (record === undefined) {
-    record = { status: "pending" };
-    thenableRecords.set(key, record);
-    const settle = (next: ThenableRecord<T>) => {
-      // Custom thenables can call both callbacks or throw after fulfilling.
-      // Preserve the first settlement, just as native promise resolution does.
-      if (record?.status !== "pending") return;
-      record = next;
-      thenableRecords.set(key, next);
-    };
-    try {
-      thenable.then(
-        (value) => settle({ status: "fulfilled", value }),
-        (reason: unknown) => settle({ reason, status: "rejected" }),
-      );
-    } catch (reason) {
-      // A failed subscription is a cached rejection, not a forever-pending read.
-      settle({ reason, status: "rejected" });
-    }
+  let record: ThenableRecord<T> = { status: "pending" };
+  thenableRecords.set(key, record);
+  const settle = (next: ThenableRecord<T>) => {
+    // Custom thenables can call both callbacks or throw after fulfilling.
+    // Preserve the first settlement, just as native promise resolution does.
+    if (record.status !== "pending") return;
+    record = next;
+    thenableRecords.set(key, next);
+  };
+  try {
+    thenable.then(
+      (value) => settle({ status: "fulfilled", value }),
+      (reason: unknown) => settle({ reason, status: "rejected" }),
+    );
+  } catch (reason) {
+    // A failed subscription is a cached rejection, not a forever-pending read.
+    settle({ reason, status: "rejected" });
   }
 
   return record;
@@ -89,7 +88,7 @@ export function attachThenableRetry(
   // Custom thenables invoke listeners in the resolver's context. Native
   // promise reactions capture the subscriber's context instead, preserving
   // request-local values on servers and interaction attribution in browsers.
-  let resolve = () => {};
+  let resolve!: () => void;
   const settled = new Promise<void>((resolvePromise) => {
     resolve = resolvePromise;
   });

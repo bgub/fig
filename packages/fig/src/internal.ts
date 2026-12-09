@@ -41,12 +41,10 @@ export {
   attachDataStore,
   createDataStore,
   createRendererDataStore,
-  currentDataStore,
   type DataStore,
   type DataStoreHost,
   isDataStoreController,
   normalizeDataResourceKey,
-  runWithDataStore,
 } from "./data-store.ts";
 export { validateInstanceNesting, validateTextNesting } from "./dom-nesting.ts";
 export {

@@ -42,6 +42,6 @@ export function matchesComponentFamily(
 ): boolean {
   const family = resolveFamily?.(fiberType);
   if (family === undefined) return fiberType === childType;
-  if (family !== resolveFamily?.(childType)) return false;
+  if (family !== resolveFamily!(childType)) return false;
   return staleFamilies === null || !staleFamilies.has(family);
 }

@@ -46,7 +46,7 @@ export function register(type: unknown, id: string): void {
 
   let family = familiesById.get(id);
   if (family === undefined) {
-    family = { current: type };
+    family = { current: key };
     familiesById.set(id, family);
   } else {
     pendingUpdates.push([family, key]);
@@ -111,16 +111,10 @@ export function performRefresh(): RefreshUpdate | null {
   return update;
 }
 
-function isSignatureStale(prevType: unknown, nextType: unknown): boolean {
+function isSignatureStale(prevType: unknown, nextType: object): boolean {
   const prevKey = asKey(prevType);
-  const nextKey = asKey(nextType);
   const prev = prevKey === null ? undefined : signatures.get(prevKey);
-  const next = nextKey === null ? undefined : signatures.get(nextKey);
+  const next = signatures.get(nextType);
 
-  if (next?.forceReset === true) return true;
-  // Neither version recorded a signature: treat as a safe in-place update.
-  if (prev === undefined && next === undefined) return false;
-  // One has a signature and the other doesn't, or the keys differ: remount.
-  if (prev === undefined || next === undefined) return true;
-  return prev.key !== next.key;
+  return next?.forceReset === true || prev?.key !== next?.key;
 }

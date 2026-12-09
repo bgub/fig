@@ -1,6 +1,5 @@
 import type { PartReference } from "../internal/part-reference.ts";
-import { createPartCollection } from "../internal/registration.ts";
-import { createComposite } from "../internal/composite.ts";
+import { createComposite, isNativeEnabled } from "../internal/composite.ts";
 
 export type MenuItemKind = "checkbox" | "item" | "radio" | "submenu";
 
@@ -18,29 +17,23 @@ export interface MenuItemRegistration extends MenuItemConfig {
 
 export type MenuRegistry = ReturnType<typeof createMenuRegistry>;
 
-/** Adds menu activation metadata to the shared focus composite. */
+/** Adds menu activation metadata and typeahead to the shared focus composite. */
 export function createMenuRegistry() {
-  const composite = createComposite({
+  const composite = createComposite<MenuItemRegistration>({
     container: '[role="menu"]',
     item: '[role^="menuitem"]',
     name: "menu",
   });
   const labels = new WeakMap<HTMLElement, PartReference>();
-  const registrations = createPartCollection<MenuItemRegistration>();
+  let typeahead = "";
+  let typeaheadTimer: ReturnType<typeof setTimeout> | undefined;
 
   function bindMenuItem(
     node: HTMLElement,
     signal: AbortSignal,
     config: MenuItemConfig,
   ): void {
-    const registration = { ...config, node };
-    registrations.bind(node, signal, registration);
-    composite.bindItem(node, signal, config.value, config.disabled);
-  }
-
-  function menuItemAt(target: EventTarget | null) {
-    const item = composite.itemAt(target);
-    return item === undefined ? undefined : registrations.get(item.node);
+    composite.bindEntry(node, signal, { ...config, node });
   }
 
   function bindMenu(
@@ -52,11 +45,45 @@ export function createMenuRegistry() {
     composite.bindContainer(node, signal);
   }
 
+  /**
+   * Moves to the next item whose text starts with what has been typed.
+   * Successive keystrokes extend the search until the pause resets it, and a
+   * repeated single character steps through items starting with it.
+   */
+  function focusByTypeahead(key: string): MenuItemRegistration | undefined {
+    if (key.length !== 1 || key === " ") return undefined;
+    if (typeaheadTimer !== undefined) clearTimeout(typeaheadTimer);
+    typeaheadTimer = setTimeout(() => {
+      typeahead = "";
+    }, 500);
+    const normalized = key.toLowerCase();
+    const repeat = typeahead.length === 1 && typeahead === normalized;
+    typeahead = repeat ? typeahead : typeahead + normalized;
+
+    const ordered = composite.items().filter(isNativeEnabled);
+    const active = ordered.findIndex(
+      (entry) => entry.node === entry.node.ownerDocument.activeElement,
+    );
+    const from = active === -1 ? 0 : active + (repeat ? 1 : 0);
+    for (let step = 0; step < ordered.length; step += 1) {
+      const entry = ordered[(from + step) % ordered.length]!;
+      const label = entry.node.textContent?.trim().toLowerCase() ?? "";
+      if (label.startsWith(typeahead)) {
+        entry.node.focus();
+        return entry;
+      }
+    }
+    return undefined;
+  }
+
   return {
-    ...composite,
     bindMenu,
     bindMenuItem,
-    menuItemAt,
+    containerNode: composite.containerNode,
+    focusByTypeahead,
+    items: composite.items,
+    menuItemAt: composite.itemAt,
+    moveFocus: composite.moveFocus,
     syncLabel: (node: HTMLElement, id: string | undefined) =>
       labels.get(node)?.sync(node, id),
   };

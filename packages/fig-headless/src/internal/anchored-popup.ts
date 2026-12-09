@@ -1,6 +1,10 @@
 import { assertSinglePart } from "./diagnostics.ts";
 import { createPartCollection } from "./registration.ts";
 
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
+
 /** Native top-layer synchronization shared by anchored popup widgets. */
 export function createAnchoredPopup(
   registrationChanged: () => void,
@@ -16,7 +20,7 @@ export function createAnchoredPopup(
       kind === "source"
         ? sources.items()
         : parts.items().filter((entry) => entry.value === kind);
-    assertSinglePart(matches, `${name} ${kind}`);
+    if (__DEV__) assertSinglePart(matches, `${name} ${kind}`);
     return matches.at(-1)?.node;
   }
 

@@ -302,15 +302,10 @@ export function lazy<T extends ComponentType<any>>(
 
   const Lazy: ComponentType<ComponentProps<T>> = (props) => {
     if (promise === null) {
-      rejected = false;
-      const next = Promise.resolve(load()).then(
-        (value) => value,
-        (error) => {
-          if (promise === next) rejected = true;
-          throw error;
-        },
-      );
-      promise = next;
+      promise = Promise.resolve(load()).catch((error) => {
+        rejected = true;
+        throw error;
+      });
     }
 
     try {

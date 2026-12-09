@@ -20,6 +20,10 @@ import { usePopupState } from "../internal/popup-state.ts";
 import { bindPart } from "../internal/parts.ts";
 import { useRegistrationReconcile } from "../internal/reconcile.ts";
 
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
+
 export type TooltipOpenChangeDetails = OpenChangeDetails;
 export type TooltipOpenChangeHandler = OpenChangeHandler;
 
@@ -119,18 +123,14 @@ const tooltipTriggerMixin = /* @__PURE__ */ createMixin(
 
 const tooltipMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: TooltipState) => {
-    expectPopupId(context, state.tooltipId, "tooltip");
+    if (__DEV__) expectPopupId(context, state.tooltipId, "tooltip");
     return {
       bind: bindPart(context, state.bindTrigger, state.bindPopup),
       "data-open": state.open ? "" : undefined,
       id: state.tooltipId,
       mix: [
-        on("beforetoggle", (event) => {
-          state.nativeToggle(event);
-        }),
-        on("toggle", (event) => {
-          state.nativeToggle(event);
-        }),
+        on("beforetoggle", state.nativeToggle),
+        on("toggle", state.nativeToggle),
         on("pointerenter", (event) => {
           if (
             event.pointerType === "mouse" &&

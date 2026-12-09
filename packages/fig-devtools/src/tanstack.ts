@@ -39,34 +39,25 @@ export function createFigDevtoolsPlugin(
         target.ownerDocument.body ?? target.ownerDocument.documentElement;
       const overlayZIndex = overlayZIndexBelowHost(target);
 
+      const panelOptions = {
+        banner: options.banner,
+        collapsible: false,
+        open: true,
+        overlayTarget,
+        overlayZIndex,
+        placement: "panel" as const,
+        theme,
+      };
       const mounted = mounts.get(target);
       if (mounted !== undefined) {
-        mounted.update({
-          banner: options.banner,
-          collapsible: false,
-          open: true,
-          overlayTarget,
-          overlayZIndex,
-          placement: "panel",
-          theme,
-        });
+        mounted.update(panelOptions);
         return;
       }
 
       hook ??= ensureFigDevtoolsGlobalHook();
       mounts.set(
         target,
-        mountFigDevtoolsPanel({
-          banner: options.banner,
-          collapsible: false,
-          hook,
-          open: true,
-          overlayTarget,
-          overlayZIndex,
-          placement: "panel",
-          target,
-          theme,
-        }),
+        mountFigDevtoolsPanel({ ...panelOptions, hook, target }),
       );
     },
   };

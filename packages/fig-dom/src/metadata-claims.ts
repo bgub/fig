@@ -7,7 +7,6 @@ declare const __FIG_DEV__: boolean | undefined;
 const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
 export class MetadataClaims {
-  readonly kind = "metadata" as const;
   private readonly byOwner = new Map<AssetResourceOwner, Props>();
   private rendered: Props | null = null;
   private winner: AssetResourceOwner;
@@ -20,22 +19,23 @@ export class MetadataClaims {
   ) {
     this.winner = owner;
     this.byOwner.set(owner, props);
-    this.applyWinner();
+    this.applyWinner(props);
   }
 
   acquire(owner: AssetResourceOwner, props: Props): void {
     const isNewOwner = !this.byOwner.has(owner);
     this.byOwner.set(owner, props);
     if (isNewOwner) this.winner = owner;
-    if (this.winner === owner) this.applyWinner();
+    if (this.winner === owner) this.applyWinner(props);
   }
 
   update(owner: AssetResourceOwner, props: Props): void {
     if (!this.byOwner.has(owner)) {
-      throw new Error("Expected a live metadata claim.");
+      if (__DEV__) throw new Error("Expected a live metadata claim.");
+      return;
     }
     this.byOwner.set(owner, props);
-    if (this.winner === owner) this.applyWinner();
+    if (this.winner === owner) this.applyWinner(props);
   }
 
   release(owner: AssetResourceOwner): "empty" | "retained" {
@@ -46,35 +46,24 @@ export class MetadataClaims {
     if (this.byOwner.size === 0) return "empty";
     if (this.winner !== owner) return "retained";
 
-    let winner: AssetResourceOwner | null = null;
-    for (const candidate of this.byOwner.keys()) winner = candidate;
-    if (winner === null) throw new Error("Expected a live metadata claim.");
+    let winner!: AssetResourceOwner;
+    let props!: Props;
+    for (const [candidate, candidateProps] of this.byOwner) {
+      winner = candidate;
+      props = candidateProps;
+    }
     this.winner = winner;
-    this.applyWinner();
+    this.applyWinner(props);
     return "retained";
   }
 
-  private applyWinner(): void {
-    const props = this.byOwner.get(this.winner);
-    if (props === undefined) throw new Error("Expected a live metadata claim.");
-
+  private applyWinner(props: Props): void {
     updateElement(this.element, this.rendered ?? {}, props, {
       assetOwner: this.winner,
     });
     if (this.resourceKind === "title") {
-      this.element.textContent = metadataTextValue(props.children);
+      this.element.textContent = String(props.children ?? "");
     }
     this.rendered = props;
   }
-}
-
-function metadataTextValue(value: unknown): string {
-  if (value === null || value === undefined || typeof value === "boolean") {
-    return "";
-  }
-  if (typeof value === "string" || typeof value === "number") {
-    return String(value);
-  }
-  if (Array.isArray(value)) return value.map(metadataTextValue).join("");
-  return "";
 }

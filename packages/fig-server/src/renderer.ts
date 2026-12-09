@@ -110,8 +110,9 @@ declare const __FIG_DEV__: boolean | undefined;
 const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
 interface HeadSnapshot extends HeadMetadataHtml {
-  preloadHeaderEntries: readonly PreloadHeaderEntry[] | null;
-  preloadHeaderResources: PreloadHeaderResourceSnapshot | null;
+  preloadHeader:
+    | { kind: "resources"; resources: PreloadHeaderResourceSnapshot }
+    | { kind: "entries"; entries: readonly PreloadHeaderEntry[] };
 }
 
 export interface Request {
@@ -133,7 +134,7 @@ export interface Request {
   // markers go ahead of the shell and their forms follow it.
   shellDataRows: PayloadDataHydrationEntry[];
   dispose(): void;
-  abortReason: unknown;
+  abortReason: Error | null;
   identifierPrefix: string;
   // Flush-time parser state for nested <pre>/<textarea> hosts. Rendering may
   // complete child segments out of order; only logical flush order can decide
@@ -227,7 +228,7 @@ interface Task {
 }
 
 export interface Segment {
-  readonly boundary: SuspenseBoundary | null;
+  boundary: SuspenseBoundary | null;
   children: Segment[];
   chunks: SegmentChunk[];
   // Canonical keys this segment's own render read successfully.
@@ -257,7 +258,7 @@ export interface SuspenseBoundary {
   completedSegments: Segment[];
   contentSegment: Segment;
   error: ServerErrorPayload | null;
-  fallbackSegment: Segment | null;
+  fallbackSegment: Segment;
   fallbackTasks: Set<Task>;
   // Encoded dependency rows for this boundary's reads, one batch per data
   // operation. Their markers went out with the reads; the rows follow the
@@ -453,22 +454,18 @@ export function createServerRenderRequest(
       const snapshot = request.headSnapshot;
       if (snapshot === null) return undefined;
 
-      let entries = snapshot.preloadHeaderEntries;
-      if (entries === null) {
-        const resources = snapshot.preloadHeaderResources;
-        if (resources === null) {
-          throw new Error("Missing preload-header resource snapshot.");
-        }
-        entries = createPreloadHeaderEntries(resources);
-        snapshot.preloadHeaderEntries = entries;
-        snapshot.preloadHeaderResources = null;
+      if (snapshot.preloadHeader.kind === "resources") {
+        snapshot.preloadHeader = {
+          kind: "entries",
+          entries: createPreloadHeaderEntries(snapshot.preloadHeader.resources),
+        };
       }
-      return formatPreloadHeader(entries, headerOptions);
+      return formatPreloadHeader(snapshot.preloadHeader.entries, headerOptions);
     },
     getHead: () => {
       const snapshot = request.headSnapshot;
       return snapshot === null
-        ? request.assetRegistry.headHtml(request.nonce)
+        ? request.assetRegistry.headHtml()
         : snapshot.preamble + snapshot.metadata;
     },
     headReady: headReady.promise,
@@ -642,26 +639,24 @@ function renderNode(node: NormalizedChild | number, frame: RenderFrame): void {
     if (__DEV__ && frame.hostNamespace === "html") {
       validateTextNesting(text, frame.hostAncestors);
     }
-    if (text !== "") {
-      if (frame.treeParent !== null) {
-        frame.treeParent.children.push({
-          children: [],
-          key: null,
-          kind: "text",
-          name: "#text",
-          props: { nodeValue: text },
-        });
-      }
-      // Directly adjacent text from a different fiber: separate it so the
-      // browser's parser yields one DOM text node per client text fiber.
-      if (frame.segment.lastPushedText) frame.segment.write(TEXT_SEPARATOR);
-      if (consumePendingLeadingNewline(frame)) {
-        frame.segment.write({ value: escapeText(text) });
-      } else {
-        writeText(text, frame.segment);
-      }
-      frame.segment.lastPushedText = true;
+    if (frame.treeParent !== null) {
+      frame.treeParent.children.push({
+        children: [],
+        key: null,
+        kind: "text",
+        name: "#text",
+        props: { nodeValue: text },
+      });
     }
+    // Directly adjacent text from a different fiber: separate it so the
+    // browser's parser yields one DOM text node per client text fiber.
+    if (frame.segment.lastPushedText) frame.segment.write(TEXT_SEPARATOR);
+    if (consumePendingLeadingNewline(frame)) {
+      frame.segment.write({ value: escapeText(text) });
+    } else {
+      writeText(text, frame.segment);
+    }
+    frame.segment.lastPushedText = true;
     return;
   }
 
@@ -851,7 +846,7 @@ function renderElementKind(element: FigElement, frame: RenderFrame): void {
   }
 
   throw new Error(
-    `Unsupported Fig element type: ${describeElementType(type)}.`,
+    `Unsupported Fig element type: ${typeof type === "symbol" ? String(type) : typeof type}.`,
   );
 }
 
@@ -948,6 +943,13 @@ function renderAssetResource(resource: unknown, frame: RenderFrame): void {
     throw new Error("The assets prop must contain Fig asset resources.");
   }
 
+  registerAssetResource(resource, frame);
+}
+
+function registerAssetResource(
+  resource: FigAssetResource,
+  frame: RenderFrame,
+): void {
   try {
     frame.request.assetRegistry.register(resource);
   } catch (error) {
@@ -974,12 +976,14 @@ function renderAutomaticImagePreload(
 function renderSuspense(props: Props, frame: RenderFrame): void {
   consumePendingLeadingNewline(frame);
   const contentSegment = createSegment(0);
+  const parentSegment = frame.segment;
+  const boundarySegment = createSegment(parentSegment.chunks.length);
   const boundary: SuspenseBoundary = {
     activityId: frame.hiddenActivityId,
     completedSegments: [],
     contentSegment,
     error: null,
-    fallbackSegment: null,
+    fallbackSegment: boundarySegment,
     fallbackTasks: new Set(),
     lateDataRows: [],
     stagedSegmentIds: new Set(),
@@ -989,9 +993,7 @@ function renderSuspense(props: Props, frame: RenderFrame): void {
     pendingTasks: 0,
     status: "pending",
   };
-  const parentSegment = frame.segment;
-  const boundarySegment = createSegment(parentSegment.chunks.length, boundary);
-  boundary.fallbackSegment = boundarySegment;
+  boundarySegment.boundary = boundary;
   parentSegment.children.push(boundarySegment);
   // The boundary always flushes comment markers around its content, so text
   // on either side of it never merges; no separators needed at this seam.
@@ -1257,7 +1259,7 @@ function renderHostAsset(
   const resource = assetResourceFromHostProps(normalizedType, props);
   if (resource === null) return false;
 
-  renderAssetValue(resource, frame);
+  registerAssetResource(resource, frame);
   return true;
 }
 
@@ -1477,11 +1479,9 @@ function browserBailoutError(
     cause = error;
   }
 
-  const error = new Error(message);
-  if (cause !== undefined) {
-    (error as Error & { cause?: unknown }).cause = cause;
-  }
-  return error;
+  return cause === undefined
+    ? new Error(message)
+    : new Error(message, { cause });
 }
 
 function reportBrowserBailout(
@@ -1628,11 +1628,13 @@ function invalidDocumentShellError(): Error {
 }
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted === true) throw abortReason(signal.reason);
+  if (signal?.aborted === true) {
+    throw signal.reason ?? new Error("Server render was aborted.");
+  }
 }
 
 function throwIfAborting(request: Request): void {
-  if (request.status === "aborting") throw abortReason(request.abortReason);
+  if (request.status === "aborting") throw request.abortReason;
 }
 
 function abortError(reason: unknown): Error {
@@ -1640,14 +1642,4 @@ function abortError(reason: unknown): Error {
   return new Error(
     typeof reason === "string" ? reason : "Server render was aborted.",
   );
-}
-
-function abortReason(reason: unknown): unknown {
-  return reason ?? new Error("Server render was aborted.");
-}
-
-function describeElementType(type: ElementType): string {
-  if (typeof type === "symbol") return String(type);
-  if (typeof type === "function") return type.name || "anonymous function";
-  return typeof type;
 }

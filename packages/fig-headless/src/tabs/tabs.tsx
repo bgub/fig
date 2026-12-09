@@ -1,6 +1,6 @@
 import type { FigNode, MixinDescriptor } from "@bgub/fig";
 import { listMixin, panelMixin, tabMixin } from "./parts.ts";
-import { sameValue } from "../internal/composite.ts";
+import { sameValue } from "../internal/parts.ts";
 import { usePartIds } from "../internal/ids.ts";
 import type { TabsOrientation } from "./registry.ts";
 import { type TabsValueChangeHandler, useTabsSelection } from "./selection.ts";
@@ -49,18 +49,17 @@ export interface TabsProps<Value = unknown> extends TabsOptions<Value> {
 export function useTabs<Value = unknown>(
   options: TabsOptions<Value> = {},
 ): TabsParts<Value> {
-  const props = options;
-  const { orientation = "horizontal" } = props;
-  const controlledValue = props.value;
+  const { orientation = "horizontal" } = options;
+  const controlledValue = options.value;
   const controlled = controlledValue !== undefined;
-  const implicitDefault = !controlled && props.defaultValue === undefined;
+  const implicitDefault = !controlled && options.defaultValue === undefined;
   const selection = useTabsSelection<Value>({
     controlled,
     implicitDefault,
-    onValueChange: props.onValueChange,
+    onValueChange: options.onValueChange,
     value:
       controlledValue === undefined
-        ? (props.defaultValue ?? null)
+        ? (options.defaultValue ?? null)
         : controlledValue,
   });
   const { value } = selection;

@@ -3,6 +3,8 @@
 // Internal to fig-reconciler — the reconciler is its only consumer, so it is
 // deliberately not a published package.
 
+import { isThenable } from "@bgub/fig/internal";
+
 export type PriorityLevel = 1 | 2 | 3 | 4 | 5;
 export type SchedulerCallback = () => SchedulerCallback | undefined;
 
@@ -54,7 +56,7 @@ class MinHeap {
     const first = this.items[0];
     const last = this.items.pop();
 
-    if (first === undefined || last === undefined) return null;
+    if (last === undefined) return null;
 
     if (first !== last) {
       this.items[0] = last;
@@ -222,14 +224,6 @@ async function settleActCallback<T>(
   return value as Awaited<T>;
 }
 
-function isThenable(value: unknown): value is PromiseLike<unknown> {
-  return (
-    value !== null &&
-    (typeof value === "object" || typeof value === "function") &&
-    typeof (value as PromiseLike<unknown>).then === "function"
-  );
-}
-
 async function flushActQueueUntilSettled(queue: Task[]): Promise<void> {
   for (let flushes = 0; flushes < actFlushLimit; flushes += 1) {
     flushActQueue(queue);
@@ -254,17 +248,14 @@ function flushActQueue(queue: Task[]): void {
   try {
     let task = takeNextActTask(queue);
     while (task !== null) {
-      const callback = task.callback;
-
-      if (callback !== null) {
-        task.callback = null;
-        needsPaint = false;
-        startTime = now();
-        const continuation = callback();
-        if (typeof continuation === "function") {
-          task.callback = continuation;
-          queue.push(task);
-        }
+      const callback = task.callback!;
+      task.callback = null;
+      needsPaint = false;
+      startTime = now();
+      const continuation = callback();
+      if (typeof continuation === "function") {
+        task.callback = continuation;
+        queue.push(task);
       }
 
       task = takeNextActTask(queue);
@@ -349,7 +340,7 @@ const scheduleHostCallback: () => void =
       ? () => {
           if (channel === null) {
             channel = new MessageChannel();
-            channel.port1.onmessage = () => performWorkUntilDeadline();
+            channel.port1.onmessage = performWorkUntilDeadline;
           }
           channel.port2.postMessage(null);
         }

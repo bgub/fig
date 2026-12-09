@@ -18,16 +18,23 @@ export function usePopupState(options: OpenStateOptions) {
     if (options.open !== undefined) tracker.requested = state.open;
     if (state.open === tracker.requested) tracker.native = undefined;
   });
-  const requestOpen = useStableEvent(
-    (next: boolean, event: Event, trigger: Element | undefined) => {
-      const accepted = state.requestOpen(next, event, trigger);
-      if (accepted) tracker.requested = next;
-      return accepted;
-    },
+  const { requestOpen, setOpen } = useMemo(
+    () => ({
+      requestOpen: (
+        next: boolean,
+        event: Event,
+        trigger: Element | undefined,
+      ) => {
+        const accepted = state.requestOpen(next, event, trigger);
+        if (accepted) tracker.requested = next;
+        return accepted;
+      },
+      setOpen: (next: boolean) => {
+        if (state.setOpen(next)) tracker.requested = next;
+      },
+    }),
+    [],
   );
-  const setOpen = useStableEvent((next: boolean) => {
-    if (state.setOpen(next)) tracker.requested = next;
-  });
   const nativeToggle = useStableEvent((event: Event) => {
     if (event.defaultPrevented) return;
     // beforetoggle is synchronous; toggle is a queued notification that can

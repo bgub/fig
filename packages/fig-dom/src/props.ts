@@ -295,30 +295,19 @@ function hydratedAttributeName(
 function attributeNames(element: Element): string[] {
   const attributes = element.attributes as
     | (NamedNodeMap & Iterable<Attr>)
-    | Record<string, unknown>
-    | undefined;
+    | Record<string, unknown>;
 
-  if (attributes === undefined) return [];
-
-  if (
-    "length" in attributes &&
-    typeof attributes.length === "number" &&
-    "item" in attributes &&
-    typeof attributes.item === "function"
-  ) {
+  if (typeof attributes.item === "function") {
     const names: string[] = [];
-    for (let index = 0; index < attributes.length; index += 1) {
-      const attribute = attributes.item(index);
+    for (
+      let index = 0;
+      index < (attributes as NamedNodeMap).length;
+      index += 1
+    ) {
+      const attribute = (attributes as NamedNodeMap).item(index);
       if (attribute !== null) names.push(attribute.name);
     }
     return names;
-  }
-
-  if (Symbol.iterator in attributes) {
-    return Array.from(
-      attributes as Iterable<Attr>,
-      (attribute) => attribute.name,
-    );
   }
 
   return Object.keys(attributes);
@@ -326,9 +315,7 @@ function attributeNames(element: Element): string[] {
 
 function setUnsafeHTML(element: Element, value: unknown): void {
   const html = unsafeHTMLValue(value);
-  if (!("innerHTML" in element)) return;
-
-  (element as Element & { innerHTML: string }).innerHTML = html ?? "";
+  element.innerHTML = html ?? "";
 }
 
 function unsafeHTMLValue(value: unknown): string | null {

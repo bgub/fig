@@ -53,8 +53,6 @@ export const IdleLane = 1 << 28;
 export const OffscreenLane = 1 << 29;
 export const DeferredLane = 1 << 30;
 
-export const TransitionLane = TransitionLane1;
-
 export const TransitionLanes =
   TransitionLane1 |
   TransitionLane2 |
@@ -70,15 +68,7 @@ export const TransitionDeferredLanes =
   TransitionLane11 | TransitionLane12 | TransitionLane13 | TransitionLane14;
 export const AllTransitionLanes = TransitionLanes | TransitionDeferredLanes;
 export const RetryLanes = RetryLane1 | RetryLane2 | RetryLane3 | RetryLane4;
-export const IdleLanes = IdleHydrationLane | IdleLane | OffscreenLane;
 export const NonIdleLanes = (1 << 27) - 1;
-export const HydrationLanes =
-  SyncHydrationLane |
-  InputContinuousHydrationLane |
-  DefaultHydrationLane |
-  TransitionHydrationLane |
-  SelectiveHydrationLane |
-  IdleHydrationLane;
 
 export type LanePriority =
   | "sync"
@@ -109,7 +99,10 @@ let nextTransitionLane: Lane = TransitionLane1;
 let nextRetryLane: Lane = RetryLane1;
 
 interface TransitionOptionsHooks {
-  retain?(lane: Lane, options: TransitionOptions | undefined): () => void;
+  retain?(
+    lane: Lane,
+    options: TransitionOptions | undefined,
+  ): (() => void) | undefined;
   record?(root: object, lane: Lane): void;
   complete?(root: object, remainingLanes: Lanes): void;
 }
@@ -158,20 +151,11 @@ export function getNextLanes(
 
   const unblocked = pending & ~root.suspendedLanes;
   const pinged = pending & root.pingedLanes;
-  let next = getHighestPriorityLanes(root.expiredLanes & unblocked);
-  if (next === NoLanes) {
-    next = getHighestPriorityLanes(unblocked);
-
-    if (next === NoLanes) {
-      // Expired pinged work wins over fresh pinged work; NoLanes is 0, so the
-      // fallback only runs when no expired pinged lane exists.
-      const expiredPinged = root.expiredLanes & pinged;
-      next =
-        expiredPinged !== NoLanes
-          ? getHighestPriorityLanes(expiredPinged)
-          : getHighestPriorityLanes(pinged);
-    }
-  }
+  const next =
+    getHighestPriorityLanes(root.expiredLanes & unblocked) ||
+    getHighestPriorityLanes(unblocked) ||
+    getHighestPriorityLanes(root.expiredLanes & pinged) ||
+    getHighestPriorityLanes(pinged);
 
   if (next === NoLanes) return NoLanes;
 
@@ -416,10 +400,11 @@ export function runWithTransitionLane<T>(
   options?: TransitionOptions,
   controller = new AbortController(),
 ): T {
-  const release = transitionOptionsHooks.retain?.(lane, options);
-  if (release !== undefined) {
-    if (controller.signal.aborted) release();
-    else controller.signal.addEventListener("abort", release, { once: true });
+  if (!controller.signal.aborted) {
+    const release = transitionOptionsHooks.retain?.(lane, options);
+    if (release !== undefined) {
+      controller.signal.addEventListener("abort", release, { once: true });
+    }
   }
   return runTransitionScope(
     callback,

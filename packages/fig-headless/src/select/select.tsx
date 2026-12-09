@@ -19,12 +19,21 @@ import {
   createChangeDetails,
 } from "../internal/changes.ts";
 import { useControllableValue } from "../internal/controllable-value.ts";
-import { sameValue } from "../internal/composite.ts";
 import { expectHost } from "../internal/diagnostics.ts";
 import { createFormReset } from "../internal/form-reset.ts";
 import { usePartIds } from "../internal/ids.ts";
-import { createListbox, type ListboxOption } from "../internal/listbox.ts";
-import { bindPart, setIdReference, triggerProps } from "../internal/parts.ts";
+import {
+  createListbox,
+  type ListboxOption,
+  listboxOptionMixin,
+  type ListboxRegistry,
+} from "../internal/listbox.ts";
+import {
+  bindPart,
+  sameValue,
+  setIdReference,
+  triggerProps,
+} from "../internal/parts.ts";
 import { createPartSlot } from "../internal/registration.ts";
 import { useRegistrationReconcile } from "../internal/reconcile.ts";
 import type {
@@ -33,6 +42,10 @@ import type {
   PopoverParts,
 } from "../popover/popover.tsx";
 import { usePopover } from "../popover/popover.tsx";
+
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
 export type SelectOpenChangeDetails = PopoverOpenChangeDetails;
 export type SelectOpenChangeHandler = PopoverOpenChangeHandler;
@@ -79,8 +92,6 @@ export interface SelectProps<Value = unknown> extends SelectOptions<Value> {
   children: (select: SelectParts<Value>) => FigNode;
 }
 
-type SelectRegistry = ReturnType<typeof createListbox>;
-
 interface SelectState {
   readonly labels: WeakMap<HTMLElement, PartReference>;
   readonly bindHiddenInput: (node: HTMLElement, signal: AbortSignal) => void;
@@ -93,17 +104,10 @@ interface SelectState {
   readonly open: boolean;
   readonly popover: PopoverParts;
   readonly readOnly: boolean;
-  readonly registry: SelectRegistry;
+  readonly registry: ListboxRegistry;
   readonly select: (option: ListboxOption, event: Event) => void;
   readonly setHighlighted: (value: unknown, scroll: boolean) => void;
   readonly triggerId: string;
-}
-
-interface SelectOptionState {
-  readonly disabled: boolean;
-  readonly selected: boolean;
-  readonly textValue: string | undefined;
-  readonly value: unknown;
 }
 
 const selectTriggerBehavior = /* @__PURE__ */ createMixin(
@@ -217,38 +221,9 @@ const selectPopupMixin = /* @__PURE__ */ createMixin(
   ) => [popoverPopup, selectPopupBehavior(state)],
 );
 
-const selectOptionMixin = /* @__PURE__ */ createMixin(
-  (context: MixinContext, state: SelectState, own: SelectOptionState) => {
-    const disabled = own.disabled || context.props.disabled === true;
-    return {
-      "aria-disabled": disabled ? "true" : undefined,
-      "aria-selected": own.selected ? "true" : "false",
-      bind: bindPart(context, state.registry, (node, signal) =>
-        state.registry.bindOption(node, signal, {
-          disabled,
-          textValue: own.textValue,
-          value: own.value,
-        }),
-      ),
-      "data-disabled": disabled ? "" : undefined,
-      "data-highlighted": sameValue(state.highlighted, own.value)
-        ? ""
-        : undefined,
-      "data-selected": own.selected ? "" : undefined,
-      id: context.props.id ?? state.idFor(own.value, "option"),
-      role: "option",
-      type:
-        context.type === "button"
-          ? (context.props.type ?? "button")
-          : undefined,
-      tabindex: -1,
-    };
-  },
-);
-
 const selectHiddenInputMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: SelectState) => {
-    expectHost(context, "select hidden input", "input");
+    if (__DEV__) expectHost(context, "select hidden input", "input");
     return {
       disabled: state.disabled ? true : undefined,
       name: context.props.name ?? state.name,
@@ -327,7 +302,8 @@ export function useSelect<Value = unknown>(
     navigation.open = popover.open;
     const mounted = registry.options();
     if (!controlled && mounted.length > 0) {
-      const selected = value === null ? undefined : registry.option(value);
+      const selected =
+        value === null ? undefined : registry.option(value, mounted);
       const shouldRepair =
         (value !== null && selected === undefined) ||
         (value === null && !explicitDefault);
@@ -344,9 +320,9 @@ export function useSelect<Value = unknown>(
     }
     if (popover.open) {
       const next =
-        registry.option(highlighted.value)?.disabled === false
+        registry.option(highlighted.value, mounted)?.disabled === false
           ? highlighted.value
-          : registry.option(value)?.disabled === false
+          : registry.option(value, mounted)?.disabled === false
             ? value
             : (mounted.find((entry) => !entry.disabled)?.value ?? null);
       setHighlighted(next, undefined);
@@ -371,7 +347,7 @@ export function useSelect<Value = unknown>(
       labels.get(popupNode)?.sync(popupNode, triggerNode.id);
       const optionId =
         popover.open && highlighted.value !== null
-          ? (registry.option(highlighted.value)?.node.id ??
+          ? (registry.option(highlighted.value, mounted)?.node.id ??
             idFor(highlighted.value, "option"))
           : undefined;
       setIdReference(triggerNode, "aria-activedescendant", optionId);
@@ -404,7 +380,7 @@ export function useSelect<Value = unknown>(
     hiddenInput: () => selectHiddenInputMixin(state),
     open: popover.open,
     option: (optionValue, optionOptions = {}) =>
-      selectOptionMixin(state, {
+      listboxOptionMixin(state, {
         disabled: optionOptions.disabled === true,
         selected: value !== null && sameValue(value, optionValue),
         textValue: optionOptions.textValue,

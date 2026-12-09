@@ -26,6 +26,10 @@ import {
 } from "./controller.ts";
 import { createMenuRegistry, type MenuItemRegistration } from "./registry.ts";
 
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
+
 export type MenuOpenChangeDetails = OpenChangeDetails;
 
 export type MenuOpenChangeHandler = OpenChangeHandler;
@@ -85,7 +89,7 @@ export function useMenu<Value = unknown>(
   const triggerId = `${id}-trigger`;
   const popover = usePopover(options);
   const registry = useMemo(() => createMenuRegistry(), []);
-  const trigger = useMemo(() => createPartSlot(() => {}), []);
+  const trigger = useMemo(() => createPartSlot(), []);
   const tracker = useMemo<{ pending: MenuFocusTarget | null }>(
     () => ({ pending: null }),
     [],
@@ -108,29 +112,6 @@ export function useMenu<Value = unknown>(
     },
   );
 
-  const open = useStableEvent((at: "first" | "last") => {
-    setOpen(true, at);
-  });
-
-  const close = useStableEvent((focusOrigin?: Element) => {
-    focus.closingFrom(focusOrigin);
-    popover.setOpen(false);
-  });
-
-  const activate = useStableEvent(
-    (item: MenuItemRegistration, event: Event) => {
-      if (item.kind === "submenu") return;
-      const details: MenuSelectDetails = {
-        ...createChangeDetails(event, item.node),
-        kind: item.kind,
-      };
-      markMenuClose(details, item.closeOnSelect);
-      emitSelect(item.value, details);
-      if (details.isCanceled) return;
-      if (item.closeOnSelect) popover.setOpen(false);
-    },
-  );
-
   const setOpen = useStableEvent(
     (next: boolean, focus: MenuFocusTarget = "first") => {
       if (next) {
@@ -143,6 +124,30 @@ export function useMenu<Value = unknown>(
     },
   );
 
+  const open = (at: "first" | "last") => {
+    setOpen(true, at);
+  };
+
+  const close = useMemo(
+    () => (focusOrigin?: Element) => {
+      focus.closingFrom(focusOrigin);
+      popover.setOpen(false);
+    },
+    [],
+  );
+
+  const activate = (item: MenuItemRegistration, event: Event) => {
+    if (item.kind === "submenu") return;
+    const details: MenuSelectDetails = {
+      ...createChangeDetails(event, item.node),
+      kind: item.kind,
+    };
+    markMenuClose(details, item.closeOnSelect);
+    emitSelect(item.value, details);
+    if (details.isCanceled) return;
+    if (item.closeOnSelect) popover.setOpen(false);
+  };
+
   // Focus is the menu's own work. It runs after the popover's own pass, which
   // is what puts the element in the top layer, so the items are reachable.
   useBeforePaint(() => {
@@ -150,7 +155,7 @@ export function useMenu<Value = unknown>(
     const triggerNode = trigger.node();
     if (menu !== null) {
       registry.syncLabel(menu, triggerNode?.id);
-      assertAccessibleName(menu, "menu");
+      if (__DEV__) assertAccessibleName(menu, "menu");
     }
     focus.sync(popover.open, () => {
       const pending = tracker.pending;

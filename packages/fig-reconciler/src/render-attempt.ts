@@ -23,6 +23,8 @@ export interface RenderCheckpoint {
   readonly retries: number;
 }
 
+const zeroCheckpoint: RenderCheckpoint = { work: 0, readers: 0, retries: 0 };
+
 // The index accelerates commit traversal; the read journal owns observations.
 // Their lifetimes meet here, so discarding work cannot strand data in a store
 // or mistake a reused fiber's previous attempt for the current one.
@@ -98,7 +100,7 @@ export class RenderAttempt<Owner extends WorkOwner, Retry> {
   readKeys(checkpoint?: RenderCheckpoint): string[] {
     const keys: string[] = [];
     for (let i = checkpoint?.readers ?? 0; i < this.readers.length; i += 1) {
-      const data = this.observations.get(this.readers[i])?.data;
+      const data = this.observations.get(this.readers[i])!.data;
       if (data !== undefined) keys.push(...data.keys());
     }
     return keys;
@@ -107,7 +109,11 @@ export class RenderAttempt<Owner extends WorkOwner, Retry> {
   rollback(checkpoint: RenderCheckpoint): void {
     for (let i = checkpoint.readers; i < this.readers.length; i += 1) {
       const owner = this.readers[i];
-      this.resetReads(owner);
+      const data = this.observations.get(owner)!.data;
+      if (data !== undefined && data.size > 0) {
+        this.releaseDataReads?.(data);
+        data.clear();
+      }
       this.observations.delete(owner);
     }
     this.readers.length = checkpoint.readers;
@@ -131,7 +137,7 @@ export class RenderAttempt<Owner extends WorkOwner, Retry> {
 
   dispose(): void {
     if (this.disposed) return;
-    this.rollback({ work: 0, readers: 0, retries: 0 });
+    this.rollback(zeroCheckpoint);
     this.phase = "disposed";
   }
 

@@ -103,7 +103,6 @@ export function payloadPlugin() {
         return;
       }
 
-      const publicOutDir = clientOutDir;
       const writes: Promise<void>[] = [];
       for (const output of Object.values(bundle)) {
         if (
@@ -115,7 +114,7 @@ export function payloadPlugin() {
         }
         writes.push(
           writePublicAsset(
-            resolve(publicOutDir, output.fileName),
+            resolve(clientOutDir, output.fileName),
             output.source,
           ),
         );

@@ -138,7 +138,6 @@ function ClientLink<
 
   const viewportBind = useCallback(
     (element: HTMLAnchorElement, signal: AbortSignal): undefined => {
-      if (disabled || preload !== "viewport") return undefined;
       const observer = new IntersectionObserver((entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
           observer.disconnect();
@@ -151,11 +150,10 @@ function ClientLink<
       });
       return undefined;
     },
-    [disabled, preload, preloadRoute],
+    [preloadRoute],
   );
 
   const beginIntentPreload = () => {
-    if (disabled || !intentPreload) return;
     if (preloadDelay === 0) {
       preloadRoute();
     } else if (lifecycle.preloadTimeout === undefined) {
@@ -173,14 +171,16 @@ function ClientLink<
     return undefined;
   }, [disabled, intentPreload, lifecycle]);
 
+  const activeIntentPreload = intentPreload && !disabled;
+
   return createElement(
     "a",
     {
       ...anchorProps,
       "data-transitioning": isTransitioning ? "transitioning" : undefined,
       bind:
-        preload === "viewport"
-          ? [anchorProps.bind, viewportBind]
+        !disabled && preload === "viewport"
+          ? combinePropPair(anchorProps.bind, viewportBind)
           : anchorProps.bind,
       mix: [
         mix,
@@ -237,14 +237,11 @@ function ClientLink<
               ),
           );
         }),
-        intentPreload && on("mouseenter", beginIntentPreload),
-        intentPreload && on("mouseleave", cancelIntentPreload),
-        intentPreload && on("focus", beginIntentPreload),
-        intentPreload && on("blur", cancelIntentPreload),
-        intentPreload &&
-          on("touchstart", () => {
-            if (!disabled) preloadRoute();
-          }),
+        activeIntentPreload && on("mouseenter", beginIntentPreload),
+        activeIntentPreload && on("mouseleave", cancelIntentPreload),
+        activeIntentPreload && on("focus", beginIntentPreload),
+        activeIntentPreload && on("blur", cancelIntentPreload),
+        activeIntentPreload && on("touchstart", preloadRoute),
       ],
     },
     renderedChildren,
@@ -272,7 +269,7 @@ function ServerLink<
       ? children({ isActive, isTransitioning: false })
       : children;
 
-  const serverMix = combineServerLinkMixins(mix, stateMix);
+  const serverMix = combinePropPair(mix, stateMix);
   if (serverMix !== undefined) anchorProps.mix = serverMix;
 
   const element = createElement("a", anchorProps, renderedChildren);
@@ -330,10 +327,9 @@ function resolveLinkState<
   const href = disabled
     ? undefined
     : (explicitHref ??
-      (absolute ? to : undefined) ??
-      (displayedLocation === undefined
-        ? undefined
-        : router.history.createHref(displayedLocation.publicHref) || "/"));
+      (absolute
+        ? to
+        : router.history.createHref(displayedLocation!.publicHref) || "/"));
   const external =
     absolute ||
     displayedLocation?.external === true ||
@@ -408,7 +404,10 @@ function resolveLinkState<
   resolvedAnchorProps["aria-current"] = isActive ? "page" : undefined;
   resolvedAnchorProps["aria-disabled"] = disabled ? true : undefined;
   resolvedAnchorProps["data-status"] = isActive ? "active" : undefined;
-  resolvedAnchorProps.bind = combineLinkBinds(anchorProps.bind, bind);
+  resolvedAnchorProps.bind = combinePropPair<AnchorProps["bind"]>(
+    anchorProps.bind,
+    bind,
+  );
   resolvedAnchorProps.class = linkClass;
   resolvedAnchorProps.href = dangerous ? undefined : href;
   resolvedAnchorProps.role = disabled ? "link" : resolvedAnchorProps.role;
@@ -428,11 +427,8 @@ function resolveLinkState<
   };
 }
 
-function combineServerLinkMixins(
-  first: LinkStateProps["mix"],
-  second: LinkStateProps["mix"],
-): LinkStateProps["mix"] {
-  if (first) return second ? [first, second] : first;
+function combinePropPair<T>(first: T, second: T): T {
+  if (first) return (second ? [first, second] : first) as T;
   return second;
 }
 
@@ -440,14 +436,6 @@ function cancelPendingPreload(lifecycle: ClientLinkLifecycle): void {
   if (lifecycle.preloadTimeout === undefined) return;
   clearTimeout(lifecycle.preloadTimeout);
   lifecycle.preloadTimeout = undefined;
-}
-
-function combineLinkBinds(
-  first: LinkStateProps["bind"],
-  second: LinkStateProps["bind"],
-): LinkStateProps["bind"] {
-  if (first) return second ? [first, second] : first;
-  return second;
 }
 
 function linkPathIsActive(

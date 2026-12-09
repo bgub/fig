@@ -31,9 +31,6 @@ import {
   ViewTransitionTag,
 } from "./fiber-tags.ts";
 import {
-  BeforeLayoutEffect,
-  BeforePaintEffect,
-  type EffectPhase,
   ExternalStoreHook,
   hookKindNames,
   type HookKind,
@@ -321,13 +318,7 @@ function devtoolsFiberId(node: DevtoolsFiber): number {
       ? undefined
       : devtoolsFiberIds.get(node.alternate));
 
-  if (existing !== undefined) {
-    devtoolsFiberIds.set(node, existing);
-    if (node.alternate !== null) devtoolsFiberIds.set(node.alternate, existing);
-    return existing;
-  }
-
-  const id = nextDevtoolsFiberId++;
+  const id = existing ?? nextDevtoolsFiberId++;
   devtoolsFiberIds.set(node, id);
   if (node.alternate !== null) devtoolsFiberIds.set(node.alternate, id);
   return id;
@@ -358,13 +349,12 @@ function devtoolsHooks(
       const effect = hook.memoizedState as {
         controller: AbortController | null;
         deps: DependencyList | null;
-        phase: EffectPhase;
       };
       hooks.push({
         id,
         kind,
         deps: effect.deps,
-        phase: devtoolsEffectPhase(effect.phase),
+        phase: kind as FigDevtoolsEffectPhase,
         active: effect.controller !== null,
       });
     } else if (hook.kind === MemoHook) {
@@ -467,12 +457,6 @@ function devtoolsFiberInfo(node: DevtoolsFiber): {
     case ThenableTag:
       return { kind: "fragment", name: "Promise" };
   }
-}
-
-function devtoolsEffectPhase(phase: EffectPhase): FigDevtoolsEffectPhase {
-  if (phase === BeforePaintEffect) return "before-paint";
-  if (phase === BeforeLayoutEffect) return "before-layout";
-  return "reactive";
 }
 
 function devtoolsTruncate(value: string): string {

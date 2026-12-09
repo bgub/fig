@@ -40,15 +40,18 @@ export function rewriteStylesheetImports(
       continue;
     }
 
+    const urlSource = existingUrl
+      ? source
+      : `${source}${source.includes("?") ? "&" : "?"}url`;
     const local = path.scope.generateUidIdentifier("figPayloadStylesheet");
     if (statement.node.specifiers.length === 0) {
-      statement.node.source = t.stringLiteral(withUrlQuery(source));
+      statement.node.source = t.stringLiteral(urlSource);
       statement.node.specifiers.push(t.importDefaultSpecifier(local));
     } else {
       statement.insertAfter(
         t.importDeclaration(
           [t.importDefaultSpecifier(local)],
-          t.stringLiteral(withUrlQuery(source)),
+          t.stringLiteral(urlSource),
         ),
       );
     }
@@ -62,22 +65,21 @@ export function collectComponentNames(
   t: typeof babel.types,
 ): string[] {
   const names = new Set<string>();
-  for (const statement of path.get("body")) {
+  for (const statement of path.node.body) {
     const declaration =
-      statement.isExportNamedDeclaration() ||
-      statement.isExportDefaultDeclaration()
-        ? statement.get("declaration")
+      t.isExportNamedDeclaration(statement) ||
+      t.isExportDefaultDeclaration(statement)
+        ? statement.declaration
         : statement;
-    if (Array.isArray(declaration)) continue;
 
-    if (declaration.isFunctionDeclaration()) {
-      const name = declaration.node.id?.name;
+    if (t.isFunctionDeclaration(declaration)) {
+      const name = declaration.id?.name;
       if (name !== undefined && isComponentName(name)) names.add(name);
       continue;
     }
-    if (!declaration.isVariableDeclaration()) continue;
+    if (!t.isVariableDeclaration(declaration)) continue;
 
-    for (const declarator of declaration.node.declarations) {
+    for (const declarator of declaration.declarations) {
       if (
         t.isIdentifier(declarator.id) &&
         isComponentName(declarator.id.name) &&
@@ -101,11 +103,4 @@ export function mayContainStylesheetSpecifier(code: string): boolean {
 
 function hasUrlQuery(source: string): boolean {
   return hasModuleQuery(source, "url");
-}
-
-// Vite's url plugin only matches the bare `?url` flag, so this cannot use
-// withModuleQuery's `name=value` form.
-function withUrlQuery(source: string): string {
-  if (hasUrlQuery(source)) return source;
-  return `${source}${source.includes("?") ? "&" : "?"}url`;
 }

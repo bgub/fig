@@ -1,8 +1,18 @@
 import { createMixin, type MixinContext } from "@bgub/fig";
 import { on } from "@bgub/fig-dom";
-import type { Composite, Orientation } from "../internal/composite.ts";
+import type { Orientation } from "../internal/composite.ts";
 import { expectHost } from "../internal/diagnostics.ts";
 import { bindPart } from "../internal/parts.ts";
+import type { createDomRegistry } from "../internal/registration.ts";
+
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
+
+export interface RadioRegistration {
+  readonly node: HTMLElement;
+  readonly value: unknown;
+}
 
 /** Widget-level state every part reads. Built once per root render. */
 export interface RadioGroupPartState {
@@ -11,7 +21,7 @@ export interface RadioGroupPartState {
   readonly name: string;
   readonly orientation: Orientation;
   readonly readOnly: boolean;
-  readonly registry: Composite;
+  readonly registry: ReturnType<typeof createDomRegistry<RadioRegistration>>;
   readonly required: boolean;
   readonly select: (value: unknown, event: Event, trigger: Element) => void;
 }
@@ -26,9 +36,7 @@ export const radioGroupMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: RadioGroupPartState) => ({
     "aria-orientation": state.orientation,
     "aria-readonly": state.readOnly ? "true" : undefined,
-    bind: bindPart(context, state.registry, (node, signal) =>
-      state.registry.bindContainer(node, signal),
-    ),
+    bind: bindPart(context, state.registry, state.registry.bindContainer),
     "data-disabled": state.disabled ? "" : undefined,
     "data-orientation": state.orientation,
     "data-readonly": state.readOnly ? "" : undefined,
@@ -57,11 +65,11 @@ export const radioGroupMixin = /* @__PURE__ */ createMixin(
 /** Applies to a native `<input type="radio">`, which owns the interaction. */
 export const radioMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: RadioGroupPartState, own: RadioOwnState) => {
-    expectHost(context, "radio", "input");
+    if (__DEV__) expectHost(context, "radio", "input");
     const disabled = own.disabled || context.props.disabled === true;
     return {
       bind: bindPart(context, state.registry, (node, signal) => {
-        state.registry.bindItem(node, signal, own.value, disabled);
+        state.registry.bindEntry(node, signal, { node, value: own.value });
         state.bindFormReset(node, signal);
       }),
       checked: own.checked,

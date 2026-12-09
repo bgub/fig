@@ -31,16 +31,19 @@ export function createPopupFocus(
         return;
       }
       const node = trigger();
-      const document = node?.ownerDocument;
-      const active = document?.activeElement;
-      // Firefox can clear focus during native dismissal. Never override an
-      // intentional move to another control, including an onSelect callback.
-      if (
-        containsFocus() ||
-        (nativeLoss && active === document?.body) ||
-        (closingFocus !== undefined && closingFocus === active)
-      )
-        node?.focus();
+      if (node !== null) {
+        const document = node.ownerDocument;
+        const active = document.activeElement;
+        // Firefox can clear focus during native dismissal. Never override an
+        // intentional move to another control, including an onSelect callback.
+        if (
+          containsFocus() ||
+          (nativeLoss && active === document.body) ||
+          (closingFocus !== undefined && closingFocus === active)
+        ) {
+          node.focus();
+        }
+      }
       closingFocus = undefined;
       nativeLoss = false;
     },

@@ -48,10 +48,7 @@ function isDataUrl(value: string | undefined): boolean {
 
 function imageCrossorigin(value: unknown): PreloadResource["crossorigin"] {
   if (typeof value !== "string") return undefined;
-  if (value === "anonymous" || value === "use-credentials" || value === "") {
-    return value;
-  }
-  return "";
+  return value === "anonymous" || value === "use-credentials" ? value : "";
 }
 
 function imageFetchpriority(value: unknown): PreloadResource["fetchpriority"] {

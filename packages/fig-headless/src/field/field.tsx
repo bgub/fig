@@ -22,6 +22,10 @@ import { bindPart, setIdReference } from "../internal/parts.ts";
 import { createPartCollection } from "../internal/registration.ts";
 import { useRegistrationReconcile } from "../internal/reconcile.ts";
 
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
+
 export interface FieldOptions {
   disabled?: boolean;
   /** Marks the control invalid and points it at the error message. */
@@ -68,6 +72,7 @@ type FieldPart =
 
 interface FieldMessageOwnState {
   readonly id: string;
+  readonly kind: "description" | "error";
 }
 
 const defaultDescription = Symbol("fig-headless.field.description");
@@ -75,7 +80,7 @@ const defaultError = Symbol("fig-headless.field.error");
 
 const fieldLabelMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: FieldState) => {
-    expectHost(context, "field label", "label");
+    if (__DEV__) expectHost(context, "field label", "label");
     const control = createPartReference(context, "for", state.controlId);
     return {
       bind: bindPart(context, state.bind, (node, signal) =>
@@ -116,19 +121,10 @@ const fieldControlMixin = /* @__PURE__ */ createMixin(
   },
 );
 
-const fieldDescriptionMixin = /* @__PURE__ */ createMixin(
+const fieldMessageMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: FieldState, own: FieldMessageOwnState) => ({
     bind: bindPart(context, state.bind, (node, signal) =>
-      state.bind(node, signal, { kind: "description" }),
-    ),
-    id: context.props.id ?? own.id,
-  }),
-);
-
-const fieldErrorMixin = /* @__PURE__ */ createMixin(
-  (context: MixinContext, state: FieldState, own: FieldMessageOwnState) => ({
-    bind: bindPart(context, state.bind, (node, signal) =>
-      state.bind(node, signal, { kind: "error" }),
+      state.bind(node, signal, { kind: own.kind }),
     ),
     id: context.props.id ?? own.id,
   }),
@@ -154,37 +150,49 @@ export function useField(options: FieldOptions = {}): FieldParts {
   );
 
   useBeforePaint(() => {
-    const registrations = parts.items();
-    const controls = registrations.filter(
-      (part) => part.value.kind === "control",
-    );
-    const labels = registrations.filter((part) => part.value.kind === "label");
-    assertSinglePart(controls, "field control");
-    assertSinglePart(labels, "field label");
+    const controls: {
+      readonly node: HTMLElement;
+      readonly value: Extract<FieldPart, { kind: "control" }>;
+    }[] = [];
+    const labels: {
+      readonly node: HTMLElement;
+      readonly value: Extract<FieldPart, { kind: "label" }>;
+    }[] = [];
+    const descriptions: HTMLElement[] = [];
+    const errors: HTMLElement[] = [];
+    for (const part of parts.items()) {
+      switch (part.value.kind) {
+        case "control":
+          controls.push({ node: part.node, value: part.value });
+          break;
+        case "label":
+          labels.push({ node: part.node, value: part.value });
+          break;
+        case "description":
+          descriptions.push(part.node);
+          break;
+        case "error":
+          errors.push(part.node);
+          break;
+      }
+    }
+    if (__DEV__) {
+      assertSinglePart(controls, "field control");
+      assertSinglePart(labels, "field label");
+    }
     const control = controls.at(-1);
     if (control === undefined) return;
     const node = control.node;
     const label = labels.at(-1);
-    if (label?.value.kind === "label")
-      label.value.control.sync(label.node, node.id);
-    if (control.value.kind === "control")
-      control.value.label.sync(node, label?.node.id);
-    assertControlLabel(node);
-    const descriptions = registrations
-      .filter((part) => part.value.kind === "description")
-      .map((part) => part.node)
-      .sort(compareMessageOrder);
-    const errors = registrations
-      .filter((part) => part.value.kind === "error")
-      .map((part) => part.node)
-      .sort(compareMessageOrder);
-    assertUniqueIds([...descriptions, ...errors], "field messages");
-    const authored =
-      control.value.kind === "control"
-        ? control.value.describedBy?.split(/\s+/)
-        : undefined;
+    label?.value.control.sync(label.node, node.id);
+    control.value.label.sync(node, label?.node.id);
+    if (__DEV__) assertControlLabel(node);
+    descriptions.sort(compareMessageOrder);
+    errors.sort(compareMessageOrder);
+    if (__DEV__)
+      assertUniqueIds([...descriptions, ...errors], "field messages");
     const described = uniqueReferences([
-      ...(authored ?? []),
+      ...(control.value.describedBy?.split(/\s+/) ?? []),
       ...descriptions.map((description) => description.id),
       ...(invalid ? errors.map((error) => error.id) : []),
     ]).join(" ");
@@ -203,9 +211,12 @@ export function useField(options: FieldOptions = {}): FieldParts {
   return {
     control: () => fieldControlMixin(state),
     description: (key = defaultDescription) =>
-      fieldDescriptionMixin(state, { id: idFor(key, "description") }),
+      fieldMessageMixin(state, {
+        id: idFor(key, "description"),
+        kind: "description",
+      }),
     error: (key = defaultError) =>
-      fieldErrorMixin(state, { id: idFor(key, "error") }),
+      fieldMessageMixin(state, { id: idFor(key, "error"), kind: "error" }),
     label: () => fieldLabelMixin(state),
   };
 }

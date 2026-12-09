@@ -342,7 +342,7 @@ export function dataResourceKeysForError(
   if (!isAttributableError(error)) return undefined;
 
   const keys = objectDataErrors.get(error);
-  return keys === undefined || keys.length === 0 ? undefined : [...keys];
+  return keys === undefined ? undefined : [...keys];
 }
 
 function sameDataResourceKey(a: DataResourceKey, b: DataResourceKey): boolean {

@@ -35,7 +35,7 @@ export function createPreloadHeaderEntries(
 
 export function snapshotPreloadHeaderResources(
   resources: Iterable<DeliveryResource>,
-  isEarlyImage?: (resource: PreloadResource) => boolean,
+  isEarlyImage: (resource: PreloadResource) => boolean,
 ): PreloadHeaderResourceSnapshot {
   const preconnects: ServerPreloadHeaderResource[] = [];
   const criticalPreloads: ServerPreloadHeaderResource[] = [];
@@ -52,8 +52,7 @@ export function snapshotPreloadHeaderResources(
       resource.kind === "preload" &&
       (resource.as === "font" ||
         (resource.as === "image" &&
-          (resource.fetchpriority === "high" ||
-            isEarlyImage?.(resource) === true)))
+          (resource.fetchpriority === "high" || isEarlyImage(resource))))
     ) {
       criticalPreloads.push(snapshot);
     } else if (resource.kind === "stylesheet") {
@@ -191,8 +190,7 @@ function encodeLinkTarget(value: string): string | null {
       continue;
     }
 
-    const codePoint = value.codePointAt(index);
-    if (codePoint === undefined) return null;
+    const codePoint = value.codePointAt(index)!;
     const symbol = String.fromCodePoint(codePoint);
     if (symbol.length === 2) index += 1;
     try {

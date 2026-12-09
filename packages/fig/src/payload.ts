@@ -178,22 +178,6 @@ function notifyObserver<T>(
   }
 }
 
-interface Deferred<T> {
-  promise: Promise<T>;
-  reject: (reason: unknown) => void;
-  resolve: (value: T) => void;
-}
-
-function deferred<T>(): Deferred<T> {
-  let resolve: Deferred<T>["resolve"] = noop;
-  let reject: Deferred<T>["reject"] = noop;
-  const promise = new Promise<T>((innerResolve, innerReject) => {
-    resolve = innerResolve;
-    reject = innerReject;
-  });
-  return { promise, reject, resolve };
-}
-
 function decodeAssetResources(
   serialized: readonly SerializedAssetResource[] | undefined,
 ): FigAssetResource[] | null {
@@ -216,7 +200,8 @@ class PayloadDecoder {
   private done = false;
   // Resolved on abort so arrived-but-gated chunks reveal instead of waiting
   // for asset gates that may never settle.
-  private readonly gateRelease = deferred<void>();
+  private gateRelease: Promise<void> | null = null;
+  private releaseGates: (() => void) | null = null;
   private removeAbortListener: () => void = noop;
   // One closure and one refs adapter reused across every decoded model, so
   // the per-node decode loop allocates only the decoded values themselves.
@@ -225,10 +210,11 @@ class PayloadDecoder {
   private readonly valueRefs: PayloadDecodeRefs = {
     define: (id, create, fill) => this.defineObjectRef(id, create, fill),
     read: (id) => {
-      if (!this.objectRefs.has(id)) {
+      const existing = this.objectRefs.get(id);
+      if (existing === undefined) {
         throw new Error(`Payload referenced unknown object id ${id}.`);
       }
-      return this.objectRefs.get(id);
+      return existing;
     },
   };
 
@@ -262,7 +248,7 @@ class PayloadDecoder {
   abort(reason?: unknown): void {
     if (this.done) return;
     const error = new PayloadDecodeAbortedError(reason);
-    this.gateRelease.resolve(undefined);
+    this.releaseGates?.();
     void this.reader?.cancel(error).catch(noop);
     this.rejectUnresolved(error);
     this.settle({ status: "aborted" });
@@ -345,8 +331,11 @@ class PayloadDecoder {
           return;
         }
         this.rowGates.delete(row.id);
-        void Promise.race([Promise.all(gates), this.gateRelease.promise]).then(
-          () => this.fulfillChunk(chunk, decoded),
+        this.gateRelease ??= new Promise<void>((resolve) => {
+          this.releaseGates = resolve;
+        });
+        void Promise.race([Promise.all(gates), this.gateRelease]).then(() =>
+          this.fulfillChunk(chunk, decoded),
         );
         return;
       }
@@ -469,9 +458,6 @@ class PayloadDecoder {
       chunk.promise = Promise.resolve(chunk.result.value);
     } else if (chunk.result.status === "rejected") {
       chunk.promise = Promise.reject(chunk.result.error);
-      // Holes nobody awaits must not become unhandled rejections; readers
-      // still observe the stored error.
-      void chunk.promise.catch(noop);
     } else {
       chunk.promise = new Promise((resolve, reject) => {
         chunk.resolve = resolve;
@@ -493,10 +479,7 @@ class PayloadDecoder {
   private rejectChunk(id: number, chunk: DecodeChunk, error: unknown): void {
     if (chunk.result.status !== "pending") return;
     chunk.result = { error, status: "rejected" };
-    if (chunk.reject !== null) {
-      chunk.reject(error);
-      void chunk.promise?.catch(noop);
-    }
+    chunk.reject?.(error);
     chunk.resolve = null;
     chunk.reject = null;
     if (id !== 0 && !(error instanceof PayloadDecodeAbortedError)) {
@@ -611,7 +594,8 @@ class PayloadDecoder {
     create: () => T,
     fill: (value: T) => void,
   ): T {
-    if (this.objectRefs.has(id)) return this.objectRefs.get(id) as T;
+    const existing = this.objectRefs.get(id);
+    if (existing !== undefined) return existing as T;
 
     const value = create();
     this.objectRefs.set(id, value);

@@ -70,8 +70,7 @@ export async function decodePayloadResponse(
         );
       }
     },
-    prepareAssets:
-      options.prepareAssets ?? ((assets) => insertAssetResources(assets)),
+    prepareAssets: options.prepareAssets ?? insertAssetResources,
     retainAssets: options.retainAssets,
     resolveClientReference: options.resolveClientReference,
     signal,

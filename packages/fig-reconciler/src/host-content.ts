@@ -56,7 +56,7 @@ function hostTextContentPart(node: FigNode): HostTextContent {
     return hasText ? text : EmptyHostTextContent;
   }
 
-  if (node === null || node === undefined || typeof node === "boolean") {
+  if (emptyChild(node)) {
     return EmptyHostTextContent;
   }
 
