@@ -1,23 +1,8 @@
 ---
 packages:
-  "@bgub/fig":
-    type: patch
-  "@bgub/fig-reconciler":
-    type: patch
-  "@bgub/fig-dom":
-    type: patch
-  "@bgub/fig-server":
-    type: patch
   "@bgub/fig-headless":
-    type: patch
-  "@bgub/fig-tanstack-router":
-    type: patch
-  "@bgub/fig-tanstack-start":
-    type: patch
-  "@bgub/fig-refresh":
-    type: patch
-  "@bgub/fig-vite":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@bgub/fig-headless)
 ---
 
 ## Trim defensive guards and simplify package internals

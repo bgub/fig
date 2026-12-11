@@ -1,3 +1,15 @@
+## @bgub/fig-tanstack-router@2.1.2
+
+### Keep `Link` state `bind` slots stable and preserve `store.subscribe` receiver
+
+- Keep client `Link` base `bind` and `activeProps`/`inactiveProps` `bind` in fixed array slots instead of collapsing through `combinePropPair`, so toggling a conditional base `bind` does not abort and re-run state `bind` callbacks.
+- Invoke `store.subscribe!(onChange)` directly with `[store]` as the `useCallback` dependency in `useReadableStore` so prototype-based stores retain `this` binding and resubscribe when instances change.
+
+### Trim defensive guards and simplify package internals
+
+- Remove unreachable runtime guards, duplicate bookkeeping, dead branches, and hot-path throwaway allocations across core, reconciler, DOM, server, router/start, refresh, vite, and headless packages.
+- Gate `@bgub/fig-headless` development diagnostic call sites behind `__FIG_DEV__` so production builds strip diagnostics completely, and consolidate DOM registration and listbox option behavior across widgets.
+
 ## @bgub/fig-tanstack-router@2.1.0
 
 ### Preserve Link binding descriptions
