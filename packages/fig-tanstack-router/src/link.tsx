@@ -178,10 +178,10 @@ function ClientLink<
     {
       ...anchorProps,
       "data-transitioning": isTransitioning ? "transitioning" : undefined,
-      bind:
-        preload === "viewport"
-          ? [!disabled && viewportBind, anchorProps.bind]
-          : anchorProps.bind,
+      bind: [
+        !disabled && preload === "viewport" && viewportBind,
+        anchorProps.bind,
+      ],
       mix: [
         mix,
         stateMix,

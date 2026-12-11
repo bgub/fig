@@ -104,7 +104,7 @@ describe("Link", () => {
     expect(activeSignals.at(-1)!.aborted).toBe(true);
   });
 
-  it("keeps viewport preload observer and base bind slots stable across active and disabled toggles", async () => {
+  it("keeps viewport preload observer and base bind slots stable across active, preload, and disabled toggles", async () => {
     const observe = vi.fn();
     const disconnect = vi.fn();
     const observerConstructed = vi.fn();
@@ -127,20 +127,27 @@ describe("Link", () => {
       baseSignals.push(signal);
       return undefined;
     });
-    const activeBind = vi.fn(
-      (_: HTMLAnchorElement, _signal: AbortSignal) => undefined,
-    );
+    const activeSignals: AbortSignal[] = [];
+    const activeBind = vi.fn((_: HTMLAnchorElement, signal: AbortSignal) => {
+      activeSignals.push(signal);
+      return undefined;
+    });
     let setDisabledState!: (next: boolean) => void;
+    let setPreloadState!: (next: "viewport" | "intent") => void;
 
     const rootRoute = createRootRoute({
       component: () => {
         const [disabled, setDisabled] = useState(false);
+        const [preload, setPreload] = useState<"viewport" | "intent">(
+          "viewport",
+        );
         setDisabledState = setDisabled;
+        setPreloadState = setPreload;
         return (
           <Link
             to="/users/$id"
             params={{ id: "42" }}
-            preload="viewport"
+            preload={preload}
             disabled={disabled}
             bind={baseBind}
             activeProps={{ bind: activeBind }}
@@ -175,16 +182,39 @@ describe("Link", () => {
         router.navigate({ to: "/users/$id", params: { id: "42" } }),
       );
       expect(activeBind).toHaveBeenCalled();
+      const initialActiveRuns = activeBind.mock.calls.length;
+      const activeSignal = activeSignals.at(-1)!;
       expect(observerConstructed.mock.calls.length).toBe(initialObserverCount);
       expect(disconnect.mock.calls.length).toBe(initialDisconnectCount);
       expect(baseBind.mock.calls.length).toBe(initialBaseRuns);
       expect(baseSignal.aborted).toBe(false);
 
-      // Disabling tears down viewportBind without shifting baseBind's slot.
-      await act(() => setDisabledState(true));
+      // Switching preload off "viewport" tears down viewportBind without shifting caller binds.
+      await act(() => setPreloadState("intent"));
       expect(disconnect.mock.calls.length).toBe(initialDisconnectCount + 1);
       expect(baseBind.mock.calls.length).toBe(initialBaseRuns);
       expect(baseSignal.aborted).toBe(false);
+      expect(activeBind.mock.calls.length).toBe(initialActiveRuns);
+      expect(activeSignal.aborted).toBe(false);
+
+      // Switching back to "viewport" re-attaches viewportBind without shifting caller binds.
+      await act(() => setPreloadState("viewport"));
+      expect(observerConstructed.mock.calls.length).toBeGreaterThan(
+        initialObserverCount,
+      );
+      expect(baseBind.mock.calls.length).toBe(initialBaseRuns);
+      expect(baseSignal.aborted).toBe(false);
+      expect(activeBind.mock.calls.length).toBe(initialActiveRuns);
+      expect(activeSignal.aborted).toBe(false);
+
+      // Disabling tears down viewportBind without shifting caller binds.
+      const disconnectsBeforeDisable = disconnect.mock.calls.length;
+      await act(() => setDisabledState(true));
+      expect(disconnect.mock.calls.length).toBe(disconnectsBeforeDisable + 1);
+      expect(baseBind.mock.calls.length).toBe(initialBaseRuns);
+      expect(baseSignal.aborted).toBe(false);
+      expect(activeBind.mock.calls.length).toBe(initialActiveRuns);
+      expect(activeSignal.aborted).toBe(false);
     } finally {
       await act(() => root.unmount());
       container.remove();
