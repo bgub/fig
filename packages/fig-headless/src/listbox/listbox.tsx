@@ -14,7 +14,6 @@ import {
   createChangeDetails,
 } from "../internal/changes.ts";
 import { useControllableValue } from "../internal/controllable-value.ts";
-import { sameValue } from "../internal/composite.ts";
 import {
   assertAccessibleName,
   assertSingleSelection,
@@ -23,9 +22,15 @@ import { usePartIds } from "../internal/ids.ts";
 import {
   createListbox as createListboxRegistry,
   type ListboxOption,
+  listboxOptionMixin,
+  type ListboxRegistry,
 } from "../internal/listbox.ts";
-import { bindPart, setIdReference } from "../internal/parts.ts";
+import { bindPart, sameValue, setIdReference } from "../internal/parts.ts";
 import { useRegistrationReconcile } from "../internal/reconcile.ts";
+
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
 export type ListboxValueChangeDetails = ChangeDetails;
 
@@ -60,8 +65,6 @@ export interface ListboxProps<Value = unknown> extends ListboxOptions<Value> {
   children: (listbox: ListboxParts<Value>) => FigNode;
 }
 
-type ListboxRegistry = ReturnType<typeof createListboxRegistry>;
-
 interface ListboxState {
   readonly disabled: boolean;
   readonly highlighted: unknown;
@@ -71,13 +74,6 @@ interface ListboxState {
   readonly registry: ListboxRegistry;
   readonly select: (option: ListboxOption, event: Event) => void;
   readonly setHighlighted: (value: unknown) => void;
-}
-
-interface ListboxOptionState {
-  readonly disabled: boolean;
-  readonly selected: boolean;
-  readonly textValue: string | undefined;
-  readonly value: unknown;
 }
 
 const listboxRootMixin = /* @__PURE__ */ createMixin(
@@ -164,35 +160,6 @@ const listboxRootMixin = /* @__PURE__ */ createMixin(
   }),
 );
 
-const listboxOptionMixin = /* @__PURE__ */ createMixin(
-  (context: MixinContext, state: ListboxState, own: ListboxOptionState) => {
-    const disabled = own.disabled || context.props.disabled === true;
-    return {
-      "aria-disabled": disabled ? "true" : undefined,
-      "aria-selected": own.selected ? "true" : "false",
-      bind: bindPart(context, state.registry, (node, signal) =>
-        state.registry.bindOption(node, signal, {
-          disabled,
-          textValue: own.textValue,
-          value: own.value,
-        }),
-      ),
-      "data-disabled": disabled ? "" : undefined,
-      "data-highlighted": sameValue(state.highlighted, own.value)
-        ? ""
-        : undefined,
-      "data-selected": own.selected ? "" : undefined,
-      id: context.props.id ?? state.idFor(own.value, "option"),
-      role: "option",
-      type:
-        context.type === "button"
-          ? (context.props.type ?? "button")
-          : undefined,
-      tabindex: -1,
-    };
-  },
-);
-
 /** Coordinates selection and active-descendant navigation for one listbox. */
 export function useListbox<Value = unknown>(
   options: ListboxOptions<Value> = {},
@@ -207,7 +174,8 @@ export function useListbox<Value = unknown>(
     reconcile: requestReconcile,
   });
   const values = selection.value;
-  if (!multiple) assertSingleSelection(values, "single-select listbox");
+  if (!multiple && __DEV__)
+    assertSingleSelection(values, "single-select listbox");
 
   const [highlighted, setHighlightedState] = useState<{
     readonly value: unknown;
@@ -242,20 +210,22 @@ export function useListbox<Value = unknown>(
   useBeforePaint(() => {
     const mounted = registry.options();
     const nextHighlight =
-      registry.option(highlighted.value)?.disabled === false
+      registry.option(highlighted.value, mounted)?.disabled === false
         ? highlighted.value
-        : (values.find((value) => registry.option(value)?.disabled === false) ??
+        : (values.find(
+            (value) => registry.option(value, mounted)?.disabled === false,
+          ) ??
           mounted.find((option) => !option.disabled)?.value ??
           null);
     setHighlighted(nextHighlight);
 
     const root = registry.containerNode();
     if (root !== null) {
-      assertAccessibleName(root, "listbox");
+      if (__DEV__) assertAccessibleName(root, "listbox");
       const optionId =
         nextHighlight === null
           ? undefined
-          : (registry.option(nextHighlight)?.node.id ??
+          : (registry.option(nextHighlight, mounted)?.node.id ??
             idFor(nextHighlight, "option"));
       setIdReference(root, "aria-activedescendant", optionId);
     }

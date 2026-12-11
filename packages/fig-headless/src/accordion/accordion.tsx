@@ -9,13 +9,10 @@ import {
   type ChangeDetails,
   createChangeDetails,
 } from "../internal/changes.ts";
-import {
-  createComposite,
-  type Orientation,
-  sameValue,
-} from "../internal/composite.ts";
+import { createComposite, type Orientation } from "../internal/composite.ts";
 import { useControllableValue } from "../internal/controllable-value.ts";
 import { usePartIds } from "../internal/ids.ts";
+import { sameValue } from "../internal/parts.ts";
 import { useRegistrationReconcile } from "../internal/reconcile.ts";
 import { createRelations } from "../internal/relations.ts";
 import {

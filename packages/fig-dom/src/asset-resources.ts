@@ -24,30 +24,22 @@ declare const __FIG_DEV__: boolean | undefined;
 const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
 interface PersistentResourceEntry {
-  count: number;
   element: Element;
-  kind: "persistent";
   ready: Promise<void> | null;
 }
 
 type MetadataResource = Extract<FigAssetResource, { kind: "title" | "meta" }>;
 
-type DocumentResourceEntry = PersistentResourceEntry | MetadataClaims;
-
-interface DocumentResourceMeta {
-  key: string;
-  kind: FigAssetResource["kind"];
-}
-
 interface DocumentResources {
-  readonly entries: Map<string, DocumentResourceEntry>;
+  readonly persistent: Map<string, PersistentResourceEntry>;
+  readonly metadata: Map<string, MetadataClaims>;
   readonly head: Element;
   discovered: Map<string, Element> | null;
   observer: MutationObserver | null;
 }
 
 const registries = new WeakMap<Element, DocumentResources>();
-const resourceMeta = new WeakMap<Element, DocumentResourceMeta>();
+const resourceKeys = new WeakMap<Element, string>();
 const headInsertions = new WeakSet<Node>();
 
 export function commitAssetResources(
@@ -105,8 +97,19 @@ export function acquireDocumentResource(
   }
 
   const key = assetResourceKey(hostResource);
+  return acquireHoistedPersistent(registry, element, props, owner, key);
+}
+
+function acquireHoistedPersistent(
+  registry: DocumentResources,
+  element: Element,
+  props: Props,
+  owner: AssetResourceOwner,
+  key: string,
+): Element {
   const existing =
-    registry.entries.get(key)?.element ?? findDocumentResource(registry, key);
+    registry.persistent.get(key)?.element ??
+    findDocumentResource(registry, key);
   const resolved = existing ?? element;
   // An existing delivery asset keeps its first live definition, including
   // assets inserted by a payload or another owner while this render suspended.
@@ -119,29 +122,18 @@ export function acquireDocumentResource(
     if (events.length !== 0) updateEvents(existing, events);
     if (!isEmptyPropValue(props.bind)) updateBind(existing, props.bind, owner);
   }
-  return acquirePersistentResource(registry, resolved, key, hostResource.kind);
+  return acquirePersistentResource(registry, resolved, key);
 }
 
 function acquirePersistentResource(
   registry: DocumentResources,
   element: Element,
   key: string,
-  kind: FigAssetResource["kind"],
 ): Element {
-  const entry = registry.entries.get(key);
-  if (entry?.kind === "metadata") {
-    throw new Error("Expected a persistent resource entry.");
-  }
+  const entry = registry.persistent.get(key);
   if (entry === undefined) {
-    resourceMeta.set(element, { key, kind });
-    registry.entries.set(key, {
-      count: 1,
-      element,
-      kind: "persistent",
-      ready: null,
-    });
-  } else {
-    entry.count += 1;
+    resourceKeys.set(element, key);
+    registry.persistent.set(key, { element, ready: null });
   }
   return attachDocumentResource(registry, entry?.element ?? element);
 }
@@ -151,44 +143,31 @@ export function releaseDocumentResource(
   owner: AssetResourceOwner,
 ): void {
   const registry = currentDocumentResources();
-  const meta = resourceMeta.get(element);
-  if (registry === null || meta === undefined) return;
+  const key = resourceKeys.get(element);
+  if (registry === null || key === undefined) return;
 
-  const entry = registry.entries.get(meta.key);
-
-  if (entry?.kind === "metadata") {
-    releaseMetadataClaim(registry, meta.key, entry, owner);
-    return;
-  }
-  if (meta.kind === "title" || meta.kind === "meta") {
-    resourceMeta.delete(element);
-    removeReleasedResource(element);
+  const metadata = registry.metadata.get(key);
+  if (metadata !== undefined) {
+    releaseMetadataClaim(registry, key, metadata, owner);
     return;
   }
 
-  releasePersistentResource(registry, element);
+  releasePersistentResource(registry, element, key);
 }
 
 function releasePersistentResource(
   registry: DocumentResources,
   element: Element,
+  key: string,
 ): void {
-  const meta = resourceMeta.get(element);
-  if (meta === undefined) return;
-  const entry = registry.entries.get(meta.key);
-
+  const entry = registry.persistent.get(key);
   // An element displaced by a rekey collision is untracked. Forget it unless
   // another key still references it; persistent browser effects stay live.
   if (entry === undefined || entry.element !== element) {
-    if (registryReferencesElement(registry, element)) return;
-    resourceMeta.delete(element);
-    return;
+    if (!registryReferencesElement(registry, element)) {
+      resourceKeys.delete(element);
+    }
   }
-
-  if (entry.kind !== "persistent") {
-    throw new Error("Expected a persistent resource entry.");
-  }
-  if (entry.count > 0) entry.count -= 1;
 }
 
 export function updateHoistedResource(
@@ -199,7 +178,7 @@ export function updateHoistedResource(
 ): Element {
   const type = elementName(element);
   const resource = assetResourceFromHostProps(type, nextProps);
-  const meta = resourceMeta.get(element);
+  const previousKey = resourceKeys.get(element);
 
   // Hoisted placement is static fiber state. Never let props that stop
   // classifying mutate either a shared delivery asset or a metadata claim.
@@ -215,31 +194,35 @@ export function updateHoistedResource(
     return element;
   }
 
-  const entry = meta === undefined ? undefined : registry.entries.get(meta.key);
-  if (entry?.kind === "metadata") {
-    if (!isMetadataResource(resource) || key === meta?.key) {
-      entry.update(
-        owner,
-        isMetadataResource(resource)
-          ? metadataClaimProps(resource, nextProps)
-          : nextProps,
-      );
-      return entry.element;
+  const metadata =
+    previousKey === undefined ? undefined : registry.metadata.get(previousKey);
+  if (metadata !== undefined) {
+    const metadataResource = resource as MetadataResource;
+    if (key === previousKey) {
+      metadata.update(owner, metadataClaimProps(metadataResource, nextProps));
+      return metadata.element;
     }
 
-    releaseDocumentResource(element, owner);
-    return acquireMetadataClaim(registry, resource, nextProps, owner);
+    releaseMetadataClaim(registry, previousKey!, metadata, owner);
+    return acquireMetadataClaim(registry, metadataResource, nextProps, owner);
   }
 
-  if (meta === undefined || key === meta.key) {
+  if (previousKey === undefined || key === previousKey) {
     updateElement(element, previousProps, nextProps, { assetOwner: owner });
     return element;
   }
 
-  releaseDocumentResource(element, owner);
-
-  const next = adoptDocumentResource(type, nextProps) ?? element;
-  return acquireDocumentResource(next, nextProps, owner);
+  releasePersistentResource(registry, element, previousKey);
+  const existing =
+    registry.persistent.get(key)?.element ??
+    findDocumentResource(registry, key);
+  return acquireHoistedPersistent(
+    registry,
+    existing ?? document.createElement(type),
+    nextProps,
+    owner,
+    key,
+  );
 }
 
 function rejectHoistedDeclassification(
@@ -250,7 +233,7 @@ function rejectHoistedDeclassification(
     const type = elementName(element);
     const previous = assetResourceFromHostProps(type, previousProps);
     const identity =
-      resourceMeta.get(element)?.key ??
+      resourceKeys.get(element) ??
       (previous === null ? null : assetResourceKey(previous));
     const label = identity === null ? "" : ` (asset "${identity}")`;
     throw new Error(
@@ -278,7 +261,7 @@ export function insertAssetResources(
     const key = assetResourceKey(resource);
     // A registry entry only counts as present while its element is attached.
     // If external code detached it, create a replacement from this descriptor.
-    const tracked = registry.entries.get(key)?.element;
+    const tracked = registry.persistent.get(key)?.element;
     const existing =
       (tracked?.parentNode === registry.head ? tracked : null) ??
       findDocumentResource(registry, key);
@@ -290,19 +273,11 @@ export function insertAssetResources(
       // a CSS link first; claim that still-loading element too so route
       // reveal waits for the stylesheet instead of committing a blank
       // payload slot.
-      let entry = registry.entries.get(key);
-      if (entry?.kind === "metadata") {
-        throw new Error("Expected a persistent resource entry.");
-      }
+      let entry = registry.persistent.get(key);
       if (entry?.element !== existing) {
-        entry = {
-          count: 1,
-          element: existing,
-          kind: "persistent",
-          ready: null,
-        };
-        registry.entries.set(key, entry);
-        resourceMeta.set(existing, { key, kind: resource.kind });
+        entry = { element: existing, ready: null };
+        registry.persistent.set(key, entry);
+        resourceKeys.set(existing, key);
       }
       const gate = gateExistingStylesheet(registry, resource, key, entry);
       if (gate !== null) gates.push(gate);
@@ -310,19 +285,14 @@ export function insertAssetResources(
     }
 
     const element = createDeliveryResourceElement(resource);
-    const entry: PersistentResourceEntry = {
-      count: 1,
-      element,
-      kind: "persistent",
-      ready: null,
-    };
+    const entry: PersistentResourceEntry = { element, ready: null };
     entry.ready = isCriticalStylesheet(resource)
       ? whenResourceSettled(element).then(() => {
-          if (registry.entries.get(key) === entry) entry.ready = null;
+          if (registry.persistent.get(key) === entry) entry.ready = null;
         })
       : null;
-    registry.entries.set(key, entry);
-    resourceMeta.set(element, { key, kind: resource.kind });
+    registry.persistent.set(key, entry);
+    resourceKeys.set(element, key);
     insertDocumentResource(registry, element);
     if (entry.ready !== null) gates.push(entry.ready);
   }
@@ -338,7 +308,8 @@ function currentDocumentResources(): DocumentResources | null {
   let registry = registries.get(document.head);
   if (registry === undefined) {
     const created: DocumentResources = {
-      entries: new Map(),
+      persistent: new Map(),
+      metadata: new Map(),
       head: document.head,
       discovered: null,
       observer: null,
@@ -394,11 +365,11 @@ function acquireDeclaredResource(
 
   const key = assetResourceKey(resource);
   const element =
-    registry.entries.get(key)?.element ??
+    registry.persistent.get(key)?.element ??
     findDocumentResource(registry, key) ??
     createDeliveryResourceElement(resource);
 
-  acquirePersistentResource(registry, element, key, resource.kind);
+  acquirePersistentResource(registry, element, key);
 }
 
 function updateDeclaredMetadata(
@@ -407,13 +378,10 @@ function updateDeclaredMetadata(
   resource: MetadataResource,
   owner: AssetResourceOwner,
 ): void {
-  const entry = registry.entries.get(key);
+  const entry = registry.metadata.get(key);
   if (entry === undefined) {
     acquireDeclaredResource(registry, resource, owner);
     return;
-  }
-  if (entry.kind !== "metadata") {
-    throw new Error("Expected a metadata resource entry.");
   }
   entry.update(owner, metadataResourceProps(resource));
 }
@@ -423,13 +391,8 @@ function releaseDeclaredResource(
   key: string,
   owner: AssetResourceOwner,
 ): void {
-  const entry = registry.entries.get(key);
-  if (entry === undefined) return;
-  if (entry.kind === "metadata") {
-    releaseMetadataClaim(registry, key, entry, owner);
-  } else {
-    releasePersistentResource(registry, entry.element);
-  }
+  const entry = registry.metadata.get(key);
+  if (entry !== undefined) releaseMetadataClaim(registry, key, entry, owner);
 }
 
 function acquireMetadataClaim(
@@ -441,11 +404,7 @@ function acquireMetadataClaim(
 ): Element {
   const key = assetResourceKey(resource);
   const claimProps = metadataClaimProps(resource, props);
-  let entry = registry.entries.get(key);
-
-  if (entry?.kind === "persistent") {
-    throw new Error("Expected a metadata resource entry.");
-  }
+  let entry = registry.metadata.get(key);
 
   if (entry === undefined) {
     const element =
@@ -453,8 +412,8 @@ function acquireMetadataClaim(
       candidate ??
       document.createElement(resource.kind);
     entry = new MetadataClaims(element, resource.kind, owner, claimProps);
-    registry.entries.set(key, entry);
-    resourceMeta.set(element, { key, kind: resource.kind });
+    registry.metadata.set(key, entry);
+    resourceKeys.set(element, key);
   } else {
     entry.acquire(owner, claimProps);
   }
@@ -469,8 +428,8 @@ function releaseMetadataClaim(
   owner: AssetResourceOwner,
 ): void {
   if (entry.release(owner) === "retained") return;
-  registry.entries.delete(key);
-  resourceMeta.delete(entry.element);
+  registry.metadata.delete(key);
+  resourceKeys.delete(entry.element);
   removeReleasedResource(entry.element);
 }
 
@@ -593,7 +552,7 @@ function registryReferencesElement(
   registry: DocumentResources,
   element: Element,
 ): boolean {
-  for (const entry of registry.entries.values()) {
+  for (const entry of registry.persistent.values()) {
     if (entry.element === element) return true;
   }
   return false;
@@ -610,7 +569,7 @@ function gateExistingStylesheet(
   if (!isPendingStylesheetElement(entry.element)) return null;
 
   const gate = whenResourceSettled(entry.element).then(() => {
-    if (registry.entries.get(key) === entry) entry.ready = null;
+    if (registry.persistent.get(key) === entry) entry.ready = null;
   });
   entry.ready = gate;
   return gate;
@@ -643,8 +602,6 @@ function isCriticalStylesheet(resource: FigAssetResource): boolean {
 
 function isPendingStylesheetElement(element: Element): boolean {
   return (
-    elementName(element) === "link" &&
-    element.getAttribute("rel") === "stylesheet" &&
     "sheet" in element &&
     (element as { sheet: StyleSheet | null }).sheet === null
   );

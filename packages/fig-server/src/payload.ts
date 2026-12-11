@@ -166,8 +166,6 @@ type TaskValue =
   | { kind: "node-promise"; value: Thenable<AwaitedFigNode> }
   | { kind: "promise"; value: Thenable };
 
-type Component = PayloadComponent;
-
 type RenderFrame = {
   contextValues: ContextValues;
   // Built lazily on the first function component; reused for the whole task
@@ -501,7 +499,7 @@ function serializeNodeOrLazy(
         scopedAssets,
       );
     }
-    return outlineError(frame, error, "lazy", scopedAssets);
+    return outlineError(frame, error, scopedAssets);
   }
 }
 
@@ -643,7 +641,7 @@ function serializeElementModel(
 }
 
 function serializeFunctionComponent(
-  type: Component,
+  type: PayloadComponent,
   props: Props,
   frame: RenderFrame,
 ): PayloadModel {
@@ -856,11 +854,10 @@ function outlineTask(
 function outlineError(
   frame: RenderFrame,
   error: unknown,
-  referenceKind: OutlineKind,
   scopedAssets: SerializedAssetResource[],
 ): PayloadSpecialModel {
   const request = frame.request;
-  const outline = createOutline(request, referenceKind, scopedAssets);
+  const outline = createOutline(request, "lazy", scopedAssets);
   // Assets first so a decoder that drops gates on error rows sees the row
   // order it expects; the assets still preload even though the row failed.
   emitRow(request, {
@@ -1041,6 +1038,6 @@ function invalidChildError(value: unknown): Error {
   );
 }
 
-function throwIfAborted(signal?: AbortSignal | null): void {
+function throwIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw new PayloadRequestCancelledError();
 }

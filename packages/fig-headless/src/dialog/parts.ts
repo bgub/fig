@@ -5,6 +5,10 @@ import { bindPart, triggerProps } from "../internal/parts.ts";
 import { createPartReference } from "../internal/part-reference.ts";
 import type { DialogRegistry } from "./registry.ts";
 
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
+
 /** Widget-level state every part reads. Built once per root render. */
 export interface DialogPartState {
   readonly closeOnBackdrop: boolean;
@@ -22,7 +26,7 @@ export interface DialogPartState {
 
 export const dialogTriggerMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: DialogPartState) => {
-    expectHost(context, "dialog trigger", "button");
+    if (__DEV__) expectHost(context, "dialog trigger", "button");
     return {
       ...triggerProps(context, { disabled: false }),
       "aria-haspopup": "dialog",
@@ -42,7 +46,7 @@ export const dialogTriggerMixin = /* @__PURE__ */ createMixin(
 
 export const dialogMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: DialogPartState) => {
-    expectHost(context, "dialog", "dialog");
+    if (__DEV__) expectHost(context, "dialog", "dialog");
     const title = createPartReference(
       context,
       "aria-labelledby",
@@ -105,25 +109,21 @@ export const dialogMixin = /* @__PURE__ */ createMixin(
 
 export const dialogTitleMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: DialogPartState) => ({
-    bind: bindPart(context, state.registry, (node, signal) =>
-      state.registry.bindTitle(node, signal),
-    ),
+    bind: bindPart(context, state.registry, state.registry.bindTitle),
     id: context.props.id ?? state.titleId,
   }),
 );
 
 export const dialogDescriptionMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: DialogPartState) => ({
-    bind: bindPart(context, state.registry, (node, signal) =>
-      state.registry.bindDescription(node, signal),
-    ),
+    bind: bindPart(context, state.registry, state.registry.bindDescription),
     id: context.props.id ?? state.descriptionId,
   }),
 );
 
 export const dialogDismissMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: DialogPartState) => {
-    expectHost(context, "dialog dismiss control", "button");
+    if (__DEV__) expectHost(context, "dialog dismiss control", "button");
     return {
       ...triggerProps(context, { disabled: false }),
       mix: on("click", (event) => {

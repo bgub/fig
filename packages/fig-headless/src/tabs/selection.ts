@@ -3,12 +3,9 @@ import {
   type ChangeDetails,
   createChangeDetails,
 } from "../internal/changes.ts";
-import {
-  type CompositeItem,
-  isNativeEnabled,
-  sameValue,
-} from "../internal/composite.ts";
+import { type CompositeItem, isNativeEnabled } from "../internal/composite.ts";
 import { useControllableValue } from "../internal/controllable-value.ts";
+import { sameValue } from "../internal/parts.ts";
 import { useRegistrationReconcile } from "../internal/reconcile.ts";
 import { createTabsRegistry } from "./registry.ts";
 
@@ -69,9 +66,12 @@ export function useTabsSelection<Value>(options: TabsSelectionOptions<Value>) {
   const autoSelect = !controlled && options.implicitDefault;
   const registry = useMemo(() => createTabsRegistry(registrationChanged), []);
 
-  const setHighlighted = useStableEvent((highlighted: unknown) => {
-    setHighlightedState(() => highlighted);
-  });
+  const setHighlighted = useMemo(
+    () => (next: unknown) => {
+      setHighlightedState(() => next);
+    },
+    [],
+  );
 
   const select = useStableEvent(
     (next: unknown, event: Event, trigger: Element) => {
@@ -98,8 +98,7 @@ export function useTabsSelection<Value>(options: TabsSelectionOptions<Value>) {
   });
 
   useBeforePaint(() => {
-    registry.sync();
-    const tabs = registry.items();
+    const tabs = registry.sync();
     const focusable = tabs.filter(isNativeEnabled);
     const previous = tracker.value;
     const changed = !sameValue(previous, value);

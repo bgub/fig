@@ -106,6 +106,7 @@ function serializeAttributes(
   if (
     type === "option" &&
     props.selected === undefined &&
+    selectProps !== null &&
     optionSelected(optionValue(props), selectProps)
   ) {
     attributes += " selected";
@@ -144,8 +145,8 @@ function serializeProp(type: string, name: string, value: unknown): string {
   throw new Error(`Cannot serialize prop "${name}" to HTML.`);
 }
 
-function optionSelected(value: unknown, selectProps: Props | null): boolean {
-  if (selectProps === null) return false;
+function optionSelected(value: string | null, selectProps: Props): boolean {
+  if (value === null) return false;
 
   const selectValue =
     selectProps.value !== undefined
@@ -153,12 +154,9 @@ function optionSelected(value: unknown, selectProps: Props | null): boolean {
       : selectProps.defaultValue;
   if (emptyValue(selectValue)) return false;
 
-  const optionValue = formString(value);
-  if (optionValue === null) return false;
-
-  if (!Array.isArray(selectValue)) return String(selectValue) === optionValue;
+  if (!Array.isArray(selectValue)) return String(selectValue) === value;
   for (const selectedValue of selectValue) {
-    if (String(selectedValue) === optionValue) return true;
+    if (String(selectedValue) === value) return true;
   }
   return false;
 }
@@ -210,7 +208,7 @@ function serializeAttribute(name: string, value: string): string {
 
 function serializeStyle(value: unknown): string {
   if (emptyValue(value)) return "";
-  if (typeof value !== "object" || value === null) {
+  if (typeof value !== "object") {
     throw new Error("The style prop must be an object during server render.");
   }
 

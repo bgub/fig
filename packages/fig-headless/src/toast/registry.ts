@@ -1,10 +1,14 @@
-import { onAbort, sameValue } from "../internal/composite.ts";
 import {
   assertAccessibleName,
   assertSinglePart,
   assertUniqueValues,
 } from "../internal/diagnostics.ts";
+import { onAbort, sameValue } from "../internal/parts.ts";
 import { createPartCollection } from "../internal/registration.ts";
+
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
 export interface ToastRegistration {
   readonly duration: number | null;
@@ -26,7 +30,7 @@ type PauseReason = "document" | "focus" | "pointer";
 
 /** Mounted toast lifetimes and pause state, independent of rendered markup. */
 export function createToastRegistry(
-  registrationChanged: () => void,
+  registrationChanged: (() => void) | undefined,
   onTimeout: (registration: ToastRegistration) => void,
 ) {
   const toasts = new Map<HTMLElement, TimerRegistration>();
@@ -77,26 +81,29 @@ export function createToastRegistry(
     const registration: TimerRegistration = sameLifetime
       ? previous
       : {
-          ...config,
+          duration: config.duration,
           node,
+          remaining: config.duration ?? 0,
           signal,
-          remaining: 0,
           started: 0,
           timer: undefined,
+          value: config.value,
         };
-    registration.duration = config.duration;
-    registration.value = config.value;
-    registration.remaining = config.duration ?? 0;
-    registration.timer = undefined;
+    if (sameLifetime) {
+      registration.duration = config.duration;
+      registration.value = config.value;
+      registration.remaining = config.duration ?? 0;
+      registration.timer = undefined;
+    }
     toasts.set(node, registration);
     if (paused.size === 0) start(registration);
-    registrationChanged();
+    registrationChanged?.();
     if (!sameLifetime)
       onAbort(signal, () => {
         if (toasts.get(node) !== registration) return;
         toasts.delete(node);
         clear(registration);
-        registrationChanged();
+        registrationChanged?.();
       });
   }
 
@@ -152,12 +159,14 @@ export function createToastRegistry(
   }
 
   function validate(): void {
-    const mountedRegions = regions.items();
-    assertSinglePart(mountedRegions, "toast region");
-    for (const mountedRegion of mountedRegions) {
-      assertAccessibleName(mountedRegion.node, "toast region");
+    if (__DEV__) {
+      const mountedRegions = regions.items();
+      assertSinglePart(mountedRegions, "toast region");
+      for (const mountedRegion of mountedRegions) {
+        assertAccessibleName(mountedRegion.node, "toast region");
+      }
+      assertUniqueValues([...toasts.values()], "toast");
     }
-    assertUniqueValues([...toasts.values()], "toast");
   }
 
   return {

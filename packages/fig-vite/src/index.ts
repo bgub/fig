@@ -95,7 +95,7 @@ export function figRefresh(options: FigRefreshOptions = {}): FigRefreshPlugin {
       const gate = this.environment.config.define?.__FIG_DEV__;
       if (gate !== undefined && !developmentGate(gate)) return null;
 
-      const clean = id.split("?")[0] ?? id;
+      const clean = id.split("?")[0];
       if (clean.includes("/node_modules/") || !include.test(clean)) return null;
       const { transformModule } = await import("./transform.ts");
       return transformModule(code, clean);

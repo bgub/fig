@@ -18,10 +18,6 @@ type NavigationAttemptHandle = {
 type NavigationBroker = {
   blockers: Set<RegisteredNavigationBlocker>;
   pendingAttempt?: NavigationAttempt;
-  runAttempt: (
-    onBlocked: () => void,
-    navigate: () => void,
-  ) => NavigationAttemptHandle;
   unregisterHistoryBlocker: () => void;
 };
 
@@ -52,14 +48,12 @@ export function runNavigationAttempt(
     navigate();
     return settledNavigationAttempt;
   }
-  return broker.runAttempt(onBlocked, navigate);
+  return runBrokerAttempt(broker, onBlocked, navigate);
 }
 
 function createNavigationBroker(router: AnyRouter): NavigationBroker {
   const broker: NavigationBroker = {
     blockers: new Set(),
-    runAttempt: (onBlocked, navigate) =>
-      runBrokerAttempt(broker, onBlocked, navigate),
     unregisterHistoryBlocker: router.history.block({
       blockerFn: (args: BlockerFnArgs) => runNavigationBlockers(broker, args),
       enableBeforeUnload: () =>

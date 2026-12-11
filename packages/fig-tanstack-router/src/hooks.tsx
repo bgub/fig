@@ -446,15 +446,18 @@ export type MatchRouteFn<TRouter extends AnyRouter = RegisteredRouter> = <
   options: UseMatchRouteOptions<TRouter, TFrom, TTo, TMaskFrom, TMaskTo>,
 ) => false | Expand<ResolveRoute<TRouter, TFrom, TTo>["types"]["allParams"]>;
 
+function selectLocationHref(
+  location: { href: string } | undefined,
+): string | undefined {
+  return location?.href;
+}
+
 export function useMatchRoute<
   TRouter extends AnyRouter = RegisteredRouter,
 >(): MatchRouteFn<TRouter> {
   const router = useRouter<TRouter>();
-  useReadableStore(router.stores.location, (location) => location.href);
-  useReadableStore(
-    router.stores.resolvedLocation,
-    (location) => location?.href,
-  );
+  useReadableStore(router.stores.location, selectLocationHref);
+  useReadableStore(router.stores.resolvedLocation, selectLocationHref);
   useReadableStore(router.stores.status);
   return useCallback(
     (options: UseMatchRouteOptions<TRouter>) => {

@@ -11,7 +11,7 @@ import { on } from "@bgub/fig-dom";
 import { createHoverIntent } from "../internal/hover.ts";
 import { trackHoverTransit } from "../internal/hover-transit.ts";
 import { createPartSlot } from "../internal/registration.ts";
-import { bindPart } from "../internal/parts.ts";
+import { bindPart, onAbort } from "../internal/parts.ts";
 import { type MenuOptions, type MenuParts, useMenu } from "./menu.tsx";
 import {
   type MenuFocusTarget,
@@ -54,10 +54,10 @@ interface SubmenuState {
 const submenuTriggerBehavior = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: SubmenuState) => ({
     bind: bindPart(context, state.bindTrigger, (node, signal) => {
-      if (state.bindTrigger(node, signal))
-        signal.addEventListener("abort", () => state.hover(), { once: true });
+      if (state.bindTrigger(node, signal)) onAbort(signal, () => state.hover());
       if (state.disabled) state.hover();
     }),
+    // Reassert after child.trigger(), whose popover trigger clears disability.
     "aria-disabled": state.disabled ? "true" : undefined,
     "data-disabled": state.disabled ? "" : undefined,
     mix: [
@@ -186,7 +186,7 @@ export function useMenuSubmenu<ParentValue, Value = unknown>(
   });
   const controller = menuController(menu);
   const intent = useMemo(createHoverIntent, []);
-  const trigger = useMemo(() => createPartSlot(() => {}), []);
+  const trigger = useMemo(() => createPartSlot(), []);
   const activation = useMemo(
     () => ({ openedOnHover: false, pointerType: "" }),
     [],
@@ -235,9 +235,7 @@ export function useMenuSubmenu<ParentValue, Value = unknown>(
   function focusedItem(): Element | undefined {
     const popup = controller.popup();
     const active = popup?.ownerDocument.activeElement;
-    return active !== null && active !== undefined && popup?.contains(active)
-      ? active
-      : undefined;
+    return active != null && popup?.contains(active) ? active : undefined;
   }
   const closeTree = useStableEvent((focusOrigin?: Element) => {
     const origin = focusOrigin ?? focusedItem();

@@ -137,7 +137,7 @@ export function collectRouterHeadTags(
   let selectedTitle: RouterManagedTag | undefined;
 
   for (let matchIndex = matches.length - 1; matchIndex >= 0; matchIndex -= 1) {
-    const routeMeta = matches[matchIndex]?.meta ?? [];
+    const routeMeta = matches[matchIndex].meta ?? [];
     for (let metaIndex = routeMeta.length - 1; metaIndex >= 0; metaIndex -= 1) {
       const value = routeMeta[metaIndex];
       if (value === undefined) continue;

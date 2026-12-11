@@ -70,7 +70,6 @@ interface InspectRect {
 }
 
 interface RenderSnapshot {
-  commits: FigDevtoolsCommitSnapshot[];
   rootCommits: FigDevtoolsCommitSnapshot[];
   roots: FigDevtoolsRootSnapshot[];
   root: FigDevtoolsRootSnapshot | null;
@@ -233,6 +232,8 @@ function devtoolsHeader({
   showHost,
   snapshot,
 }: DevtoolsHeaderOptions): FigNode {
+  const hostLabel = showHost ? "Hide HTML elements" : "Show HTML elements";
+
   return h(
     "header",
     { class: "fig-devtools__header" },
@@ -260,9 +261,9 @@ function devtoolsHeader({
       ),
       button("HTML", () => setShowHost(!showHost), {
         active: showHost,
-        ariaLabel: hostToggleLabel(showHost),
+        ariaLabel: hostLabel,
         ariaPressed: showHost,
-        title: hostToggleLabel(showHost),
+        title: hostLabel,
       }),
       snapshot.live
         ? null
@@ -276,10 +277,6 @@ function devtoolsHeader({
         : null,
     ),
   );
-}
-
-function hostToggleLabel(showHost: boolean): string {
-  return showHost ? "Hide HTML elements" : "Show HTML elements";
 }
 
 function collapsedTab(setOpen: (open: boolean) => void): FigNode {
@@ -324,8 +321,9 @@ function useInspectMode(
         if (inspected === null) return null;
 
         const root = hook.roots.get(inspected.rootId);
-        const inspectedFiber = findFiber(root?.tree ?? null, inspected.fiberId);
-        if (root === undefined || inspectedFiber === null) return null;
+        if (root === undefined) return null;
+        const inspectedFiber = findFiber(root.tree, inspected.fiberId);
+        if (inspectedFiber === null) return null;
 
         const fiber = nearestVisibleFiber(root.tree, inspectedFiber, showHost);
         if (fiber === null) return null;
@@ -567,7 +565,6 @@ function timeTravelBar(
   const commits = snapshot.rootCommits;
   const total = commits.length;
   const index = currentCommitIndex(snapshot);
-  const shown = snapshot.commit ?? commits.at(-1) ?? null;
 
   return h(
     "section",
@@ -584,26 +581,24 @@ function timeTravelBar(
     h(
       "div",
       { class: "fig-devtools__tt-status" },
-      total === 0
-        ? h("span", { class: "fig-devtools__tt-empty" }, "No commits yet")
-        : h(
-            "span",
-            { class: "fig-devtools__tt-position" },
-            `${index + 1} / ${total}`,
-          ),
-      total === 0
-        ? null
-        : h(
-            "time",
-            { class: "fig-devtools__tt-time" },
-            commitTimeLabel(commits, index),
-          ),
-      total === 0
-        ? null
-        : snapshot.live
-          ? h("span", { class: "fig-devtools__tt-state is-live" }, "live")
-          : h("span", { class: "fig-devtools__tt-state" }, "snapshot"),
-      shown === null ? null : workBadges(shown),
+      ...(total === 0
+        ? [h("span", { class: "fig-devtools__tt-empty" }, "No commits yet")]
+        : [
+            h(
+              "span",
+              { class: "fig-devtools__tt-position" },
+              `${index + 1} / ${total}`,
+            ),
+            h(
+              "time",
+              { class: "fig-devtools__tt-time" },
+              commitTimeLabel(commits, index),
+            ),
+            snapshot.live
+              ? h("span", { class: "fig-devtools__tt-state is-live" }, "live")
+              : h("span", { class: "fig-devtools__tt-state" }, "snapshot"),
+            workBadges(commits[index]),
+          ]),
     ),
     snapshot.roots.length > 1
       ? rootSelector(snapshot, selection, setSelection)
@@ -623,10 +618,11 @@ function timeTravelBar(
 function currentCommitIndex(snapshot: RenderSnapshot): number {
   const total = snapshot.rootCommits.length;
   if (total === 0) return -1;
-  if (snapshot.commit === null) return total - 1;
+  const selectedCommit = snapshot.commit;
+  if (selectedCommit === null) return total - 1;
 
   const index = snapshot.rootCommits.findIndex(
-    (commit) => commit.id === snapshot.commit?.id,
+    (commit) => commit.id === selectedCommit.id,
   );
   return index === -1 ? total - 1 : index;
 }
@@ -865,14 +861,11 @@ function detailsPane(
   selection: Selection,
   setSelection: SetSelection,
 ): FigNode {
-  const fiber =
-    findFiber(snapshot.root?.tree ?? null, selection.selectedFiberId) ??
-    snapshot.root?.tree ??
-    null;
-
-  if (fiber === null) {
-    return h("p", { class: "fig-devtools__empty" }, "No fiber selected.");
+  const root = snapshot.root;
+  if (root === null) {
+    return emptyNote("No fiber selected.");
   }
+  const fiber = findFiber(root.tree, selection.selectedFiberId) ?? root.tree;
 
   return h(
     "section",
@@ -884,7 +877,7 @@ function detailsPane(
       h("span", { class: "fig-devtools__chip" }, fiber.kind),
     ),
     tabBar(selection, setSelection),
-    detailTab(selection.tab, fiber, snapshot.root),
+    selection.tab === "advanced" ? advancedTab(fiber) : detailsTab(fiber, root),
   );
 }
 
@@ -911,19 +904,11 @@ function tabBar(selection: Selection, setSelection: SetSelection): FigNode {
   );
 }
 
-function detailTab(
-  tab: DetailTab,
-  fiber: FigDevtoolsFiberSnapshot,
-  root: FigDevtoolsRootSnapshot | null,
-): FigNode {
-  return tab === "advanced" ? advancedTab(fiber) : detailsTab(fiber, root);
-}
-
 // The everyday view: props, hooks, and (when present) context and data,
 // stacked so the common questions are answered without switching tabs.
 function detailsTab(
   fiber: FigDevtoolsFiberSnapshot,
-  root: FigDevtoolsRootSnapshot | null,
+  root: FigDevtoolsRootSnapshot,
 ): FigNode {
   return h(
     "div",
@@ -937,9 +922,8 @@ function detailsTab(
 
 function dataResourcesForFiber(
   fiber: FigDevtoolsFiberSnapshot,
-  root: FigDevtoolsRootSnapshot | null,
+  root: FigDevtoolsRootSnapshot,
 ): FigDevtoolsRootSnapshot["dataResources"] {
-  if (root === null) return [];
   // The root lists the whole store: entries with no committed subscriber
   // (unclaimed preloads, hydrated-but-unread rows) appear nowhere else.
   if (fiber.kind === "root") return root.dataResources;
@@ -960,7 +944,7 @@ function advancedTab(fiber: FigDevtoolsFiberSnapshot): FigNode {
       row("Fiber id", String(fiber.id)),
       row("Work", formatWork(fiber.pendingWork, fiber.childWork)),
     ]),
-    fiber.host === undefined ? null : hostSection(fiber),
+    fiber.host === undefined ? null : hostSection(fiber, fiber.host),
     fiber.capturedError === undefined
       ? null
       : section("Error", [
@@ -1083,11 +1067,14 @@ function emptyNote(text: string): FigNode {
   return h("p", { class: "fig-devtools__empty" }, text);
 }
 
-function hostSection(fiber: FigDevtoolsFiberSnapshot): FigNode {
+function hostSection(
+  fiber: FigDevtoolsFiberSnapshot,
+  host: NonNullable<FigDevtoolsFiberSnapshot["host"]>,
+): FigNode {
   const html =
-    fiber.host?.kind === "text"
-      ? formatTextNode(fiber)
-      : formatElementNode(fiber);
+    host.kind === "text"
+      ? formatTextNode(fiber, host)
+      : formatElementNode(fiber, host);
   return section("HTML", h("pre", { class: "fig-devtools__html" }, html));
 }
 
@@ -1204,7 +1191,6 @@ function currentSnapshot(
       : commits.filter((commit) => commit.rootId === selectedRoot.id);
 
   return {
-    commits,
     rootCommits,
     roots,
     root: selectedRoot,
@@ -1284,9 +1270,12 @@ function treeLabel(fiber: FigDevtoolsFiberSnapshot): string {
   return `${fiber.name}${key}`;
 }
 
-function formatElementNode(fiber: FigDevtoolsFiberSnapshot): string {
-  const tagName = fiber.host?.tagName ?? fiber.name;
-  const attributes = Object.entries(fiber.host?.attributes ?? {});
+function formatElementNode(
+  fiber: FigDevtoolsFiberSnapshot,
+  host: NonNullable<FigDevtoolsFiberSnapshot["host"]>,
+): string {
+  const tagName = host.tagName ?? fiber.name;
+  const attributes = Object.entries(host.attributes ?? {});
   const props = attributes
     .map(([name, value]) => `${name}=${JSON.stringify(value)}`)
     .join(" ");
@@ -1294,8 +1283,11 @@ function formatElementNode(fiber: FigDevtoolsFiberSnapshot): string {
   return `<${tagName}${suffix}>`;
 }
 
-function formatTextNode(fiber: FigDevtoolsFiberSnapshot): string {
-  return JSON.stringify(fiber.host?.text ?? fiber.props.nodeValue ?? "");
+function formatTextNode(
+  fiber: FigDevtoolsFiberSnapshot,
+  host: NonNullable<FigDevtoolsFiberSnapshot["host"]>,
+): string {
+  return JSON.stringify(host.text ?? fiber.props.nodeValue ?? "");
 }
 
 function formatValue(
@@ -1332,10 +1324,10 @@ function formatValue(
     return `<${node.nodeName.toLowerCase()}>`;
   }
 
-  const record = value as Record<string, unknown>;
-  const entries = Object.entries(record).slice(0, 4);
-  const suffix = Object.keys(record).length > 4 ? ", ..." : "";
-  const body = entries
+  const allEntries = Object.entries(value as Record<string, unknown>);
+  const suffix = allEntries.length > 4 ? ", ..." : "";
+  const body = allEntries
+    .slice(0, 4)
     .map(([key, item]) => `${key}: ${formatValue(item, depth + 1, seen)}`)
     .join(", ");
 

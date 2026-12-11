@@ -31,7 +31,7 @@ export function suspenseBoundaryFor(
 }
 
 function suspenseBoundary(
-  start: TextLike,
+  start: Comment,
   initialMarker: SuspenseMarker,
 ): DehydratedSuspenseBoundary<Element, TextLike> | null {
   const end = suspenseBoundaryEnd(start);
@@ -50,9 +50,7 @@ function suspenseBoundary(
   };
 }
 
-function suspenseMarker(node: unknown): SuspenseMarker | null {
-  if (!isComment(node)) return null;
-
+function suspenseMarker(node: Comment): SuspenseMarker | null {
   if (node.data === SUSPENSE_COMPLETED_MARKER) {
     return { id: null, status: "completed" };
   }
@@ -97,15 +95,14 @@ function suspenseBoundaryEnd(start: TextLike): TextLike | null {
   return null;
 }
 
-function suspenseBoundaryError(
-  start: TextLike,
-): DehydratedSuspenseError | null {
+function suspenseBoundaryError(start: Comment): DehydratedSuspenseError | null {
   const placeholder = start.nextSibling;
-  if (!hasDataset(placeholder)) return null;
+  if (placeholder === null || !("dataset" in placeholder)) return null;
 
+  const { dataset } = placeholder as Element & { dataset: DOMStringMap };
   return {
-    digest: placeholder.dataset.dgst,
-    message: placeholder.dataset.msg,
+    digest: dataset.dgst,
+    message: dataset.msg,
   };
 }
 
@@ -217,20 +214,8 @@ export function removeNode(node: Node): void {
   node.parentNode?.removeChild(node);
 }
 
-function isComment(node: unknown): node is Comment {
-  return (
-    typeof node === "object" &&
-    node !== null &&
-    "data" in node &&
-    "nodeType" in node &&
-    node.nodeType === 8
-  );
-}
-
-function hasDataset(
-  node: unknown,
-): node is Element & { dataset: DOMStringMap } {
-  return typeof node === "object" && node !== null && "dataset" in node;
+function isComment(node: Node): node is Comment {
+  return node.nodeType === 8;
 }
 
 function isNode(value: unknown): value is Node {

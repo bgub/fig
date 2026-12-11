@@ -24,7 +24,6 @@ import {
 } from "./fiber-tags.ts";
 import { walkFiberForest, walkFiberSubtree } from "./fiber-traversal.ts";
 import {
-  AdoptedFlag,
   DeletionFlag,
   HoistedStaticFlag,
   HostUpdateMask,
@@ -365,10 +364,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
       !layoutChanged && cursor !== null;
       cursor = cursor.sibling
     ) {
-      if (
-        (cursor.flags & PlacementFlag) !== 0 &&
-        (cursor.alternate !== null || (cursor.flags & AdoptedFlag) !== 0)
-      ) {
+      if ((cursor.flags & PlacementFlag) !== 0 && cursor.alternate !== null) {
         layoutChanged = true;
       }
     }
@@ -400,12 +396,14 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
           continue;
         }
         if (cursorPlaced) {
-          const name = viewTransitionName(cursor);
-          const pairedExit = exitsByName.get(name);
+          const explicitName =
+            exitsByName.size > 0 ? explicitViewTransitionName(cursor) : null;
+          const pairedExit =
+            explicitName === null ? undefined : exitsByName.get(explicitName);
           if (pairedExit !== undefined) {
             if (!insideBoundary) plan.rootAffected = true;
             collectViewTransitionPair(plan, pairedExit, cursor);
-            exitsByName.delete(name);
+            exitsByName.delete(explicitName!);
           } else if (cursor.alternate !== null) {
             collectViewTransitionSurfaces(
               cursor.alternate,
@@ -467,7 +465,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
         }
         collectFinishedViewTransitions(
           cursor.child,
-          cursorPlaced,
+          false,
           true,
           contentChanged || layoutChanged,
           collection,
@@ -516,7 +514,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
           }
         }
       }
-      return true;
+      return (cursor.subtreeFlags & ViewTransitionStaticFlag) !== 0;
     });
   }
 
@@ -731,10 +729,8 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
           if (offscreen || (!surface.mustAnimate && !moved)) {
             surface.skipped = true;
             host.restore(surface.instance, surface.props);
-            if (oldSurface !== undefined) {
-              oldSurface.skipped = true;
-              result.canceledNames.push(surface.name);
-            }
+            oldSurface!.skipped = true;
+            result.canceledNames.push(surface.name);
             continue;
           }
           if (
@@ -856,11 +852,9 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
     viewTransitions: true,
     suspend(rootIdentity, onReady) {
       const root = rootIdentity as PlannerRoot<Container>;
+      if (!isEligible(root) || host.suspend === undefined) return false;
       const options = getRootTransitionOptions(root, root.renderLanes);
-      return (
-        isEligible(root) &&
-        host.suspend?.(root.container, options, onReady) === true
-      );
+      return host.suspend(root.container, options, onReady);
     },
     commit(context) {
       const root = context.root as PlannerRoot<Container>;

@@ -45,7 +45,7 @@ const applicationEntryIds = new Set([
   "#tanstack-router-entry",
   "#tanstack-start-entry",
 ]);
-const applicationEntryPattern = /^#tanstack-(?:router|start)-entry$/;
+const applicationEntryPattern = exactPattern([...applicationEntryIds]);
 const storageContextId = "@tanstack/start-storage-context";
 const storageContextClientPath = fileURLToPath(
   new URL("../storage-context-client.js", import.meta.url),
@@ -177,9 +177,7 @@ export function startCompatibilityPlugin() {
     load: {
       filter: { id: compatibilityLoadPattern },
       handler(id) {
-        const rpcModule = compilerRpcModules.find((module) => module.id === id);
-        if (rpcModule !== undefined) return rpcModule.code;
-        return undefined;
+        return compilerRpcModules.find((module) => module.id === id)?.code;
       },
     },
     transform: {

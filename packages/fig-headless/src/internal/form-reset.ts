@@ -36,12 +36,12 @@ export function createFormReset(onReset: () => void) {
     registration.count++;
     const entry = { form, signal, release };
     inputs.set(node, entry);
+    const current = registration;
     function release(): void {
       if (inputs.get(node) !== entry) return;
       inputs.delete(node);
       signal.removeEventListener("abort", release);
-      const current = forms.get(form);
-      if (current === undefined || --current.count > 0) return;
+      if (--current.count > 0) return;
       current.controller.abort();
       forms.delete(form);
     }

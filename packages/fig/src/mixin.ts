@@ -178,10 +178,7 @@ export function markClientOnlyHostProps(value: object, behavior: string): void {
 
 /** Client only host behavior. */
 export function clientOnlyHostBehavior(props: object): string | undefined {
-  const behavior = (props as ClientOnlyHostProps)[
-    FigClientOnlyHostBehaviorSymbol
-  ];
-  return typeof behavior === "string" ? behavior : undefined;
+  return (props as ClientOnlyHostProps)[FigClientOnlyHostBehaviorSymbol];
 }
 
 function emptyMixinValue(value: unknown): value is EmptyMixinValue {

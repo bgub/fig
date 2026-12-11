@@ -9,12 +9,8 @@ import {
   useState,
 } from "@bgub/fig";
 import { on } from "@bgub/fig-dom";
-import {
-  createComposite,
-  type Orientation,
-  sameValue,
-} from "../internal/composite.ts";
-import { bindPart } from "../internal/parts.ts";
+import { createComposite, type Orientation } from "../internal/composite.ts";
+import { bindPart, sameValue } from "../internal/parts.ts";
 import { useRegistrationReconcile } from "../internal/reconcile.ts";
 
 export type ToolbarOrientation = Orientation;
@@ -71,7 +67,6 @@ const toolbarRootMixin = /* @__PURE__ */ createMixin(
         }
       }),
       on("keydown", (event) => {
-        if (state.registry.itemAt(event.target) === undefined) return;
         const moved = state.registry.moveFocus(event, {
           loop: state.loopFocus,
           orientation: state.orientation,
@@ -138,11 +133,12 @@ export function useToolbar<Value = unknown>(
   });
 
   useBeforePaint(() => {
-    const current = registry.item(highlighted.value);
-    if (current !== undefined && !current.disabled) return;
-    setHighlighted(
-      registry.items().find((item) => !item.disabled)?.value ?? null,
+    const items = registry.items();
+    const current = items.find((item) =>
+      sameValue(item.value, highlighted.value),
     );
+    if (current !== undefined && !current.disabled) return;
+    setHighlighted(items.find((item) => !item.disabled)?.value ?? null);
   });
 
   const state: ToolbarState = {

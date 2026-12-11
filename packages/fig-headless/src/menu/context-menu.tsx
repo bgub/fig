@@ -11,7 +11,7 @@ import {
 } from "@bgub/fig";
 import { on } from "@bgub/fig-dom";
 import { createChangeDetails } from "../internal/changes.ts";
-import { bindPart } from "../internal/parts.ts";
+import { bindPart, onAbort } from "../internal/parts.ts";
 import { createPartSlot } from "../internal/registration.ts";
 import { menuController, registerMenuController } from "./controller.ts";
 import { type MenuOptions, type MenuParts, useMenu } from "./menu.tsx";
@@ -97,7 +97,7 @@ export function useContextMenu<Value = unknown>(
   const popupId = options.id ?? `${id}-context-menu`;
   const tracker = useMemo(
     () => ({
-      trigger: createPartSlot(() => {}),
+      trigger: createPartSlot(),
       activation: null as MouseEvent | KeyboardEvent | null,
       positioner: createContextPositioner(),
     }),
@@ -142,7 +142,7 @@ export function useContextMenu<Value = unknown>(
   });
 
   useBeforePaint((signal) => {
-    signal.addEventListener("abort", tracker.positioner.stop, { once: true });
+    onAbort(signal, tracker.positioner.stop);
   }, []);
   useBeforePaint(() => {
     tracker.positioner.sync(

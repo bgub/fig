@@ -69,9 +69,13 @@ const elementDelivery = new WeakMap<Props, ElementDelivery>();
 
 /** Owns client-reference identity and per-decode delivery state. */
 export class PayloadClientReferences {
+  private readonly entries: Map<string, ElementType<any>> | undefined;
   private readonly rows = new Map<number, ElementDelivery>();
 
-  constructor(private readonly resolve?: ResolveClientReference) {}
+  constructor(private readonly resolve?: ResolveClientReference) {
+    this.entries =
+      resolve === undefined ? undefined : resolverEntries.get(resolve);
+  }
 
   register(
     rowId: number,
@@ -106,11 +110,7 @@ export class PayloadClientReferences {
     reference: PayloadClientReference,
     hasDelivery: boolean,
   ): ElementType<any> {
-    const entries =
-      this.resolve === undefined
-        ? undefined
-        : resolverEntries.get(this.resolve);
-    const existing = entries?.get(reference.id);
+    const existing = this.entries?.get(reference.id);
     if (existing !== undefined) return existing;
 
     let resolved: ReturnType<ResolveClientReference>;
@@ -129,25 +129,31 @@ export class PayloadClientReferences {
       };
     }
 
+    const asyncResolved = isThenable(resolved);
     // A direct synchronous component needs no wrapper when identity does not
     // need resolver ownership and this decode has no delivery state.
-    if (entries === undefined && !isThenable(resolved) && !hasDelivery) {
-      return resolved;
+    if (this.entries === undefined && !asyncResolved && !hasDelivery) {
+      return resolved as ElementType<any>;
     }
 
-    const component = clientReferenceWrapper(resolved, reference.id);
-    entries?.set(reference.id, component);
+    const component = clientReferenceWrapper(
+      resolved,
+      asyncResolved,
+      reference.id,
+    );
+    this.entries?.set(reference.id, component);
     return component;
   }
 }
 
 function clientReferenceWrapper(
   resolved: ElementType<any> | PromiseLike<ElementType<any>>,
+  asyncResolved: boolean,
   referenceId: string,
 ): ElementType<any> {
   let render: (props: Props) => FigNode;
-  if (isThenable(resolved)) {
-    const pending = Promise.resolve(resolved);
+  if (asyncResolved) {
+    const pending = Promise.resolve(resolved as PromiseLike<ElementType<any>>);
     trackThenable(pending);
     let type: ElementType<any> | null = null;
     render = (props) => {
@@ -155,7 +161,8 @@ function clientReferenceWrapper(
       return createElement(type, props);
     };
   } else {
-    render = (props) => createElement(resolved, props);
+    const component = resolved as ElementType<any>;
+    render = (props) => createElement(component, props);
   }
 
   function PayloadClientContent(content: {

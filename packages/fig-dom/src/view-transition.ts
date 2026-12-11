@@ -136,12 +136,13 @@ function commitViewTransition(
         }
         completeCapture(transition?.ready !== undefined);
       };
-      if (settleAfterTransition === undefined) {
+      if (transition === undefined || settleAfterTransition === undefined) {
         ready();
         completeTransition();
       } else {
-        (transition?.ready ?? settleAfterTransition).then(ready, () => {
-          if (transition?.ready !== undefined || !didMutate) interrupt();
+        const activeTransition = transition;
+        (activeTransition.ready ?? settleAfterTransition).then(ready, () => {
+          if (activeTransition.ready !== undefined || !didMutate) interrupt();
           else completeCapture(false);
         });
         onSettled(settleAfterTransition, () => {
@@ -371,7 +372,7 @@ function measureViewTransitionSurface(
   if (typeof element.getBoundingClientRect !== "function") return null;
 
   const rect = element.getBoundingClientRect();
-  const view = element.ownerDocument?.defaultView ?? null;
+  const view = element.ownerDocument.defaultView ?? null;
   const inViewport =
     view === null
       ? true
@@ -426,11 +427,7 @@ function ownerDocument(container: Container): ViewTransitionDocument {
 }
 
 function styleValue(value: unknown): string {
-  if (typeof value === "string" || typeof value === "number") {
-    return String(value).trim();
-  }
-
-  return "";
+  return typeof value === "string" ? value.trim() : "";
 }
 
 export const viewTransitionHostConfig: ViewTransitionHostConfig<

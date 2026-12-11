@@ -104,6 +104,124 @@ describe("Link", () => {
     expect(activeSignals.at(-1)!.aborted).toBe(true);
   });
 
+  it("keeps viewport preload observer and base bind slots stable across active, preload, and disabled toggles", async () => {
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    const observerConstructed = vi.fn();
+    class MockIntersectionObserver {
+      constructor(public callback: IntersectionObserverCallback) {
+        observerConstructed();
+      }
+      disconnect = disconnect;
+      observe = observe;
+      takeRecords = () => [];
+      unobserve = vi.fn();
+      readonly root = null;
+      readonly rootMargin = "";
+      readonly thresholds: ReadonlyArray<number> = [];
+    }
+    vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
+
+    const baseSignals: AbortSignal[] = [];
+    const baseBind = vi.fn((_: HTMLAnchorElement, signal: AbortSignal) => {
+      baseSignals.push(signal);
+      return undefined;
+    });
+    const activeSignals: AbortSignal[] = [];
+    const activeBind = vi.fn((_: HTMLAnchorElement, signal: AbortSignal) => {
+      activeSignals.push(signal);
+      return undefined;
+    });
+    let setDisabledState!: (next: boolean) => void;
+    let setPreloadState!: (next: "viewport" | "intent") => void;
+
+    const rootRoute = createRootRoute({
+      component: () => {
+        const [disabled, setDisabled] = useState(false);
+        const [preload, setPreload] = useState<"viewport" | "intent">(
+          "viewport",
+        );
+        setDisabledState = setDisabled;
+        setPreloadState = setPreload;
+        return (
+          <Link
+            to="/users/$id"
+            params={{ id: "42" }}
+            preload={preload}
+            disabled={disabled}
+            bind={baseBind}
+            activeProps={{ bind: activeBind }}
+          >
+            Next
+          </Link>
+        );
+      },
+    });
+    const nextRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "users/$id",
+    });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([nextRoute]),
+    });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await router.load();
+      await act(() => root.render(<RouterProvider router={router} />));
+      const initialObserverCount = observerConstructed.mock.calls.length;
+      const initialDisconnectCount = disconnect.mock.calls.length;
+      const initialBaseRuns = baseBind.mock.calls.length;
+      const baseSignal = baseSignals.at(-1)!;
+      expect(initialObserverCount).toBeGreaterThan(0);
+
+      // Activating adds activeProps.bind; viewportBind and baseBind must keep their slots.
+      await act(() =>
+        router.navigate({ to: "/users/$id", params: { id: "42" } }),
+      );
+      expect(activeBind).toHaveBeenCalled();
+      const initialActiveRuns = activeBind.mock.calls.length;
+      const activeSignal = activeSignals.at(-1)!;
+      expect(observerConstructed.mock.calls.length).toBe(initialObserverCount);
+      expect(disconnect.mock.calls.length).toBe(initialDisconnectCount);
+      expect(baseBind.mock.calls.length).toBe(initialBaseRuns);
+      expect(baseSignal.aborted).toBe(false);
+
+      // Switching preload off "viewport" tears down viewportBind without shifting caller binds.
+      await act(() => setPreloadState("intent"));
+      expect(disconnect.mock.calls.length).toBe(initialDisconnectCount + 1);
+      expect(baseBind.mock.calls.length).toBe(initialBaseRuns);
+      expect(baseSignal.aborted).toBe(false);
+      expect(activeBind.mock.calls.length).toBe(initialActiveRuns);
+      expect(activeSignal.aborted).toBe(false);
+
+      // Switching back to "viewport" re-attaches viewportBind without shifting caller binds.
+      await act(() => setPreloadState("viewport"));
+      expect(observerConstructed.mock.calls.length).toBeGreaterThan(
+        initialObserverCount,
+      );
+      expect(baseBind.mock.calls.length).toBe(initialBaseRuns);
+      expect(baseSignal.aborted).toBe(false);
+      expect(activeBind.mock.calls.length).toBe(initialActiveRuns);
+      expect(activeSignal.aborted).toBe(false);
+
+      // Disabling tears down viewportBind without shifting caller binds.
+      const disconnectsBeforeDisable = disconnect.mock.calls.length;
+      await act(() => setDisabledState(true));
+      expect(disconnect.mock.calls.length).toBe(disconnectsBeforeDisable + 1);
+      expect(baseBind.mock.calls.length).toBe(initialBaseRuns);
+      expect(baseSignal.aborted).toBe(false);
+      expect(activeBind.mock.calls.length).toBe(initialActiveRuns);
+      expect(activeSignal.aborted).toBe(false);
+    } finally {
+      await act(() => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("honors exact search matching and explicit undefined values", async () => {
     const rootRoute = createRootRoute({
       component: () => (

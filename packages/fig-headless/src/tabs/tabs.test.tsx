@@ -970,8 +970,9 @@ describe("Tabs", () => {
     registry.bindItem(tab, latestTabBinding.signal, "security", false);
     firstTabBinding.abort();
 
-    expect(registry.item("account")).toBeUndefined();
-    expect(registry.item("security")?.node).toBe(tab);
+    expect(registry.items().map((item) => [item.value, item.node])).toEqual([
+      ["security", tab],
+    ]);
     expect(registry.itemAt(tab)?.value).toBe("security");
 
     latestListBinding.abort();

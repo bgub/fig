@@ -27,22 +27,11 @@ function collectElementSubtree(node: Element, elements: Element[]): void {
 }
 
 export function isElementNode(node: unknown): node is Element {
-  return (
-    typeof node === "object" &&
-    node !== null &&
-    "nodeType" in node &&
-    node.nodeType === 1
-  );
+  return node != null && (node as { nodeType?: unknown }).nodeType === 1;
 }
 
-export function elementName(node: unknown): string {
-  if (!isElementNode(node)) return "";
-
-  return "localName" in node && typeof node.localName === "string"
-    ? node.localName.toLowerCase()
-    : "tagName" in node && typeof node.tagName === "string"
-      ? node.tagName.toLowerCase()
-      : "";
+export function elementName(element: Element): string {
+  return element.localName.toLowerCase();
 }
 
 export function isHtmlElement(element: Element): boolean {
@@ -56,10 +45,8 @@ export function isHtmlElement(element: Element): boolean {
 // fallback). Fig content rendered inside shadow trees is out of scope for
 // root resolution, delegated dispatch, and replay targeting; register the
 // in-shadow container as a portal target to route events explicitly.
-export function parentOf(node: unknown): unknown {
-  return typeof node === "object" && node !== null && "parentNode" in node
-    ? node.parentNode
-    : null;
+export function parentOf(node: unknown): Node | null {
+  return (node as { parentNode?: Node | null } | null)?.parentNode ?? null;
 }
 
 // The shared "absent prop" predicate: null, undefined, and false all mean

@@ -43,7 +43,8 @@ const RUNTIME_REF = "__figSSR";
 const textEncoder = new TextEncoder();
 
 export function flushCompletedQueues(request: Request): void {
-  if (request.controller === null || request.status === "closed") return;
+  const controller = request.controller;
+  if (controller === null || request.status === "closed") return;
   if (request.pendingRootTasks > 0) return;
   if (request.prerender && request.abortableTasks.size > 0) return;
   if (request.flushing) return;
@@ -63,7 +64,7 @@ export function flushCompletedQueues(request: Request): void {
       // The document's snapshot (`takeData()`) delivers the shell's reads.
       request.pendingDataKeys?.clear();
       writeDataRows(request, request.shellDataRows.splice(0));
-      flushWriteBuffer(request);
+      flushWriteBuffer(request, controller);
     }
 
     // Stop at the first blocked drain; the stream's pull handler re-enters
@@ -71,23 +72,26 @@ export function flushCompletedQueues(request: Request): void {
     if (
       !drainBoundaryQueue(
         request,
+        controller,
         request.clientRenderedBoundaries,
         flushClientRenderedBoundary,
       ) &&
       !drainBoundaryQueue(
         request,
+        controller,
         request.completedBoundaries,
         flushCompletedBoundary,
       )
     ) {
       drainBoundaryQueue(
         request,
+        controller,
         request.partialBoundaries,
         flushPartialBoundary,
       );
     }
 
-    flushWriteBuffer(request);
+    flushWriteBuffer(request, controller);
   } finally {
     request.flushing = false;
   }
@@ -104,10 +108,10 @@ export function flushCompletedQueues(request: Request): void {
     try {
       request.dispose();
     } catch (error) {
-      request.controller.error(error);
+      controller.error(error);
       return;
     }
-    request.controller.close();
+    controller.close();
   }
 }
 
@@ -116,13 +120,14 @@ export function sealHead(request: Request): void {
 
   activateVisibleMetadata(request, request.rootSegment);
   const metadata = request.assetRegistry.headMetadataHtml(
-    request.nonce,
     !request.prerender && request.abortableTasks.size > 0,
   );
   request.headSnapshot = {
     ...metadata,
-    preloadHeaderEntries: null,
-    preloadHeaderResources: request.assetRegistry.preloadHeaderResources(),
+    preloadHeader: {
+      kind: "resources",
+      resources: request.assetRegistry.preloadHeaderResources(),
+    },
   };
   request.headReady.resolve(metadata.preamble + metadata.metadata);
 }
@@ -146,8 +151,6 @@ function flushSubtree(request: Request, segment: Segment): void {
     );
     return;
   }
-
-  if (segment.status === "flushed") return;
 
   segment.status = "flushed";
   if (segment.dataKeys !== null) {
@@ -275,29 +278,24 @@ function flushBoundarySegment(
   boundary: SuspenseBoundary,
   segment: Segment,
 ): void {
-  ensureBoundaryId(request, boundary);
-  let blockingIds = "";
-  if (segment.status !== "flushed") {
-    blockingIds = flushSegmentAssets(request, segment);
-    const id = ensureSegmentId(request, segment);
-    boundary.stagedSegmentIds.add(id);
-    request.write(segmentContainerStartMarkup(request, id));
-    flushSegment(request, segment);
-    request.write("</div>");
-  }
+  const blockingIds = flushSegmentAssets(request, segment);
+  const id = ensureSegmentId(request, segment);
+  boundary.stagedSegmentIds.add(id);
+  request.write(segmentContainerStartMarkup(request, id));
+  flushSegment(request, segment);
+  request.write("</div>");
 
   if (segment !== boundary.contentSegment) {
-    writeSegmentRevealScript(request, boundary, segment, blockingIds);
+    writeSegmentRevealScript(request, boundary, id, blockingIds);
   }
 }
 
 function writeSegmentRevealScript(
   request: Request,
   boundary: SuspenseBoundary,
-  segment: Segment,
+  id: number,
   blockingIds: string,
 ): void {
-  const id = ensureSegmentId(request, segment);
   writeProtocolRuntime(request);
   writeDataOperation(request, boundary);
   // Partial segments — including those of a hidden-Activity boundary — stage and
@@ -540,11 +538,9 @@ function switchBoundaryMetadata(
 
   const before = escapeScriptJson(request.assetRegistry.metadataSnapshot());
   const fallback = boundary.fallbackSegment;
-  if (fallback !== null) {
-    request.assetRegistry.releaseMetadata(fallback);
-    for (const child of fallback.children) {
-      deactivateMetadataTree(request, child);
-    }
+  request.assetRegistry.releaseMetadata(fallback);
+  for (const child of fallback.children) {
+    deactivateMetadataTree(request, child);
   }
   activateVisibleMetadata(request, boundary.contentSegment);
   const after = escapeScriptJson(request.assetRegistry.metadataSnapshot());
@@ -616,9 +612,8 @@ function flushClientRenderedBoundary(
   request: Request,
   boundary: SuspenseBoundary,
 ): void {
-  if (boundary.id === null) return;
   writeProtocolRuntime(request);
-  const boundaryRef = jsString(boundaryId(request, boundary.id));
+  const boundaryRef = jsString(boundaryId(request, boundary.id!));
   const digest = jsString(boundary.error?.digest ?? "");
   const message = jsString(boundary.error?.message ?? "");
   const stagedIds = [...boundary.stagedSegmentIds].map((id) =>
@@ -648,11 +643,12 @@ function flushClientRenderedBoundary(
 // markup.
 function drainBoundaryQueue(
   request: Request,
+  controller: ReadableStreamDefaultController<Uint8Array>,
   queue: Set<SuspenseBoundary>,
   flush: (request: Request, boundary: SuspenseBoundary) => void,
 ): boolean {
   for (;;) {
-    if (streamFlowBlocked(request.controller)) return true;
+    if (streamFlowBlocked(controller)) return true;
     const first = queue.values().next();
     if (first.done === true) return false;
     flush(request, first.value);
@@ -660,7 +656,7 @@ function drainBoundaryQueue(
     // One encoded enqueue per drained boundary: keeps chunk boundaries at
     // meaningful stream points (consumers interleave companion content per
     // chunk) while still coalescing the per-attribute writes within.
-    flushWriteBuffer(request);
+    flushWriteBuffer(request, controller);
   }
 }
 
@@ -706,21 +702,19 @@ function writeChunk(
     return;
   }
 
-  if (request.documentHasHead === null) return;
-
-  const metadata =
-    request.headSnapshot ??
-    request.assetRegistry.headMetadataHtml(request.nonce);
   request.assetRegistry.writeDocumentHead(
     segment.assetResources,
-    metadata,
+    request.headSnapshot!,
     request,
   );
 }
 
-function flushWriteBuffer(request: Request): void {
-  if (request.writeBuffer === "" || request.controller === null) return;
-  request.controller.enqueue(textEncoder.encode(request.writeBuffer));
+function flushWriteBuffer(
+  request: Request,
+  controller: ReadableStreamDefaultController<Uint8Array>,
+): void {
+  if (request.writeBuffer === "") return;
+  controller.enqueue(textEncoder.encode(request.writeBuffer));
   request.writeBuffer = "";
 }
 
