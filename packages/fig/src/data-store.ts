@@ -807,6 +807,7 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       // waiting; a load that returns a promise for it suspends the read
       // (and, while hydrating, that boundary's hydration) for no reason.
       if (
+        __DEV__ &&
         seeded &&
         (entry.pending as PendingLoad<TValue> | null)?.returnedThenable === true
       ) {

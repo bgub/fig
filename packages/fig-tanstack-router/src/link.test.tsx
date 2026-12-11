@@ -104,6 +104,94 @@ describe("Link", () => {
     expect(activeSignals.at(-1)!.aborted).toBe(true);
   });
 
+  it("keeps viewport preload observer and base bind slots stable across active and disabled toggles", async () => {
+    const observe = vi.fn();
+    const disconnect = vi.fn();
+    const observerConstructed = vi.fn();
+    class MockIntersectionObserver {
+      constructor(public callback: IntersectionObserverCallback) {
+        observerConstructed();
+      }
+      disconnect = disconnect;
+      observe = observe;
+      takeRecords = () => [];
+      unobserve = vi.fn();
+      readonly root = null;
+      readonly rootMargin = "";
+      readonly thresholds: ReadonlyArray<number> = [];
+    }
+    vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
+
+    const baseSignals: AbortSignal[] = [];
+    const baseBind = vi.fn((_: HTMLAnchorElement, signal: AbortSignal) => {
+      baseSignals.push(signal);
+      return undefined;
+    });
+    const activeBind = vi.fn(
+      (_: HTMLAnchorElement, _signal: AbortSignal) => undefined,
+    );
+    let setDisabledState!: (next: boolean) => void;
+
+    const rootRoute = createRootRoute({
+      component: () => {
+        const [disabled, setDisabled] = useState(false);
+        setDisabledState = setDisabled;
+        return (
+          <Link
+            to="/users/$id"
+            params={{ id: "42" }}
+            preload="viewport"
+            disabled={disabled}
+            bind={baseBind}
+            activeProps={{ bind: activeBind }}
+          >
+            Next
+          </Link>
+        );
+      },
+    });
+    const nextRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "users/$id",
+    });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([nextRoute]),
+    });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await router.load();
+      await act(() => root.render(<RouterProvider router={router} />));
+      const initialObserverCount = observerConstructed.mock.calls.length;
+      const initialDisconnectCount = disconnect.mock.calls.length;
+      const initialBaseRuns = baseBind.mock.calls.length;
+      const baseSignal = baseSignals.at(-1)!;
+      expect(initialObserverCount).toBeGreaterThan(0);
+
+      // Activating adds activeProps.bind; viewportBind and baseBind must keep their slots.
+      await act(() =>
+        router.navigate({ to: "/users/$id", params: { id: "42" } }),
+      );
+      expect(activeBind).toHaveBeenCalled();
+      expect(observerConstructed.mock.calls.length).toBe(initialObserverCount);
+      expect(disconnect.mock.calls.length).toBe(initialDisconnectCount);
+      expect(baseBind.mock.calls.length).toBe(initialBaseRuns);
+      expect(baseSignal.aborted).toBe(false);
+
+      // Disabling tears down viewportBind without shifting baseBind's slot.
+      await act(() => setDisabledState(true));
+      expect(disconnect.mock.calls.length).toBe(initialDisconnectCount + 1);
+      expect(baseBind.mock.calls.length).toBe(initialBaseRuns);
+      expect(baseSignal.aborted).toBe(false);
+    } finally {
+      await act(() => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("honors exact search matching and explicit undefined values", async () => {
     const rootRoute = createRootRoute({
       component: () => (
