@@ -221,6 +221,14 @@ createRoot(root).render(<App />);
 - [Asset resources](./docs/7-assets.md)
 - [Subsystem contracts and rationale](./docs/concepts/README.md)
 
+### Agent skill
+
+Install the [Fig agent skill](./skills/fig/SKILL.md) for coding agents:
+
+```bash
+npx skills add bgub/fig
+```
+
 ## Packages
 
 - [@bgub/fig](./packages/fig/README.md): core elements, host mixins, hooks, context, Suspense, data resources, error boundaries, and transitions.
