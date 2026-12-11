@@ -5,28 +5,6 @@ description: Guide and gotchas for writing app code with Fig (@bgub/fig, @bgub/f
 
 # Fig
 
-## Key API differences from React
-
-| React                                   | Fig                                        |
-| --------------------------------------- | ------------------------------------------ |
-| `className`, `htmlFor`, `tabIndex`      | `class`, `for`, `tabindex` (native names)  |
-| `onClick={fn}`                          | `mix={on("click", fn)}` (`@bgub/fig-dom`)  |
-| `ref`, `forwardRef`                     | `bind={(el, signal) => ...}`               |
-| `dangerouslySetInnerHTML`               | `unsafeHTML` (plain string)                |
-| `useEffect` / `useLayoutEffect`         | `useReactive` / `useBeforePaint`           |
-| `useInsertionEffect` / `useEffectEvent` | `useBeforeLayout` / `useStableEvent`       |
-| `startTransition`                       | `transition`                               |
-| `use(context)` / `use(promise)`         | `readContext` / `readPromise` / `readData` |
-| `use(browser())`                        | `readBrowser(reason?)` (`@bgub/fig-dom`)   |
-| `<Ctx.Provider value={v}>`              | `<Ctx value={v}>`                          |
-| RSC / Flight                            | Payload (`createPayloadComponent`)         |
-
-- **`AbortSignal` cleanup everywhere:** Effects, `bind`, `on()`, `useStableEvent`, transitions, actions, and data loaders receive an `AbortSignal` and **never** return cleanup functions (`: undefined`).
-- **Native DOM & event semantics:** HTML/SVG props use native names (`stroke-width`, `xlink:href`) and `style` accepts string values only (no auto-`px`). `input` fires per edit while `change` fires on commit (no React `onChange` remapping); `focus`/`blur` do not bubble (use `focusin`/`focusout`).
-- **Omitted React APIs:** No class components, `StrictMode` (dev is always strict), `useRef` (use `bind` for DOM or `useMemo(() => ({ current: null }), [])` for mutable boxes), `useReducer`, or `memo()`. `lazy(load)` resolves to the component directly, not `{ default }`.
-- **JSX & package homes:** Set `"jsxImportSource": "@bgub/fig-dom"` in `tsconfig.json` (not `@bgub/fig`). Every export has one home; renderer packages never re-export `@bgub/fig`.
-- **Async handles across `await`:** Capture `const data = readDataStore()` synchronously before yielding (or use `root.data` / `context.data`), and wrap post-`await` transition updates in `update(() => ...)`.
-
 ## Keep `bind` callbacks stable
 
 Fig aborts a `bind` callback's `AbortSignal` and re-runs it after every commit where that callback's identity changed. An inline `bind={(el, signal) => ...}` allocates a new function on every render, so it tears down and re-runs on every commit.
@@ -113,6 +91,28 @@ Fig aborts a `bind` callback's `AbortSignal` and re-runs it after every commit w
   - Create the router store with `createStartDataContext()` (`@bgub/fig-tanstack-start`) and render `<StartScripts />` (not bare `<Scripts />`) at the end of `<body>` so Fig's snapshot and streaming markers emit in order.
   - File routes use TanStack's Solid compatibility target (`createFileRoute` from `@tanstack/solid-router`; no Solid runtime is loaded). Mirror the compatibility paths in `tsconfig.json` (`"@tanstack/solid-router"` → `@bgub/fig-tanstack-router`, `"@tanstack/solid-start"` → `@bgub/fig-tanstack-start`) pointing to the actual installed packages, and set `resolve.dedupe: ["@bgub/fig", "@bgub/fig-dom", "@tanstack/router-core"]` in `vite.config.ts`.
   - Animate routes with Fig's `<ViewTransition>` boundaries; TanStack Router's document-level view-transition option is disabled in the Fig adapter.
+
+## Key API differences from React
+
+| React                                   | Fig                                        |
+| --------------------------------------- | ------------------------------------------ |
+| `className`, `htmlFor`, `tabIndex`      | `class`, `for`, `tabindex` (native names)  |
+| `onClick={fn}`                          | `mix={on("click", fn)}` (`@bgub/fig-dom`)  |
+| `ref`, `forwardRef`                     | `bind={(el, signal) => ...}`               |
+| `dangerouslySetInnerHTML`               | `unsafeHTML` (plain string)                |
+| `useEffect` / `useLayoutEffect`         | `useReactive` / `useBeforePaint`           |
+| `useInsertionEffect` / `useEffectEvent` | `useBeforeLayout` / `useStableEvent`       |
+| `startTransition`                       | `transition`                               |
+| `use(context)` / `use(promise)`         | `readContext` / `readPromise` / `readData` |
+| `use(browser())`                        | `readBrowser(reason?)` (`@bgub/fig-dom`)   |
+| `<Ctx.Provider value={v}>`              | `<Ctx value={v}>`                          |
+| RSC / Flight                            | Payload (`createPayloadComponent`)         |
+
+- **`AbortSignal` cleanup everywhere:** Effects, `bind`, `on()`, `useStableEvent`, transitions, actions, and data loaders all use an `AbortSignal` for lifetime cleanup — never React-style returned cleanup functions. Effects (`useReactive`, `useBeforePaint`, `useBeforeLayout`), `bind`, and `dataResource` `watch` callbacks must return `undefined`; other signal-bearing callbacks keep their own return values (`useActionState` returns next state, `dataResource` loaders return data, `transition` callbacks may return a promise).
+- **Native DOM & event semantics:** HTML/SVG props use native names (`stroke-width`, `xlink:href`) and `style` accepts string values only (no auto-`px`). `input` fires per edit while `change` fires on commit (no React `onChange` remapping); `focus`/`blur` do not bubble (use `focusin`/`focusout`).
+- **Omitted React APIs:** No class components, `StrictMode` (dev is always strict), `useRef` (use `bind` for DOM or `useMemo(() => ({ current: null }), [])` for mutable boxes), `useReducer`, or `memo()`. `lazy(load)` resolves to the component directly, not `{ default }`.
+- **JSX & package homes:** Set `"jsxImportSource": "@bgub/fig-dom"` in `tsconfig.json` (not `@bgub/fig`). Every export has one home; renderer packages never re-export `@bgub/fig`.
+- **Async handles across `await`:** Capture `const data = readDataStore()` synchronously before yielding (or use `root.data` / `context.data`), and wrap post-`await` transition updates in `update(() => ...)`.
 
 ## Ecosystem packages
 
