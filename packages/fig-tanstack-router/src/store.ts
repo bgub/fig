@@ -46,12 +46,11 @@ export function useReadableStore<TValue, TSelected = TValue>(
   // Server routers deliberately use TanStack's non-reactive stores. Reading
   // them directly avoids allocating subscription and memoized snapshot
   // closures that can never observe an update during an SSR render.
-  const storeSubscribe = store.subscribe;
-  if (storeSubscribe === undefined) return select(store.get());
+  if (store.subscribe === undefined) return select(store.get());
 
   const subscribe = useCallback(
-    (onChange: () => void) => storeSubscribe(onChange).unsubscribe,
-    [storeSubscribe],
+    (onChange: () => void) => store.subscribe!(onChange).unsubscribe,
+    [store],
   );
   const getSnapshot = useMemo(() => {
     let source: TValue | undefined;

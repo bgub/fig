@@ -104,12 +104,14 @@ function ClientLink<
   );
   const {
     anchorProps,
+    bind,
     children,
     dangerous,
     disabled,
     external,
     isActive,
     mix,
+    stateBind,
     stateMix,
     toHref,
   } = resolveLinkState(router, currentLocation, props);
@@ -180,7 +182,8 @@ function ClientLink<
       "data-transitioning": isTransitioning ? "transitioning" : undefined,
       bind: [
         !disabled && preload === "viewport" && viewportBind,
-        anchorProps.bind,
+        bind,
+        stateBind,
       ],
       mix: [
         mix,
@@ -259,18 +262,15 @@ function ServerLink<
 }: LinkImplementationProps<TFrom, TTo, TMaskFrom, TMaskTo>): FigNode {
   const currentLocation =
     router.stores.resolvedLocation.get() ?? router.stores.location.get();
-  const { anchorProps, children, isActive, mix, stateMix } = resolveLinkState(
-    router,
-    currentLocation,
-    props,
-  );
+  const { anchorProps, bind, children, isActive, mix, stateBind, stateMix } =
+    resolveLinkState(router, currentLocation, props);
   const renderedChildren =
     typeof children === "function"
       ? children({ isActive, isTransitioning: false })
       : children;
 
-  const serverMix = combinePropPair(mix, stateMix);
-  if (serverMix !== undefined) anchorProps.mix = serverMix;
+  if (bind || stateBind) anchorProps.bind = [bind, stateBind];
+  if (mix || stateMix) anchorProps.mix = [mix, stateMix];
 
   const element = createElement("a", anchorProps, renderedChildren);
   markClientOnlyHostProps(element.props, "on()");
@@ -291,6 +291,7 @@ function resolveLinkState<
     _fromLocation,
     activeOptions,
     activeProps,
+    bind,
     children,
     disabled,
     from: _from,
@@ -367,7 +368,7 @@ function resolveLinkState<
     typeof selectedStateProps === "function"
       ? selectedStateProps()
       : selectedStateProps;
-  let bind: LinkStateProps["bind"];
+  let stateBind: LinkStateProps["bind"];
   let stateAnchorProps: LinkStateProps | undefined;
   let stateClass: LinkStateProps["class"];
   let stateMix: LinkStateProps["mix"];
@@ -380,7 +381,7 @@ function resolveLinkState<
       style: nextStyle,
       ...nextAnchorProps
     } = stateProps;
-    bind = nextBind;
+    stateBind = nextBind;
     stateAnchorProps = nextAnchorProps;
     stateClass = nextClass;
     stateMix = nextMix;
@@ -404,10 +405,6 @@ function resolveLinkState<
   resolvedAnchorProps["aria-current"] = isActive ? "page" : undefined;
   resolvedAnchorProps["aria-disabled"] = disabled ? true : undefined;
   resolvedAnchorProps["data-status"] = isActive ? "active" : undefined;
-  resolvedAnchorProps.bind = combinePropPair<AnchorProps["bind"]>(
-    anchorProps.bind,
-    bind,
-  );
   resolvedAnchorProps.class = linkClass;
   resolvedAnchorProps.href = dangerous ? undefined : href;
   resolvedAnchorProps.role = disabled ? "link" : resolvedAnchorProps.role;
@@ -416,20 +413,17 @@ function resolveLinkState<
 
   return {
     anchorProps: resolvedAnchorProps,
+    bind,
     children,
     dangerous,
     disabled,
     external,
     isActive,
     mix,
+    stateBind,
     stateMix,
     toHref: next?.href,
   };
-}
-
-function combinePropPair<T>(first: T, second: T): T {
-  if (first) return (second ? [first, second] : first) as T;
-  return second;
 }
 
 function cancelPendingPreload(lifecycle: ClientLinkLifecycle): void {

@@ -222,6 +222,96 @@ describe("Link", () => {
     }
   });
 
+  it("keeps state bind slots stable when conditional base bind toggles", async () => {
+    const baseSignals: AbortSignal[] = [];
+    const baseBind = vi.fn((_: HTMLAnchorElement, signal: AbortSignal) => {
+      baseSignals.push(signal);
+      return undefined;
+    });
+    const activeSignals: AbortSignal[] = [];
+    const activeBind = vi.fn((_: HTMLAnchorElement, signal: AbortSignal) => {
+      activeSignals.push(signal);
+      return undefined;
+    });
+    const inactiveSignals: AbortSignal[] = [];
+    const inactiveBind = vi.fn((_: HTMLAnchorElement, signal: AbortSignal) => {
+      inactiveSignals.push(signal);
+      return undefined;
+    });
+    let setEnabledState!: (next: boolean) => void;
+
+    const rootRoute = createRootRoute({
+      component: () => {
+        const [enabled, setEnabled] = useState(false);
+        setEnabledState = setEnabled;
+        return (
+          <Link
+            to="/users/$id"
+            params={{ id: "42" }}
+            bind={enabled && baseBind}
+            activeProps={{ bind: activeBind }}
+            inactiveProps={{ bind: inactiveBind }}
+          >
+            Next
+          </Link>
+        );
+      },
+    });
+    const nextRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "users/$id",
+    });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([nextRoute]),
+    });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await router.load();
+      await act(() => root.render(<RouterProvider router={router} />));
+      expect(baseBind).not.toHaveBeenCalled();
+      expect(inactiveBind).toHaveBeenCalled();
+      const initialInactiveRuns = inactiveBind.mock.calls.length;
+      const inactiveSignal = inactiveSignals.at(-1)!;
+
+      // Enabling base bind must not shift inactiveProps.bind.
+      await act(() => setEnabledState(true));
+      expect(baseBind).toHaveBeenCalled();
+      const baseSignalWhileInactive = baseSignals.at(-1)!;
+      expect(inactiveBind.mock.calls.length).toBe(initialInactiveRuns);
+      expect(inactiveSignal.aborted).toBe(false);
+
+      // Disabling base bind tears down baseBind without shifting inactiveProps.bind.
+      await act(() => setEnabledState(false));
+      expect(baseSignalWhileInactive.aborted).toBe(true);
+      expect(inactiveBind.mock.calls.length).toBe(initialInactiveRuns);
+      expect(inactiveSignal.aborted).toBe(false);
+
+      // Navigating activates activeProps.bind; toggling base bind must not shift it either.
+      await act(() =>
+        router.navigate({ to: "/users/$id", params: { id: "42" } }),
+      );
+      expect(activeBind).toHaveBeenCalled();
+      const initialActiveRuns = activeBind.mock.calls.length;
+      const activeSignal = activeSignals.at(-1)!;
+
+      await act(() => setEnabledState(true));
+      const baseSignalWhileActive = baseSignals.at(-1)!;
+      expect(activeBind.mock.calls.length).toBe(initialActiveRuns);
+      expect(activeSignal.aborted).toBe(false);
+
+      await act(() => setEnabledState(false));
+      expect(baseSignalWhileActive.aborted).toBe(true);
+      expect(activeBind.mock.calls.length).toBe(initialActiveRuns);
+      expect(activeSignal.aborted).toBe(false);
+    } finally {
+      await act(() => root.unmount());
+      container.remove();
+    }
+  });
+
   it("honors exact search matching and explicit undefined values", async () => {
     const rootRoute = createRootRoute({
       component: () => (
