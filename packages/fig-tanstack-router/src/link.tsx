@@ -269,8 +269,10 @@ function ServerLink<
       ? children({ isActive, isTransitioning: false })
       : children;
 
-  if (bind || stateBind) anchorProps.bind = [bind, stateBind];
-  if (mix || stateMix) anchorProps.mix = [mix, stateMix];
+  const serverBind = combineServerPropPair(bind, stateBind);
+  if (serverBind !== undefined) anchorProps.bind = serverBind;
+  const serverMix = combineServerPropPair(mix, stateMix);
+  if (serverMix !== undefined) anchorProps.mix = serverMix;
 
   const element = createElement("a", anchorProps, renderedChildren);
   markClientOnlyHostProps(element.props, "on()");
@@ -424,6 +426,11 @@ function resolveLinkState<
     stateMix,
     toHref: next?.href,
   };
+}
+
+function combineServerPropPair<T>(first: T, second: T): T {
+  if (first) return (second ? [first, second] : first) as T;
+  return second;
 }
 
 function cancelPendingPreload(lifecycle: ClientLinkLifecycle): void {
