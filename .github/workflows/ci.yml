@@ -99,7 +99,6 @@ jobs:
 
   e2e:
     needs: plan
-    if: needs.plan.outputs.release_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -115,3 +114,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec playwright install --with-deps chromium firefox webkit
       - run: pnpm test:e2e
+        if: needs.plan.outputs.release_only != 'true'
+      # The full demo suite already includes the accessibility tests.
+      - run: pnpm test:a11y
+        if: needs.plan.outputs.release_only == 'true'

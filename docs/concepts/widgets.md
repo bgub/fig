@@ -565,15 +565,14 @@ The semantic DOM and interaction tests are necessary but cannot establish what a
 
 | Environment | Coverage | Current alpha status | Stable release gate |
 | --- | --- | --- | --- |
-| Chromium, keyboard and pointer | Playwright exercises tabs, accordion, native radios, dialog modality, popover dismissal, menu focus, listbox selection, toolbar focus, toast dismissal, and form controls | Automated in the TanStack Start demo | Required on every change |
-| Firefox, keyboard and pointer | Selected submenu, popup positioning, floating widget, and focus-preservation scenarios | Automated; complete widget interaction suite not yet configured | Complete suite required in CI |
-| WebKit, keyboard and pointer | Selected submenu, popup positioning, floating widget, and focus-preservation scenarios | Automated; complete widget interaction suite not yet configured | Complete suite required in CI |
+| Chromium, Firefox and WebKit | The [accessibility suite](../../apps/demo-tanstack-start/e2e/accessibility.spec.ts) exercises all 19 widgets in the TanStack Start demo, including full-page axe scans, keyboard interaction, active descendants, focus, pointer input and native forms | Automated in all three engines | Required in CI on ordinary and release-only changes |
+| Firefox + NVDA on Windows | Names, roles, selection changes and browse/focus modes | Not yet manually recorded | Required before each stable minor |
 | Chrome or Edge + NVDA on Windows | Names, roles, state announcements, browse/focus modes, and focus return | Not yet manually recorded | Required before each stable minor |
 | Safari + VoiceOver on macOS | Names, roles, rotor order, keyboard interaction, dialog/popover focus, and dynamic descriptions | Not yet manually recorded | Required before each stable minor |
 | Safari + VoiceOver on iOS | Touch exploration, activation, modal containment, and dismissal | Not yet manually recorded | Required before each stable minor |
 | Chrome + TalkBack on Android | Touch exploration, activation, modal containment, and dismissal | Not yet manually recorded | Required before each stable minor |
 
-Automated checks assert roles, relationships, state, keyboard movement, native form behavior, and focus. Manual runs record the browser, operating-system and assistive-technology versions plus any exceptions in this section before a stable release.
+Run `pnpm test:a11y` for the focused browser checks. Follow the [screen-reader checklist and evidence template](../headless-accessibility.md) for significant changes and stable releases. Manual runs record the browser, operating-system and assistive-technology versions plus any exceptions in this section before a stable release.
 
 ### Input and lifetime invariants
 
@@ -637,7 +636,7 @@ const menu = useContextMenu({ onSelect: (value) => runCommand(value) });
 </>;
 ```
 
-The trigger is keyboard reachable by default. Right-click opens at the pointer; ContextMenu and Shift+F10 open at the trigger edge. Normal clicks retain their native behavior. Root `disabled`, live native host disability (including a disabled fieldset), and an earlier event handler's `preventDefault()` suppress opening. Open-change callbacks receive the invoking native event and may cancel. Opening focuses the first menu item; existing Menu semantics handle selection, submenus, closing, and focus return. Touch uses the browser's native context-menu event; no custom long-press gesture or drag recognizer is installed.
+The trigger is keyboard reachable by default. Right-click opens at the pointer. When a browser fires `contextmenu` during a secondary mouse or pen press, the widget prevents the native menu immediately and waits for the matching release before opening. Pointer cancellation discards the request. This prevents the opening gesture from light-dismissing the popup. ContextMenu and Shift+F10 open at the trigger edge. Normal clicks retain their native behavior. Root `disabled`, live native host disability (including a disabled fieldset), and an earlier event handler's `preventDefault()` suppress opening. Open-change callbacks receive the invoking native event and may cancel. Opening focuses the first menu item; existing Menu semantics handle selection, submenus, closing, and focus return. Touch uses the browser's native context-menu event; no custom long-press gesture or drag recognizer is installed.
 
 Point positioning respects text direction and visual viewport bounds, including resize and scrolling. The popup gets viewport-constrained size and scrolling while open. Layout listeners and observers exist only while open, scheduled measurements coalesce per animation frame, and replacing an open host transfers positioning to the new host. The trigger also supplies the native popover source without becoming a CSS anchor, preserving the parent popup when the context menu is mounted elsewhere. Ordinary menus do not import this positioning code.
 
