@@ -1,3 +1,10 @@
+## @bgub/fig-vite@2.0.2
+
+### Trim defensive guards and simplify package internals
+
+- Remove unreachable runtime guards, duplicate bookkeeping, dead branches, and hot-path throwaway allocations across core, reconciler, DOM, server, router/start, refresh, vite, and headless packages.
+- Gate `@bgub/fig-headless` development diagnostic call sites behind `__FIG_DEV__` so production builds strip diagnostics completely, and consolidate DOM registration and listbox option behavior across widgets.
+
 ## @bgub/fig-vite@2.0.1
 
 ### Support patched Vite source-map types

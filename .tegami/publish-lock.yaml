@@ -1,45 +1,50 @@
 core:changelogs:
-  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Keep sibling state when a conditional child appears\n\nAn unkeyed child now keeps its identity when an earlier sibling switches\nbetween rendering nothing and rendering something. `{open && <Panel />}<Counter />`\nno longer remounts `Counter`, and an unkeyed sibling after a growing array\nkeeps its state. This matches React.\n"
-    filename: child-slot-identity.md
+  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n  \"@bgub/fig-server\":\n    type: patch\n  \"@bgub/fig-headless\":\n    type: patch\n  \"@bgub/fig-tanstack-router\":\n    type: patch\n  \"@bgub/fig-tanstack-start\":\n    type: patch\n  \"@bgub/fig-refresh\":\n    type: patch\n  \"@bgub/fig-vite\":\n    type: patch\n---\n\n## Trim defensive guards and simplify package internals\n\n- Remove unreachable runtime guards, duplicate bookkeeping, dead branches, and hot-path throwaway allocations across core, reconciler, DOM, server, router/start, refresh, vite, and headless packages.\n- Gate `@bgub/fig-headless` development diagnostic call sites behind `__FIG_DEV__` so production builds strip diagnostics completely, and consolidate DOM registration and listbox option behavior across widgets.\n"
+    filename: trim-defensive-guards.md
     v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n  \"@bgub/fig-server\":\n    type: patch\n---\n\n## Preserve async context across Suspense retries\n\nKeep HTML and Payload retries in their originating request context when custom\nthenables settle inside a different request. Client root pings and committed\nboundary retries also preserve the context where their listeners were attached,\nso scheduling retains the originating interaction attribution.\n\nRetry notifications now pass through a native promise reaction, including for\nsynchronously notifying thenables. Fulfillment and rejection each wake a listener\nat most once without adopting the settlement value.\n"
-    filename: preserve-retry-context.md
-    v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## Fix ancestor-portal event deduplication and delegated handler error isolation\n\n- DOM events are no longer dispatched twice when a portal target contains its own Fig root.\n- Delegated event handler errors now report globally via `reportError` (matching native listener semantics) without interrupting remaining listeners or aborting event replay.\n"
-    filename: events-and-devtools-fixes.md
+  - content: "---\npackages:\n  \"@bgub/fig-tanstack-router\":\n    type: patch\n---\n\n## Keep `Link` state `bind` slots stable and preserve `store.subscribe` receiver\n\n- Keep client `Link` base `bind` and `activeProps`/`inactiveProps` `bind` in fixed array slots instead of collapsing through `combinePropPair`, so toggling a conditional base `bind` does not abort and re-run state `bind` callbacks.\n- Invoke `store.subscribe!(onChange)` directly with `[store]` as the `useCallback` dependency in `useReadableStore` so prototype-based stores retain `this` binding and resubscribe when instances change.\n"
+    filename: tanstack-router-link-bind-slots.md
     v: 0.0.0
 core:packages:
   - changelogIds:
-      - child-slot-identity.md
-      - preserve-retry-context.md
+      - trim-defensive-guards.md
     id: npm:@bgub/fig
     updated: true
   - changelogIds:
-      - events-and-devtools-fixes.md
-      - preserve-retry-context.md
+      - trim-defensive-guards.md
     id: npm:@bgub/fig-dom
     updated: true
-  - id: npm:@bgub/fig-headless
-    updated: false
   - changelogIds:
-      - child-slot-identity.md
-      - preserve-retry-context.md
+      - trim-defensive-guards.md
+    id: npm:@bgub/fig-headless
+    updated: true
+  - changelogIds:
+      - trim-defensive-guards.md
     id: npm:@bgub/fig-reconciler
     updated: true
-  - id: npm:@bgub/fig-refresh
-    updated: false
   - changelogIds:
-      - preserve-retry-context.md
+      - trim-defensive-guards.md
+    id: npm:@bgub/fig-refresh
+    updated: true
+  - changelogIds:
+      - trim-defensive-guards.md
     id: npm:@bgub/fig-server
     updated: true
   - id: npm:@bgub/fig-tanstack-db
     updated: false
-  - id: npm:@bgub/fig-tanstack-router
-    updated: false
-  - id: npm:@bgub/fig-tanstack-start
-    updated: false
-  - id: npm:@bgub/fig-vite
-    updated: false
+  - changelogIds:
+      - tanstack-router-link-bind-slots.md
+      - trim-defensive-guards.md
+    id: npm:@bgub/fig-tanstack-router
+    updated: true
+  - changelogIds:
+      - trim-defensive-guards.md
+    id: npm:@bgub/fig-tanstack-start
+    updated: true
+  - changelogIds:
+      - trim-defensive-guards.md
+    id: npm:@bgub/fig-vite
+    updated: true
 npm:packages:
   - distTag: latest
     id: npm:@bgub/fig
@@ -61,10 +66,10 @@ npm:packages:
     id: npm:@bgub/fig-tanstack-start
   - distTag: latest
     id: npm:@bgub/fig-vite
+  - id: npm:@bgub/fig-demo-tanstack-start
+  - id: npm:@bgub/fig-demo-tanstack-router
   - id: npm:@bgub/fig-demo-client
   - id: npm:@bgub/fig-demo-payload
   - id: npm:@bgub/fig-demo-ssr
   - id: npm:@bgub/fig-devtools
-  - id: npm:@bgub/fig-demo-tanstack-start
   - id: npm:@bgub/fig-demo-hmr
-  - id: npm:@bgub/fig-demo-tanstack-router
