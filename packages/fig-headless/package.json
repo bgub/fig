@@ -47,6 +47,12 @@
       "import": "./dist/field.js",
       "default": "./dist/field.js"
     },
+    "./form": {
+      "types": "./dist/form.d.ts",
+      "fig-development": "./dist-development/form.js",
+      "import": "./dist/form.js",
+      "default": "./dist/form.js"
+    },
     "./listbox": {
       "types": "./dist/listbox.d.ts",
       "fig-development": "./dist-development/listbox.js",
@@ -70,6 +76,12 @@
       "fig-development": "./dist-development/menu/submenu.js",
       "import": "./dist/menu/submenu.js",
       "default": "./dist/menu/submenu.js"
+    },
+    "./number-field": {
+      "types": "./dist/number-field.d.ts",
+      "fig-development": "./dist-development/number-field.js",
+      "import": "./dist/number-field.js",
+      "default": "./dist/number-field.js"
     },
     "./popup/position": {
       "types": "./dist/popup/position.d.ts",

@@ -10,12 +10,20 @@ module.exports = defineConfig({
     },
     {
       name: "firefox",
-      testMatch: ["submenu.spec.ts", "popup-position.spec.ts"],
+      testMatch: [
+        "submenu.spec.ts",
+        "popup-position.spec.ts",
+        "headless-form.spec.ts",
+      ],
       use: { browserName: "firefox" },
     },
     {
       name: "webkit",
-      testMatch: ["submenu.spec.ts", "popup-position.spec.ts"],
+      testMatch: [
+        "submenu.spec.ts",
+        "popup-position.spec.ts",
+        "headless-form.spec.ts",
+      ],
       use: { browserName: "webkit" },
     },
     ...["chromium", "firefox", "webkit"].flatMap((browserName) =>

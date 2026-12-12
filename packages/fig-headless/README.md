@@ -395,7 +395,9 @@ import { useSelect } from "@bgub/fig-headless/select";
 const select = useSelect({ defaultValue: "apple", name: "fruit" });
 
 <>
-  <button mix={select.trigger()}>{select.value}</button>
+  <button aria-label="Fruit" mix={select.trigger()}>
+    {select.value}
+  </button>
   <div mix={select.popup()}>
     <div mix={select.option("apple")}>Apple</div>
     <div mix={select.option("banana")}>Banana</div>
@@ -419,7 +421,7 @@ const matches = fruits.filter((fruit) =>
 );
 
 <>
-  <input mix={combobox.input()} />
+  <input aria-label="Fruit" mix={combobox.input()} />
   <div mix={combobox.popup()}>
     {matches.map((fruit) => (
       <div mix={combobox.option(fruit)}>{fruit}</div>
@@ -432,6 +434,32 @@ const matches = fruits.filter((fruit) =>
 Fig Headless owns input/listbox relationships, active-descendant movement,
 selection, controlled state, and form reset. The application owns filtering,
 async loading, option rendering, empty states, and placement CSS.
+
+### Multiple selection
+
+Pass `multiple: true` to Select or Combobox to toggle options without closing
+the popup. Render a hidden input for each value and read them with
+`data.getAll("fruit")`. You can remove a selection with `select.remove(item)`.
+
+```tsx
+const select = useSelect<string>({ multiple: true, name: "fruit" });
+
+<>
+  <button aria-label="Fruit" mix={select.trigger()}>
+    {select.value.join(", ") || "Choose fruit"}
+  </button>
+  <div mix={select.popup()}>
+    {fruits.map((item) => (
+      <div key={item} mix={select.option(item)}>
+        {item}
+      </div>
+    ))}
+  </div>
+  {select.value.map((item) => (
+    <input key={item} mix={select.hiddenInput(item)} />
+  ))}
+</>;
+```
 
 ## Menu
 
@@ -559,6 +587,38 @@ or form submission. Form reset restores their initial `defaultChecked` state.
 mounted descriptions followed by active errors. Pass stable keys to
 `description(key)` and `error(key)` when rendering repeated messages; errors
 are referenced only while `invalid` is true.
+
+## Form validation and Number Field
+
+```tsx
+import { useField } from "@bgub/fig-headless/field";
+import { useForm } from "@bgub/fig-headless/form";
+import { useNumberField } from "@bgub/fig-headless/number-field";
+
+const count = useNumberField({ name: "count", min: 1, defaultValue: 1 });
+const field = useField({
+  required: true,
+  validationMode: "onBlur",
+  validate: (value) => (Number(value) > 10 ? "Choose at most ten" : null),
+});
+const form = useForm({ fields: [field], onSubmit: save });
+
+<form mix={form.root()}>
+  <label mix={field.label()}>Quantity</label>
+  <input mix={[field.control(), count.input()]} />
+  <button mix={count.decrement()}>Decrease</button>
+  <button mix={count.increment()}>Increase</button>
+  {field.invalid && <p mix={field.error()}>{field.validationMessage}</p>}
+  {form.validationMessage && <p role="alert">{form.validationMessage}</p>}
+  <button type="submit" disabled={form.submitting}>
+    Save
+  </button>
+</form>;
+```
+
+Both Field and Form validators can return a promise. Form calls
+`save(data, signal)` after the fields, native constraints, and optional
+form-wide validator pass. Pass the signal to async work such as `fetch`.
 
 ## Inline lists, commands, context menus, and sliders
 

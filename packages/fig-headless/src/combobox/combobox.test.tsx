@@ -593,3 +593,57 @@ it.each(["accepted", "superseded"] as const)(
     ).toBe("true");
   },
 );
+
+it("keeps filtered selections and cancels a multiple toggle and query clear together", async () => {
+  let cancel = true;
+  function Multi() {
+    const combo = useCombobox<string>({
+      multiple: true,
+      name: "fruit",
+      defaultValue: ["apple"],
+      onInputValueChange: (text, details) => {
+        if (cancel && !text) details.cancel();
+      },
+    });
+    return (
+      <form>
+        <input aria-label="Fruit" data-input="" mix={combo.input()} />
+        <div mix={combo.popup()}>
+          {["apple", "banana"]
+            .filter((v) => v.startsWith(combo.inputValue))
+            .map((v) => (
+              <div key={v} mix={combo.option(v)}>
+                {v}
+              </div>
+            ))}
+        </div>
+        {combo.value.map((v) => (
+          <input key={v} mix={combo.hiddenInput(v)} />
+        ))}
+        <button type="button" mix={on("click", () => combo.remove("apple"))}>
+          Remove apple
+        </button>
+      </form>
+    );
+  }
+  const host = await render(<Multi />);
+  const input = requiredInput(host);
+  const form = host.querySelector("form")!;
+  const values = () => new FormData(form).getAll("fruit");
+  input.focus();
+  await type(input, "ban");
+  await keydown(input, "ArrowDown");
+  await keydown(input, "Enter");
+  expect(input.value).toBe("ban");
+  expect(values()).toEqual(["apple"]);
+  cancel = false;
+  await keydown(input, "Enter");
+  expect(input.value).toBe("");
+  expect(document.activeElement).toBe(input);
+  expect(input.getAttribute("aria-expanded")).toBe("true");
+  expect(values()).toEqual(["apple", "banana"]);
+  await act(() => required(host, "button").click());
+  expect(values()).toEqual(["banana"]);
+  await act(() => form.reset());
+  expect(values()).toEqual(["apple"]);
+});

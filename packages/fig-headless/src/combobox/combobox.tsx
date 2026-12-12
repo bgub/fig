@@ -1,4 +1,9 @@
 import {
+  choose,
+  type MultipleSelection,
+  usePopupSelection,
+} from "../internal/selection.ts";
+import {
   createPartReference,
   type PartReference,
 } from "../internal/part-reference.ts";
@@ -72,6 +77,7 @@ export interface ComboboxOptionOptions {
 }
 
 export interface ComboboxOptions<Value = unknown> {
+  multiple?: false;
   /** Render the list in document flow instead of the native top layer. */
   inline?: boolean;
   defaultInputValue?: string;
@@ -106,6 +112,27 @@ export interface ComboboxProps<Value = unknown> extends ComboboxOptions<Value> {
   children: (combobox: ComboboxParts<Value>) => FigNode;
 }
 
+export interface MultipleComboboxOptions<Value = unknown>
+  extends
+    Omit<
+      ComboboxOptions<Value>,
+      "value" | "defaultValue" | "onValueChange" | "multiple"
+    >,
+    MultipleSelection<Value> {}
+export interface MultipleComboboxParts<Value = unknown> extends Omit<
+  ComboboxParts<Value>,
+  "value" | "hiddenInput"
+> {
+  readonly value: readonly Value[];
+  hiddenInput(value: Value): MixinDescriptor;
+  remove(value: Value): void;
+}
+export interface MultipleComboboxProps<
+  Value = unknown,
+> extends MultipleComboboxOptions<Value> {
+  children: (parts: MultipleComboboxParts<Value>) => FigNode;
+}
+
 interface ComboboxState {
   readonly inline: boolean;
   readonly labels: WeakMap<HTMLElement, PartReference>;
@@ -113,7 +140,7 @@ interface ComboboxState {
   readonly bindInput: (node: HTMLElement, signal: AbortSignal) => void;
   readonly bindPopup: (node: HTMLElement, signal: AbortSignal) => void;
   readonly disabled: boolean;
-  readonly formValue: string;
+  readonly multiple: boolean;
   readonly highlighted: unknown;
   readonly idFor: (value: unknown, part: string) => string;
   readonly input: (value: string, event: Event, node: HTMLInputElement) => void;
@@ -265,44 +292,47 @@ const comboboxPopupMixin = /* @__PURE__ */ createMixin(
         }),
       ],
       popover: state.inline ? undefined : (context.props.popover ?? "auto"),
+      "aria-multiselectable": state.multiple ? "true" : undefined,
       role: "listbox",
     };
   },
 );
 
 const comboboxHiddenInputMixin = /* @__PURE__ */ createMixin(
-  (context: MixinContext, state: ComboboxState) => {
+  (context: MixinContext, state: ComboboxState, formValue: string) => {
     if (__DEV__) expectHost(context, "combobox hidden input", "input");
     return {
       bind: bindPart(context, state.registry, state.bindHiddenInput),
       disabled: state.disabled ? true : undefined,
       name: context.props.name ?? state.name,
       type: "hidden",
-      value: context.props.value ?? state.formValue,
+      value: context.props.value ?? formValue,
     };
   },
 );
 
 /** Coordinates an editable input with a caller-filtered listbox popup. */
 export function useCombobox<Value = unknown>(
-  options: ComboboxOptions<Value> = {},
-): ComboboxParts<Value> {
+  options: MultipleComboboxOptions<Value>,
+): MultipleComboboxParts<Value>;
+export function useCombobox<Value = unknown>(
+  options?: ComboboxOptions<Value>,
+): ComboboxParts<Value>;
+export function useCombobox<Value = unknown>(
+  options: ComboboxOptions<Value> | MultipleComboboxOptions<Value> = {},
+): ComboboxParts<Value> | MultipleComboboxParts<Value> {
+  const multiple = options.multiple === true;
   const { disabled = false, readOnly = false } = options;
   const requestReconcile = useRegistrationReconcile();
-  const selectedValue = useControllableValue<Value | null>({
-    value: options.value,
-    defaultValue: options.defaultValue ?? null,
-    onChange: options.onValueChange,
-    equal: sameValue,
-    reconcile: requestReconcile,
-  });
+  const selection = usePopupSelection<Value>(options, requestReconcile);
   const query = useControllableValue({
     value: options.inputValue,
     defaultValue: options.defaultInputValue ?? "",
     onChange: options.onInputValueChange,
     reconcile: requestReconcile,
   });
-  const value = selectedValue.value;
+  const values = selection.value;
+  const value = values[0] ?? null;
   const inputValue = query.value;
   const [highlighted, setHighlightedState] = useState<{
     readonly value: unknown;
@@ -356,7 +386,7 @@ export function useCombobox<Value = unknown>(
       const accepted = requestChanges(
         createChangeDetails(event, node),
         query.propose(() => next),
-        selectedValue.propose(() => null),
+        selection.propose((current) => (multiple ? current : [])),
       );
       if (!accepted) return;
       requestOpen(true, event, node);
@@ -374,16 +404,16 @@ export function useCombobox<Value = unknown>(
     const nextInput = option.textValue ?? option.node.textContent?.trim() ?? "";
     const accepted = requestChanges(
       createChangeDetails(event, option.node),
-      selectedValue.propose(() => nextValue),
-      query.propose(() => nextInput),
+      selection.propose((current) => choose(current, nextValue, multiple)),
+      query.propose(() => (multiple ? "" : nextInput)),
     );
     if (!accepted) return;
-    setOpen(false);
+    if (!multiple) setOpen(false);
   });
   const formReset = useMemo(
     () =>
       createFormReset(() => {
-        selectedValue.reset();
+        selection.reset();
         query.reset();
       }),
     [],
@@ -481,7 +511,7 @@ export function useCombobox<Value = unknown>(
     },
     bindPopup: popup.bindPopup,
     disabled,
-    formValue: value === null ? "" : getFormValue(value),
+    multiple,
     highlighted: highlighted.value,
     idFor,
     input: changeInput,
@@ -497,29 +527,52 @@ export function useCombobox<Value = unknown>(
     setHighlighted,
   };
 
-  return {
-    hiddenInput: () => comboboxHiddenInputMixin(state),
+  const parts: Omit<ComboboxParts<Value>, "value" | "hiddenInput"> = {
     input: () => comboboxInputMixin(state),
     inputValue,
     open,
     option: (optionValue, optionOptions = {}) =>
       listboxOptionMixin(state, {
         disabled: optionOptions.disabled === true,
-        selected: value !== null && sameValue(value, optionValue),
+        selected: values.includes(optionValue),
         textValue: optionOptions.textValue,
         value: optionValue,
       }),
     popup: () => comboboxPopupMixin(state),
     setOpen,
+  };
+  if (multiple)
+    return {
+      ...parts,
+      value: values,
+      hiddenInput: (item) =>
+        comboboxHiddenInputMixin(state, getFormValue(item)),
+      remove: (item) => {
+        if (disabled || readOnly || inputUnavailable(popup.anchor())) return;
+        selection.request(
+          (current) => current.filter((value) => !sameValue(item, value)),
+          createChangeDetails(null),
+        );
+      },
+    };
+  return {
+    ...parts,
     value,
+    hiddenInput: () =>
+      comboboxHiddenInputMixin(
+        state,
+        value === null ? "" : getFormValue(value),
+      ),
   };
 }
 
 /** {@link useCombobox} as a render-callback component. */
 export function Combobox<Value = unknown>(
-  props: ComboboxProps<Value>,
+  props: ComboboxProps<Value> | MultipleComboboxProps<Value>,
 ): FigNode {
-  return props.children(useCombobox(props));
+  return props.multiple
+    ? props.children(useCombobox(props))
+    : props.children(useCombobox(props));
 }
 
 function currentElement(event: Event): Element | undefined {

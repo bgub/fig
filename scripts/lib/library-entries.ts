@@ -143,6 +143,7 @@ export const libraries: Record<string, LibraryDefinition> = {
       "./command": { source: "./src/command/command.tsx", output: "command" },
       "./dialog": { source: "./src/dialog/dialog.tsx", output: "dialog" },
       "./field": { source: "./src/field/field.tsx", output: "field" },
+      "./form": { source: "./src/form/form.tsx", output: "form" },
       "./listbox": { source: "./src/listbox/listbox.tsx", output: "listbox" },
       "./menu": { source: "./src/menu/menu.tsx", output: "menu" },
       "./menu/context-menu": {
@@ -152,6 +153,10 @@ export const libraries: Record<string, LibraryDefinition> = {
       "./menu/submenu": {
         source: "./src/menu/submenu.ts",
         output: "menu/submenu",
+      },
+      "./number-field": {
+        source: "./src/number-field/number-field.tsx",
+        output: "number-field",
       },
       "./popup/position": {
         source: "./src/popup/position.ts",
