@@ -22,8 +22,9 @@ development and omit it for production.
 Pin an exact alpha version when reproducible upgrades matter. This release is
 for early integration feedback, not a stable accessibility or API guarantee.
 Automated tests cover semantics, keyboard interaction, focus, forms, and
-hydration. Selected popup and focus scenarios run in Chromium, Firefox, and
-WebKit; the complete widget suite is not yet covered in all three engines.
+hydration. The
+[accessibility suite](https://github.com/bgub/fig/blob/main/docs/headless-accessibility.md)
+exercises all 19 widgets in Chromium, Firefox, and WebKit with Playwright and axe.
 Manual screen-reader verification has not yet been recorded. See the
 [accessibility verification matrix](https://github.com/bgub/fig/blob/main/docs/concepts/widgets.md#accessibility-verification-matrix)
 for coverage and the gates for a stable release.

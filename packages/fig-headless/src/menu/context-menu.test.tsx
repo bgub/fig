@@ -502,3 +502,35 @@ it("checks the live native disabled state before keyboard context opening", asyn
   expect(matches).toHaveBeenCalledWith(":disabled");
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
 });
+
+it("defers early contextmenu until the matching release and drops canceled presses", async () => {
+  const changed = vi.fn();
+  const host = await render(<Example onOpenChange={changed} />);
+  const trigger = get(host, "[data-trigger]");
+  const pointer = (type: string, pointerId = 1) =>
+    act(() =>
+      trigger.dispatchEvent(
+        new PointerEvent(type, {
+          button: 2,
+          pointerId,
+          pointerType: "mouse",
+          bubbles: true,
+        }),
+      ),
+    );
+  await pointer("pointerdown");
+  await context(trigger);
+  await pointer("pointercancel");
+  await pointer("pointerup");
+  expect(changed).not.toHaveBeenCalled();
+
+  await pointer("pointerdown");
+  const event = await context(trigger);
+  expect(event.defaultPrevented).toBe(true);
+  await pointer("pointerup", 2);
+  expect(changed).not.toHaveBeenCalled();
+  await pointer("pointerup");
+  expect(changed).toHaveBeenCalledTimes(1);
+  expect(changed.mock.calls[0]?.[1].event).toBe(event);
+  expect(document.activeElement?.textContent).toBe("Edit");
+});
