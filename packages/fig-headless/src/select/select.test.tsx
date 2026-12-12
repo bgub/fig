@@ -332,3 +332,69 @@ it("closes after a controlled owner synchronously accepts selection", async () =
     required(container, "[data-trigger]").getAttribute("aria-expanded"),
   ).toBe("false");
 });
+
+it("toggles multiple options without closing and submits repeated names", async () => {
+  function Multi() {
+    const select = useSelect<string>({
+      multiple: true,
+      name: "fruit",
+      defaultValue: ["a"],
+      getFormValue: (v) => v.toUpperCase(),
+    });
+    return (
+      <form>
+        <button mix={select.trigger()}>Fruit</button>
+        <div mix={select.popup()}>
+          <div mix={select.option("a")}>Apple</div>
+          <div mix={select.option("b")}>Banana</div>
+        </div>
+        {select.value.map((v) => (
+          <input key={v} mix={select.hiddenInput(v)} />
+        ))}
+      </form>
+    );
+  }
+  const host = await render(<Multi />);
+  const form = host.querySelector("form")!;
+  const trigger = required(host, "button");
+  const values = () => new FormData(form).getAll("fruit");
+  const [a, b] = options(host);
+  await keydown(trigger, "ArrowDown");
+  await keydown(trigger, "Enter");
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  expect(
+    required(host, '[role="listbox"]').getAttribute("aria-multiselectable"),
+  ).toBe("true");
+  expect(values()).toEqual(["A", "B"]);
+  await click(a!);
+  await click(b!);
+  expect(values()).toEqual([]);
+  await act(() => form.reset());
+  expect(values()).toEqual(["A"]);
+});
+
+it("proposes each multiple selection against the controlled value", async () => {
+  const changes: (readonly string[])[] = [];
+  function Multi() {
+    const select = useSelect<string>({
+      multiple: true,
+      value: [],
+      open: true,
+      onValueChange: (v) => changes.push(v),
+    });
+    return (
+      <>
+        <button mix={select.trigger()}>Fruit</button>
+        <div mix={select.popup()}>
+          <div mix={select.option("a")}>Apple</div>
+        </div>
+      </>
+    );
+  }
+  const host = await render(<Multi />);
+  const apple = options(host)[0]!;
+  await click(apple);
+  await click(apple);
+  expect(changes).toEqual([["a"], ["a"]]);
+  expect(apple.getAttribute("aria-selected")).toBe("false");
+});

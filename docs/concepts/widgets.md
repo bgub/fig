@@ -2,7 +2,7 @@
 
 Status: exploring; independently versioned npm alpha
 
-`packages/fig-headless` contains Fig's canonical source for accessible, unstyled DOM widgets: [tabs](#tabs), a [radio group](#radio-group), an [accordion](#accordion), a [dialog](#dialog), a [popover](#popover), a [tooltip](#tooltip), a [listbox](#listbox), a [select](#select), a [combobox](#combobox), a [menu](#menu), a [toolbar](#toolbar), a [toast region](#toast-region), a [checkbox](#checkbox-and-switch), a [switch](#checkbox-and-switch), and a [field](#field). The package publishes independently to npm under the `alpha` tag, beginning at `0.1.0-alpha.0`, and requires Fig and Fig DOM 2.x. Alpha releases may change APIs and behavior. Applications may also copy and adapt the source from a pinned commit. A widget divides its interface at the same boundary as Fig: components own state and relationships; host mixins attach the resulting behavior to application-owned elements.
+`packages/fig-headless` contains Fig's canonical source for accessible, unstyled DOM widgets: [tabs](#tabs), a [radio group](#radio-group), an [accordion](#accordion), a [dialog](#dialog), a [popover](#popover), a [tooltip](#tooltip), a [listbox](#listbox), a [select](#select), a [combobox](#combobox), a [menu](#menu), a [toolbar](#toolbar), a [toast region](#toast-region), a [checkbox](#checkbox-and-switch), a [switch](#checkbox-and-switch), a [field](#field), a [form](#form), and a [number field](#number-field). The package publishes independently to npm under the `alpha` tag, beginning at `0.1.0-alpha.0`, and requires Fig and Fig DOM 2.x. Alpha releases may change APIs and behavior. Applications may also copy and adapt the source from a pinned commit. A widget divides its interface at the same boundary as Fig: components own state and relationships; host mixins attach the resulting behavior to application-owned elements.
 
 ## Stateful Roots And Host Parts
 
@@ -391,7 +391,7 @@ const select = useSelect({ defaultValue: "apple", name: "fruit" });
 </>;
 ```
 
-The trigger keeps DOM focus and exposes a listbox active descendant. An explicit popup `aria-label` or `aria-labelledby` overrides its automatic trigger-derived name. Arrow, Home, and End movement wraps and skips disabled options; Enter and Space accept the highlighted option; typeahead works both open and closed and retains its search across selection rerenders. With no explicit default, an uncontrolled select adopts the first enabled mounted option before paint and repairs a removed selection. If remaining options are all disabled, a removed selection becomes `null`. `readOnly` permits inspection without selection. The hidden input serializes through `getFormValue` and restores the initial uncontrolled selection on form reset. It intentionally does not emulate native constraint validation; applications needing `required` should use native `<select>`.
+The trigger keeps DOM focus and exposes a listbox active descendant. An explicit popup `aria-label` or `aria-labelledby` overrides its automatic trigger-derived name. Arrow, Home, and End movement wraps and skips disabled options; Enter and Space accept the highlighted option; typeahead works both open and closed and retains its search across selection rerenders. With no explicit default, an uncontrolled single select adopts the first enabled mounted option before paint and repairs a removed selection. If remaining options are all disabled, a removed selection becomes `null`. `readOnly` permits inspection without selection. The hidden input serializes through `getFormValue` and restores the initial uncontrolled selection on form reset. It intentionally does not emulate native constraint validation; applications needing `required` should use native `<select>`.
 
 Select reveals its current highlighted option when opening, and reveals keyboard/typeahead highlights while open, without moving DOM focus off the trigger. Pointer highlighting does not scroll. Select and Combobox defer keyboard scrolling until the current commit's layout hooks, including optional positioning constraints, have finished. Pending work follows committed highlights and is canceled on close, replacement commits, or unmount, so stale work cannot scroll a hidden popup.
 
@@ -416,7 +416,13 @@ const matches = fruits.filter((fruit) =>
 </>;
 ```
 
-Typing reports `onInputValueChange`, clears any selected identity, and opens the popup. Arrow keys highlight enabled options without moving DOM focus; Enter selects one, writes its `textValue` or text content to uncontrolled input state, and closes. Pointer selection prevents the popup from stealing input focus. The optional hidden input submits the selected identity through `getFormValue`; uncommitted text has no submitted selected value. Native form reset restores both initial states, including when only the visible input is mounted. The popup inherits the input’s label sources unless explicitly named; it must not derive its name from the input’s current typed value. `readOnly` preserves inspection but refuses edits and selection.
+In single-selection mode, typing reports `onInputValueChange`, clears any selected identity, and opens the popup. Arrow keys highlight enabled options without moving DOM focus; Enter selects one, writes its `textValue` or text content to uncontrolled input state, and closes. Pointer selection prevents the popup from stealing input focus. The optional hidden input submits the selected identity through `getFormValue`; uncommitted text has no submitted selected value. Native form reset restores both initial states, including when only the visible input is mounted. The popup inherits the input’s label sources unless explicitly named; it must not derive its name from the input’s current typed value. `readOnly` preserves inspection but refuses edits and selection.
+
+### Multiple selection in Select and Combobox
+
+With `multiple: true`, both widgets take readonly arrays for `value`, `defaultValue`, and `onValueChange`. Uncontrolled selection defaults to an empty array. The popup exposes `aria-multiselectable`. Navigation moves the highlight. Accepting an option toggles membership and leaves the popup open. Typing in a Combobox preserves selections, including items filtered out of the popup. Accepting a choice clears the query.
+
+Applications render their own selected items and can call `remove(item)`. Render one input with `hiddenInput(item)` per selection to submit repeated values under the same name in selection order. An empty selection contributes no entries.
 
 ## Menu
 
@@ -543,7 +549,17 @@ const field = useField({ invalid: errors.length > 0 });
 </div>;
 ```
 
-The relationships are the whole job, and only the committed DOM knows which parts a caller actually rendered. A description that is not there is not referenced, and mounted errors join `aria-describedby` only while `invalid` is true. Caller-authored references stay first, followed by every description and then every active error in render order. Pass a stable key to `description(key)` or `error(key)` when rendering more than one so each message receives a stable unique id. `aria-invalid`, `required`, and `disabled` reach the control from one place, and `control()` applies to whatever the caller uses as the control, including another widget's part.
+Only the committed DOM knows which parts a caller actually rendered. A description that is not there is not referenced, and mounted errors join `aria-describedby` only while `invalid` is true. Caller-authored references stay first, followed by every description and then every active error in render order. Pass a stable key to `description(key)` or `error(key)` when rendering more than one so each message receives a stable unique id. `aria-invalid`, `required`, and `disabled` reach the control from one place, and `control()` applies to whatever the caller uses as the control, including another widget's part.
+
+Field checks native constraints on a participating input, textarea, or select before calling `validate(value, control, signal)`. Return a message or `null`, synchronously or asynchronously. The default `validationMode` is `"onSubmit"`. Use `"onChange"` for input events or `"onBlur"` for focus loss. An edit supersedes pending validation. Reset and `clearValidation()` clear generated errors. Caller-supplied `invalid` remains authoritative. The application renders `validationMessage` and can observe `validating`.
+
+## Form
+
+`useForm` and `Form` attach `root()` to a native form. The root disables automatic submit-time validation so it can snapshot FormData with the submitter, run the supplied `fields` in parallel, and focus the first failure in array order. It then calls native `reportValidity()` and the optional form-wide `validate(data, signal)`. A returned message blocks submission and becomes `validationMessage`. Otherwise the form calls `onSubmit(data, signal)`. The `submitting` flag covers validation and submission. A subsequent submission, descendant input event, or uncanceled reset supersedes that work.
+
+## Number Field
+
+`useNumberField` and `NumberField` expose a controlled or uncontrolled `number | null` value. Empty input maps to `null`. The `input()` part uses a native number input for parsing, arrow keys, constraint validation, and serialization. The `increment()` and `decrement()` buttons use native stepping with `min`, `max`, and `step` (default 1). Uncontrolled values return to their initial value on form reset. Compose `field.control()` with `input()` for labels and validation.
 
 ## Development Diagnostics
 

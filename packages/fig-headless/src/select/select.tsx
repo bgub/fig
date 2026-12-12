@@ -1,4 +1,9 @@
 import {
+  choose,
+  type MultipleSelection,
+  usePopupSelection,
+} from "../internal/selection.ts";
+import {
   createPartReference,
   type PartReference,
 } from "../internal/part-reference.ts";
@@ -18,7 +23,6 @@ import {
   type ChangeDetails,
   createChangeDetails,
 } from "../internal/changes.ts";
-import { useControllableValue } from "../internal/controllable-value.ts";
 import { expectHost } from "../internal/diagnostics.ts";
 import { createFormReset } from "../internal/form-reset.ts";
 import { usePartIds } from "../internal/ids.ts";
@@ -64,6 +68,7 @@ export interface SelectOptionOptions {
 }
 
 export interface SelectOptions<Value = unknown> {
+  multiple?: false;
   defaultOpen?: boolean;
   defaultValue?: Value | null;
   disabled?: boolean;
@@ -92,12 +97,33 @@ export interface SelectProps<Value = unknown> extends SelectOptions<Value> {
   children: (select: SelectParts<Value>) => FigNode;
 }
 
+export interface MultipleSelectOptions<Value = unknown>
+  extends
+    Omit<
+      SelectOptions<Value>,
+      "value" | "defaultValue" | "onValueChange" | "multiple"
+    >,
+    MultipleSelection<Value> {}
+export interface MultipleSelectParts<Value = unknown> extends Omit<
+  SelectParts<Value>,
+  "value" | "hiddenInput"
+> {
+  readonly value: readonly Value[];
+  hiddenInput(value: Value): MixinDescriptor;
+  remove(value: Value): void;
+}
+export interface MultipleSelectProps<
+  Value = unknown,
+> extends MultipleSelectOptions<Value> {
+  children: (parts: MultipleSelectParts<Value>) => FigNode;
+}
+
 interface SelectState {
   readonly labels: WeakMap<HTMLElement, PartReference>;
   readonly bindHiddenInput: (node: HTMLElement, signal: AbortSignal) => void;
   readonly bindTrigger: (node: HTMLElement, signal: AbortSignal) => void;
   readonly disabled: boolean;
-  readonly formValue: string;
+  readonly multiple: boolean;
   readonly highlighted: unknown;
   readonly idFor: (value: unknown, part: string) => string;
   readonly name: string | undefined;
@@ -159,7 +185,8 @@ const selectTriggerBehavior = /* @__PURE__ */ createMixin(
         const match = state.registry.typeahead(state.highlighted, event.key);
         if (match === undefined) return;
         state.setHighlighted(match.value, true);
-        if (!state.open && !state.readOnly) state.select(match, event);
+        if (!state.open && state.multiple) state.popover.setOpen(true);
+        else if (!state.open && !state.readOnly) state.select(match, event);
       }),
       role: "combobox",
     };
@@ -208,6 +235,7 @@ const selectPopupBehavior = /* @__PURE__ */ createMixin(
           }
         }),
       ],
+      "aria-multiselectable": state.multiple ? "true" : undefined,
       role: "listbox",
     };
   },
@@ -222,13 +250,13 @@ const selectPopupMixin = /* @__PURE__ */ createMixin(
 );
 
 const selectHiddenInputMixin = /* @__PURE__ */ createMixin(
-  (context: MixinContext, state: SelectState) => {
+  (context: MixinContext, state: SelectState, formValue: string) => {
     if (__DEV__) expectHost(context, "select hidden input", "input");
     return {
       disabled: state.disabled ? true : undefined,
       name: context.props.name ?? state.name,
       type: "hidden",
-      value: context.props.value ?? state.formValue,
+      value: context.props.value ?? formValue,
       bind: bindPart(context, state.registry, state.bindHiddenInput),
     };
   },
@@ -236,20 +264,22 @@ const selectHiddenInputMixin = /* @__PURE__ */ createMixin(
 
 /** Coordinates a custom select whose trigger, popup, and options are authored. */
 export function useSelect<Value = unknown>(
-  options: SelectOptions<Value> = {},
-): SelectParts<Value> {
+  options: MultipleSelectOptions<Value>,
+): MultipleSelectParts<Value>;
+export function useSelect<Value = unknown>(
+  options?: SelectOptions<Value>,
+): SelectParts<Value>;
+export function useSelect<Value = unknown>(
+  options: SelectOptions<Value> | MultipleSelectOptions<Value> = {},
+): SelectParts<Value> | MultipleSelectParts<Value> {
+  const multiple = options.multiple === true;
   const { disabled = false, readOnly = false } = options;
   const controlled = options.value !== undefined;
   const explicitDefault = options.defaultValue !== undefined;
   const registrationChanged = useRegistrationReconcile();
-  const selection = useControllableValue<Value | null>({
-    value: options.value,
-    defaultValue: options.defaultValue ?? null,
-    onChange: options.onValueChange,
-    equal: sameValue,
-    reconcile: registrationChanged,
-  });
-  const value = selection.value;
+  const selection = usePopupSelection<Value>(options, registrationChanged);
+  const values = selection.value;
+  const value = values[0] ?? null;
   const [highlighted, setHighlightedState] = useState<{
     readonly value: unknown;
   }>(() => ({ value }));
@@ -276,12 +306,12 @@ export function useSelect<Value = unknown>(
       return;
     if (
       !selection.request(
-        () => option.value as Value,
+        (current) => choose(current, option.value as Value, multiple),
         createChangeDetails(event, option.node),
       )
     )
       return;
-    popover.setOpen(false);
+    if (!multiple) popover.setOpen(false);
   });
   const navigation = useMemo<{ open: boolean; scrollTo?: { value: unknown } }>(
     () => ({ open: false }),
@@ -301,7 +331,7 @@ export function useSelect<Value = unknown>(
     const opening = popover.open && !navigation.open;
     navigation.open = popover.open;
     const mounted = registry.options();
-    if (!controlled && mounted.length > 0) {
+    if (!multiple && !controlled && mounted.length > 0) {
       const selected =
         value === null ? undefined : registry.option(value, mounted);
       const shouldRepair =
@@ -312,7 +342,12 @@ export function useSelect<Value = unknown>(
         const next = fallback === undefined ? null : fallback.value;
         if (!sameValue(next, value)) {
           const details = createChangeDetails(null);
-          if (selection.request(() => next as Value | null, details)) {
+          if (
+            selection.request(
+              () => (next === null ? [] : [next as Value]),
+              details,
+            )
+          ) {
             setHighlighted(next, undefined);
           }
         }
@@ -361,9 +396,12 @@ export function useSelect<Value = unknown>(
   const state: SelectState = {
     labels,
     bindHiddenInput: formReset.bind,
-    bindTrigger: trigger.bind,
+    bindTrigger: (node, signal) => {
+      trigger.bind(node, signal);
+      if (multiple) formReset.bind(node, signal);
+    },
     disabled,
-    formValue: value === null ? "" : getFormValue(value),
+    multiple,
     highlighted: highlighted.value,
     idFor,
     name: options.name,
@@ -376,24 +414,46 @@ export function useSelect<Value = unknown>(
     triggerId,
   };
 
-  return {
-    hiddenInput: () => selectHiddenInputMixin(state),
+  const parts: Omit<SelectParts<Value>, "value" | "hiddenInput"> = {
     open: popover.open,
     option: (optionValue, optionOptions = {}) =>
       listboxOptionMixin(state, {
         disabled: optionOptions.disabled === true,
-        selected: value !== null && sameValue(value, optionValue),
+        selected: values.includes(optionValue),
         textValue: optionOptions.textValue,
         value: optionValue,
       }),
     popup: () => selectPopupMixin(state, popover.popover()),
     setOpen: (open) => popover.setOpen(open),
     trigger: () => selectTriggerMixin(state, popover.trigger()),
+  };
+  if (multiple)
+    return {
+      ...parts,
+      value: values,
+      hiddenInput: (item) => selectHiddenInputMixin(state, getFormValue(item)),
+      remove: (item) => {
+        if (disabled || readOnly || trigger.node()?.matches(":disabled"))
+          return;
+        selection.request(
+          (current) => current.filter((value) => !sameValue(item, value)),
+          createChangeDetails(null),
+        );
+      },
+    };
+  return {
+    ...parts,
     value,
+    hiddenInput: () =>
+      selectHiddenInputMixin(state, value === null ? "" : getFormValue(value)),
   };
 }
 
 /** {@link useSelect} as a render-callback component. */
-export function Select<Value = unknown>(props: SelectProps<Value>): FigNode {
-  return props.children(useSelect(props));
+export function Select<Value = unknown>(
+  props: SelectProps<Value> | MultipleSelectProps<Value>,
+): FigNode {
+  return props.multiple
+    ? props.children(useSelect(props))
+    : props.children(useSelect(props));
 }

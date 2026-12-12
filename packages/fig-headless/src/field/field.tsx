@@ -1,3 +1,5 @@
+import { on } from "@bgub/fig-dom";
+import { createFormReset } from "../internal/form-reset.ts";
 import {
   createMixin,
   type FigNode,
@@ -5,6 +7,8 @@ import {
   type MixinDescriptor,
   useBeforePaint,
   useId,
+  useStableEvent,
+  useState,
   useMemo,
 } from "@bgub/fig";
 import {
@@ -26,7 +30,17 @@ declare const __FIG_DEV__: boolean | undefined;
 
 const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
+export type FieldControl =
+  | HTMLInputElement
+  | HTMLTextAreaElement
+  | HTMLSelectElement;
 export interface FieldOptions {
+  validationMode?: "onSubmit" | "onBlur" | "onChange";
+  validate?: (
+    value: string,
+    control: FieldControl,
+    signal: AbortSignal,
+  ) => string | null | Promise<string | null>;
   disabled?: boolean;
   /** Marks the control invalid and points it at the error message. */
   invalid?: boolean;
@@ -34,6 +48,12 @@ export interface FieldOptions {
 }
 
 export interface FieldParts {
+  readonly invalid: boolean;
+  readonly validating: boolean;
+  readonly validationMessage: string | null;
+  validate(): Promise<boolean>;
+  clearValidation(): void;
+  focus(): void;
   /** Applies to the caller's own control: an input, select, or widget part. */
   control(): MixinDescriptor;
   /** A stable key is required when rendering more than one description. */
@@ -48,6 +68,8 @@ export interface FieldProps extends FieldOptions {
 }
 
 interface FieldState {
+  readonly validationMode: FieldOptions["validationMode"];
+  readonly check: (validate: boolean) => Promise<boolean>;
   readonly controlId: string;
   readonly disabled: boolean;
   readonly invalid: boolean;
@@ -107,6 +129,14 @@ const fieldControlMixin = /* @__PURE__ */ createMixin(
     return {
       ...label.props,
       "aria-invalid": state.invalid ? "true" : undefined,
+      mix: [
+        on("input", () => {
+          void state.check(state.validationMode === "onChange");
+        }),
+        on("blur", () => {
+          if (state.validationMode === "onBlur") void state.check(true);
+        }),
+      ],
       bind: bindPart(context, state.bind, (node, signal) =>
         state.bind(node, signal, {
           describedBy: context.props["aria-describedby"],
@@ -133,12 +163,11 @@ const fieldMessageMixin = /* @__PURE__ */ createMixin(
 /**
  * Ties one control to its label, description, and error message.
  *
- * The relationships are the whole job, and only the committed DOM knows which
- * parts a caller actually rendered: a description that is not there must not
- * be referenced, and an error that appears has to join the description list.
+ * Only mounted messages enter the description list. Errors participate
+ * while native, custom or caller-supplied validation marks the field invalid.
  */
 export function useField(options: FieldOptions = {}): FieldParts {
-  const { disabled = false, invalid = false, required = false } = options;
+  const { disabled = false, required = false } = options;
   const id = useId();
   const controlId = `${id}-control`;
   const labelId = `${id}-label`;
@@ -148,6 +177,60 @@ export function useField(options: FieldOptions = {}): FieldParts {
     () => createPartCollection<FieldPart>(requestReconcile),
     [],
   );
+
+  const [validationMessage, setMessage] = useState<string | null>(null);
+  const [validating, setValidating] = useState(false);
+  const invalid = options.invalid === true || validationMessage !== null;
+  const control = () =>
+    parts.items().find((part) => part.value.kind === "control")?.node;
+  const check = useStableEvent(
+    async (validate: boolean, signal: AbortSignal) => {
+      const node = control();
+      if (signal.aborted) return false;
+      setValidating(false);
+      setMessage(null);
+      if (!validate || !node || node.matches(":disabled")) return true;
+      if (options.invalid) return false;
+      if (
+        !(
+          node instanceof HTMLInputElement ||
+          node instanceof HTMLSelectElement ||
+          node instanceof HTMLTextAreaElement
+        ) ||
+        !node.willValidate
+      )
+        return true;
+      if (!node.validity.valid) {
+        setMessage(node.validationMessage || "Invalid value");
+        return false;
+      }
+      if (!options.validate) return true;
+      const value = node.value;
+      setValidating(true);
+      try {
+        const message = await options.validate(value, node, signal);
+        if (signal.aborted || node !== control() || node.value !== value)
+          return false;
+        setMessage(message || null);
+        return !message;
+      } catch (error) {
+        if (!signal.aborted)
+          setMessage(
+            error instanceof Error
+              ? error.message || "Validation failed"
+              : "Validation failed",
+          );
+        return false;
+      } finally {
+        if (!signal.aborted) setValidating(false);
+      }
+    },
+  );
+  const clearValidation = () => {
+    void check(false);
+  };
+  const reset = useMemo(() => createFormReset(clearValidation), []);
+  const focus = useStableEvent(() => control()?.focus());
 
   useBeforePaint(() => {
     const controls: {
@@ -199,16 +282,35 @@ export function useField(options: FieldOptions = {}): FieldParts {
     setIdReference(node, "aria-describedby", described);
   });
 
+  const bind = useMemo<FieldState["bind"]>(
+    () => (node, signal, part) => {
+      const fresh = parts.bind(node, signal, part);
+      if (part.kind === "control") {
+        reset.bind(node, signal);
+        if (fresh)
+          signal.addEventListener("abort", clearValidation, { once: true });
+      }
+    },
+    [],
+  );
   const state: FieldState = {
     controlId,
     disabled,
     invalid,
     labelId,
-    bind: parts.bind,
+    check,
+    validationMode: options.validationMode,
+    bind,
     required,
   };
 
   return {
+    invalid,
+    validating,
+    validationMessage,
+    validate: () => check(true),
+    clearValidation,
+    focus,
     control: () => fieldControlMixin(state),
     description: (key = defaultDescription) =>
       fieldMessageMixin(state, {

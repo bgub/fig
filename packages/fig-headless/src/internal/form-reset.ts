@@ -11,7 +11,13 @@ export function createFormReset(onReset: () => void) {
 
   function bind(node: HTMLElement, signal: AbortSignal): void {
     const previous = inputs.get(node);
-    const nextForm = node instanceof HTMLInputElement ? node.form : null;
+    const nextForm =
+      node instanceof HTMLInputElement ||
+      node instanceof HTMLButtonElement ||
+      node instanceof HTMLSelectElement ||
+      node instanceof HTMLTextAreaElement
+        ? node.form
+        : null;
     if (previous?.signal === signal && previous.form === nextForm) return;
     previous?.release();
     if (nextForm === null) return;
