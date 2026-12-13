@@ -261,7 +261,7 @@ matrix and Fig equivalents for intentionally omitted adapter conveniences.
 | Deferred             | `useElementScrollRestoration`, parent/child match selectors, custom-link construction through `useLinkProps` or `createLink`, and proximity preloading.                                                                                                                                                                                                                                                                                                                          |
 | Deliberately omitted | Additional deprecated compatibility classes and aliases; public `Await`, `ClientOnly`, `CatchBoundary`, and `ScrollRestoration` clones; Activity-based keep-alive routing; `useLoaderData` (the Fig data store is the single route-data cache — read with `readData`). Fig primitives or internal adapter behavior cover these concerns.                                                                                                                                         |
 
-The adapter is pinned and tested against `@tanstack/router-core@1.171.15`.
+The adapter is pinned and tested against `@tanstack/router-core@1.172.0`.
 Upgrades are conformance changes: generated-route, navigation, SSR, data, and
 document tests must pass against the new version before the pin moves.
 

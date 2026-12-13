@@ -1,5 +1,5 @@
 export const tanStackCompatibilityProfile = {
-  id: "tanstack-start-core-1.171",
+  id: "tanstack-start-core-1.173",
   framework: "solid",
   packages: {
     figRouter: "@bgub/fig-tanstack-router",

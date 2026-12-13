@@ -3,6 +3,7 @@ import {
   createMixin,
   dataResource,
   type FigNode,
+  modulepreload,
   preconnect,
   preload,
   readData,
@@ -259,6 +260,183 @@ describe("@bgub/fig-tanstack-start server", () => {
         <main>{readData(userResource, "42")}</main>,
       );
     }
+  });
+
+  it("deduplicates route- and component-authored preloads against manifest preloads in module and IIFE formats during SSR", async () => {
+    const moduleRoot = createRootRouteWithContext<RouteDataContext>()({
+      component: Document,
+      head: () => ({
+        links: [{ href: "/route.js", rel: "modulepreload" }],
+      }),
+    });
+    const moduleChild = createRoute({
+      component: () =>
+        assets(
+          [modulepreload("/component-asset.js")],
+          <main>
+            <link href="/component-link.js" rel="modulepreload" />
+            module
+          </main>,
+        ),
+      getParentRoute: () => moduleRoot,
+      path: "module",
+    });
+    const moduleRouter = createRouter({
+      ...createStartDataContext(),
+      history: createMemoryHistory({ initialEntries: ["/module"] }),
+      routeTree: moduleRoot.addChildren([moduleChild]),
+    });
+
+    const moduleHtml = await renderRouterHtml(moduleRouter, "/module", {
+      routes: {
+        [moduleRoot.id]: {
+          preloads: [
+            "/route.js",
+            "/component-link.js",
+            "/component-asset.js",
+            "/manifest-only.js",
+          ],
+        },
+        [moduleChild.id]: {
+          preloads: ["/component-link.js", "/component-asset.js"],
+        },
+      },
+    });
+
+    for (const href of [
+      "/route.js",
+      "/component-link.js",
+      "/component-asset.js",
+      "/manifest-only.js",
+    ]) {
+      const escaped = href.replaceAll(".", "\\.");
+      expect(
+        moduleHtml.match(new RegExp(`href="${escaped}"`, "g")),
+      ).toHaveLength(1);
+      const link = moduleHtml.match(
+        new RegExp(`<link[^>]*href="${escaped}"[^>]*>`),
+      )?.[0];
+      expect(link).toContain('rel="modulepreload"');
+      expect(link).not.toContain("fetchpriority");
+    }
+
+    const iifeRoot = createRootRouteWithContext<RouteDataContext>()({
+      component: Document,
+      head: () => ({
+        links: [{ as: "script", href: "/route.js", rel: "preload" }],
+      }),
+    });
+    const iifeChild = createRoute({
+      component: () =>
+        assets(
+          [preload("/component-asset.js", "script")],
+          <main>
+            <link as="script" href="/component-link.js" rel="preload" />
+            iife
+          </main>,
+        ),
+      getParentRoute: () => iifeRoot,
+      path: "iife",
+    });
+    const iifeRouter = createRouter({
+      ...createStartDataContext(),
+      history: createMemoryHistory({ initialEntries: ["/iife"] }),
+      routeTree: iifeRoot.addChildren([iifeChild]),
+    });
+
+    const iifeHtml = await renderRouterHtml(iifeRouter, "/iife", {
+      routes: {
+        [iifeRoot.id]: {
+          preloads: [
+            "/route.js",
+            "/component-link.js",
+            "/component-asset.js",
+            "/manifest-only.js",
+          ],
+        },
+        [iifeChild.id]: {
+          preloads: ["/component-link.js", "/component-asset.js"],
+        },
+      },
+      scriptFormat: "iife",
+    });
+
+    for (const href of [
+      "/route.js",
+      "/component-link.js",
+      "/component-asset.js",
+      "/manifest-only.js",
+    ]) {
+      const escaped = href.replaceAll(".", "\\.");
+      expect(iifeHtml.match(new RegExp(`href="${escaped}"`, "g"))).toHaveLength(
+        1,
+      );
+      const link = iifeHtml.match(
+        new RegExp(`<link[^>]*href="${escaped}"[^>]*>`),
+      )?.[0];
+      expect(link).toContain('rel="preload"');
+      expect(link).toContain('as="script"');
+      expect(link).not.toContain("fetchpriority");
+    }
+  });
+
+  it("still throws on conflicting authored preloads and retains parent manifest preloads when Outlet is omitted", async () => {
+    const conflictRoot = createRootRouteWithContext<RouteDataContext>()({
+      component: Document,
+      head: () => ({
+        links: [
+          { fetchPriority: "high", href: "/conflict.js", rel: "modulepreload" },
+          { fetchPriority: "low", href: "/conflict.js", rel: "modulepreload" },
+        ],
+      }),
+    });
+    const conflictRouter = createRouter({
+      ...createStartDataContext(),
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: conflictRoot,
+    });
+
+    await expect(renderRouterHtml(conflictRouter, "/")).rejects.toThrow(
+      'Conflicting Fig resource for key "modulepreload:/conflict.js"',
+    );
+
+    const noOutletRoot = createRootRouteWithContext<RouteDataContext>()({
+      component: () => (
+        <html lang="en">
+          <head>
+            <HeadContent />
+          </head>
+          <body>
+            <main>no outlet</main>
+            <StartScripts />
+          </body>
+        </html>
+      ),
+    });
+    const unrenderedChild = createRoute({
+      component: () => <main>child</main>,
+      getParentRoute: () => noOutletRoot,
+      head: () => ({
+        links: [{ href: "/parent.js", rel: "modulepreload" }],
+      }),
+      path: "child",
+    });
+    const noOutletRouter = createRouter({
+      ...createStartDataContext(),
+      history: createMemoryHistory({ initialEntries: ["/child"] }),
+      routeTree: noOutletRoot.addChildren([unrenderedChild]),
+    });
+
+    const html = await renderRouterHtml(noOutletRouter, "/child", {
+      routes: {
+        [noOutletRoot.id]: {
+          preloads: ["/parent.js"],
+        },
+      },
+    });
+
+    expect(html.match(/href="\/parent\.js"/g)).toHaveLength(1);
+    expect(html).toContain('rel="modulepreload" href="/parent.js"');
   });
 
   it("streams late hydration data after the script boundary with its nonce", async () => {

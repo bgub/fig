@@ -35,11 +35,10 @@ export function startStreamScript(
   nonce: string | undefined,
 ): string {
   if (records.length === 0) return "";
-  const nonceAttribute =
+  const nonceAttr =
     nonce === undefined ? "" : ` nonce="${escapeAttribute(nonce)}"`;
-  const target = `(globalThis[${JSON.stringify(startStreamGlobal)}]??=[])`;
-  const args = records.map((record) => escapeScriptJson(record)).join(",");
-  return `<script ${HYDRATION_SKIP_ATTRIBUTE}=""${nonceAttribute}>${target}.push(${args})</script>`;
+  const args = records.map(escapeScriptJson).join(",");
+  return `<script ${HYDRATION_SKIP_ATTRIBUTE}=""${nonceAttr}>(globalThis["${startStreamGlobal}"]??=[]).push(${args})</script>`;
 }
 
 /**
@@ -61,13 +60,14 @@ export function takeStreamedPayload(
 function installReceiver(): void {
   if (receiverInstalled || typeof document === "undefined") return;
   receiverInstalled = true;
-  const queued: unknown = Reflect.get(globalThis, startStreamGlobal);
+  const host = globalThis as Record<string, unknown>;
+  const queued = host[startStreamGlobal];
   const receiver: StartStreamQueue = {
     push(...records) {
       for (const record of records) receiveRecord(record);
     },
   };
-  Reflect.set(globalThis, startStreamGlobal, receiver);
+  host[startStreamGlobal] = receiver;
   if (Array.isArray(queued)) {
     for (const record of queued as StartStreamRecord[]) receiveRecord(record);
   }

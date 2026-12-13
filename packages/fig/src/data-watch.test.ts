@@ -3,6 +3,7 @@ import type {
   DataResourceLoadContext,
   DataResourceWatchContext,
   FigDataReads,
+  FigDataStoreHandle,
 } from "./data.ts";
 import { describe, expect, it, vi } from "vitest";
 import { dataResource } from "./index.ts";
@@ -188,7 +189,7 @@ describe("watched data resources", () => {
     read(store, first, resource, ["a"]);
     await flushMicrotasks();
     // A replacement owner subscribes in the same turn the old one leaves.
-    store.deleteDataOwner(first);
+    store.releaseDataOwner(first);
     read(store, second, resource, ["a"]);
     await flushMicrotasks();
     expect(contexts).toHaveLength(1);
@@ -1115,5 +1116,455 @@ it("releases repeated dependency acquisitions only with their owning generations
   } finally {
     store.dispose();
     vi.useRealTimers();
+  }
+});
+
+it("acquires dependent entries once and skips lookup when already aborted", async () => {
+  const store = clientStore();
+  let keyCalls = 0;
+  let capturedData: FigDataStoreHandle | undefined;
+  let parentSignal: AbortSignal | undefined;
+  const dependency = dataResource<[string], string>({
+    key: (id) => {
+      keyCalls += 1;
+      return ["single-lookup-dep", id];
+    },
+    load: (id) => `dep:${id}`,
+  });
+  const parent = dataResource<[], string>({
+    key: () => ["single-lookup-parent"],
+    load: async ({ data, signal }) => {
+      capturedData = data;
+      parentSignal = signal;
+      return await data.ensureData(dependency, "one");
+    },
+  });
+  try {
+    // Cache miss: one lookup to acquire/start, one re-inspection after await.
+    expect(await store.ensureData(parent)).toBe("dep:one");
+    expect(keyCalls).toBe(2);
+
+    // Cache hit: one lookup total (no separate dependentHandle pre-lookup).
+    keyCalls = 0;
+    await store.refreshData(parent);
+    expect(keyCalls).toBe(1);
+
+    // Retiring the parent aborts its signal; a late ensureData rejects before
+    // normalizing the key or creating an entry.
+    await store.refreshData(parent);
+    expect(parentSignal?.aborted).toBe(true);
+    keyCalls = 0;
+    await expect(capturedData!.ensureData(dependency, "two")).rejects.toBe(
+      "superseded",
+    );
+    expect(keyCalls).toBe(0);
+    expect(
+      store
+        .inspectDataEntries()
+        .find((entry) => entry.canonicalKey.includes("two")),
+    ).toBeUndefined();
+  } finally {
+    store.dispose();
+  }
+});
+
+it("keeps an in-flight refresh active across watch failure and records undefined rejections", async () => {
+  const store = clientStore();
+  let watchContext: DataResourceWatchContext<string> | undefined;
+  let resolveRefresh!: (value: string) => void;
+  let rejectSecondRefresh!: (reason?: unknown) => void;
+  let loads = 0;
+  const resource = dataResource<[], string>({
+    key: () => ["watch-fail-in-flight"],
+    load: () => {
+      loads += 1;
+      if (loads === 1) return "v1";
+      if (loads === 2) {
+        return new Promise<string>((resolve) => {
+          resolveRefresh = resolve;
+        });
+      }
+      return new Promise<string>((_resolve, reject) => {
+        rejectSecondRefresh = reject;
+      });
+    },
+    watch: (context) => {
+      watchContext = context;
+    },
+  });
+  try {
+    const owner = {};
+    expect(read(store, owner, resource, [])).toBe("v1");
+    await flushMicrotasks();
+    expect(watchContext).toBeDefined();
+
+    const firstRefresh = store.refreshData(resource);
+    const watchError = new Error("socket dropped");
+    watchContext!.fail(watchError);
+    expect(store.inspectDataEntries()[0]).toMatchObject({
+      status: "refreshing",
+      stale: true,
+      pending: true,
+      refreshError: watchError,
+      value: "v1",
+    });
+
+    resolveRefresh("v2");
+    expect(await firstRefresh).toEqual({ status: "fulfilled", value: "v2" });
+    expect(store.inspectDataEntries()[0]).toMatchObject({
+      status: "fulfilled",
+      stale: false,
+      pending: false,
+      refreshError: undefined,
+      value: "v2",
+    });
+
+    // Rejecting a refresh with `undefined` must still block auto-revalidation.
+    const secondRefresh = store.refreshData(resource);
+    rejectSecondRefresh(undefined);
+    expect(await secondRefresh).toEqual({
+      status: "rejected",
+      error: undefined,
+      staleValue: "v2",
+    });
+    expect(loads).toBe(3);
+    expect(read(store, owner, resource, [])).toBe("v2");
+    expect(loads).toBe(3);
+
+    store.releaseDataOwner(owner);
+  } finally {
+    store.dispose();
+  }
+});
+
+it("aborts dependent ensureData if reentrant key or onEntryChange retires the signal on miss or hit", async () => {
+  const store = clientStore();
+  let loads = 0;
+  let onKey: (() => void) | null = null;
+  const dependency = dataResource<[string], string>({
+    key: (id) => {
+      onKey?.();
+      return ["reentrant-abort-dep", id];
+    },
+    load: (id) => {
+      loads += 1;
+      return `dep:${id}`;
+    },
+  });
+  let parentLoadCount = 0;
+  let pendingEnsure: Promise<string> | undefined;
+  const parent = dataResource<[string], string>({
+    key: (target) => ["reentrant-abort-parent", target],
+    load: (target, { data }) => {
+      parentLoadCount += 1;
+      if (parentLoadCount === 1) {
+        onKey = () => {
+          onKey = null;
+          // Synchronously supersede parent while its dependent key() runs.
+          store.hydrate([
+            { key: ["reentrant-abort-parent", target], value: "hydrated" },
+          ]);
+        };
+        pendingEnsure = data.ensureData(dependency, target);
+      }
+      return `parent:${parentLoadCount}`;
+    },
+  });
+
+  try {
+    // 1) Cache miss: reentrant abort inside key() rejects without starting load
+    // or leaving an empty pending entry behind.
+    await store.ensureData(parent, "miss");
+    await expect(pendingEnsure!).rejects.toBe("superseded");
+    expect(loads).toBe(0);
+    expect(
+      store
+        .inspectDataEntries()
+        .find((entry) => entry.canonicalKey.includes("reentrant-abort-dep")),
+    ).toBeUndefined();
+
+    // 2) Cache hit: reentrant abort inside key() rejects instead of returning
+    // the cached value.
+    expect(await store.ensureData(dependency, "hit")).toBe("dep:hit");
+    expect(loads).toBe(1);
+    parentLoadCount = 0;
+    await store.refreshData(parent, "hit");
+    await expect(pendingEnsure!).rejects.toBe("superseded");
+    expect(loads).toBe(1);
+  } finally {
+    store.dispose();
+  }
+});
+
+it("aborts dependent ensureData if onEntryChange synchronously retires the signal on creation", async () => {
+  let onEntry: (() => void) | null = null;
+  const store = createRendererDataStore<object, null>({
+    getLane: () => null,
+    onEntryChange: () => {
+      onEntry?.();
+    },
+    schedule: vi.fn(),
+    watchSources: true,
+  });
+  let loads = 0;
+  const dependency = dataResource<[], string>({
+    key: () => ["on-entry-abort-dep"],
+    load: () => {
+      loads += 1;
+      return "dep";
+    },
+  });
+  let runs = 0;
+  let pendingEnsure: Promise<string> | undefined;
+  const parent = dataResource<[], string>({
+    key: () => ["on-entry-abort-parent"],
+    load: ({ data }) => {
+      runs += 1;
+      if (runs === 1) {
+        onEntry = () => {
+          onEntry = null;
+          store.hydrate([
+            { key: ["on-entry-abort-parent"], value: "hydrated" },
+          ]);
+        };
+        pendingEnsure = data.ensureData(dependency);
+      }
+      return `parent:${runs}`;
+    },
+  });
+
+  try {
+    await store.ensureData(parent);
+    await expect(pendingEnsure!).rejects.toBe("superseded");
+    expect(loads).toBe(0);
+    expect(
+      store
+        .inspectDataEntries()
+        .find((entry) => entry.canonicalKey.includes("on-entry-abort-dep")),
+    ).toBeUndefined();
+  } finally {
+    store.dispose();
+  }
+});
+
+it("does not let a reentrant custom equals strand a newer refresh or publish over a stopped watch", async () => {
+  const store = clientStore();
+  let resolveFirst!: (value: { v: number }) => void;
+  let resolveSecond!: (value: { v: number }) => void;
+  let loadCount = 0;
+  let secondRefresh: Promise<unknown> | undefined;
+  let watchContext: DataResourceWatchContext<{ v: number }> | undefined;
+  let triggerRefreshInEquals = false;
+  let stopWatchInEquals = false;
+
+  const resource = dataResource<[], { v: number }>({
+    key: () => ["reentrant-equals"],
+    load: () => {
+      loadCount += 1;
+      if (loadCount === 1) return { v: 1 };
+      if (loadCount === 2) {
+        return new Promise((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return new Promise((resolve) => {
+        resolveSecond = resolve;
+      });
+    },
+    equals: (previous, next) => {
+      if (triggerRefreshInEquals) {
+        triggerRefreshInEquals = false;
+        secondRefresh = store.refreshData(resource);
+      }
+      if (stopWatchInEquals) {
+        stopWatchInEquals = false;
+        store.releaseDataOwner(owner);
+      }
+      return previous.v === next.v;
+    },
+    watch: (context) => {
+      watchContext = context;
+    },
+  });
+
+  const owner = {};
+  try {
+    expect(read(store, owner, resource, [])).toEqual({ v: 1 });
+    await flushMicrotasks();
+
+    // Load refresh whose custom equals starts a newer refresh and returns true.
+    const firstRefresh = store.refreshData(resource);
+    triggerRefreshInEquals = true;
+    resolveFirst({ v: 1 });
+    expect(await firstRefresh).toEqual({
+      status: "aborted",
+      reason: "superseded",
+      staleValue: { v: 1 },
+    });
+    expect(secondRefresh).toBeDefined();
+    expect(store.inspectDataEntries()[0]).toMatchObject({
+      status: "refreshing",
+      pending: true,
+    });
+    resolveSecond({ v: 2 });
+    expect(await secondRefresh!).toEqual({
+      status: "fulfilled",
+      value: { v: 2 },
+    });
+
+    // Watch publish whose custom equals starts a newer refresh and returns true
+    // must leave the newer refresh alive instead of settling over it.
+    loadCount = 1; // next load hits branch 2 -> resolveFirst
+    triggerRefreshInEquals = true;
+    watchContext!.publish({ v: 2 });
+    expect(store.inspectDataEntries()[0]).toMatchObject({
+      status: "refreshing",
+      pending: true,
+    });
+    resolveFirst({ v: 3 });
+    expect(await secondRefresh!).toEqual({
+      status: "fulfilled",
+      value: { v: 3 },
+    });
+
+    // Watch publish whose custom equals releases the owner must still honor live().
+    stopWatchInEquals = true;
+    watchContext!.publish({ v: 3 });
+    expect(store.inspectDataEntries()[0]?.value).toEqual({ v: 3 });
+  } finally {
+    store.dispose();
+  }
+});
+
+it("preserves hydrated transfer seed when a dependent ensureData aborts inside key()", async () => {
+  const store = clientStore();
+  let abortParent = false;
+  const receivedSeeds: unknown[] = [];
+  const seeded = dataResource<[], string, string>({
+    key: () => {
+      if (abortParent) {
+        abortParent = false;
+        store.hydrate([
+          { key: ["aborted-seed-parent"], value: "hydrated-parent" },
+        ]);
+      }
+      return ["aborted-seed-dep"];
+    },
+    transfer: (value) => value,
+    load: ({ transferred }) => {
+      receivedSeeds.push(transferred);
+      return `loaded:${String(transferred)}`;
+    },
+  });
+
+  let pendingEnsure: Promise<string> | undefined;
+  const parent = dataResource<[], string>({
+    key: () => ["aborted-seed-parent"],
+    load: ({ data }) => {
+      abortParent = true;
+      pendingEnsure = data.ensureData(seeded);
+      return "parent";
+    },
+  });
+
+  try {
+    store.hydrate([{ key: ["aborted-seed-dep"], value: "server-seed" }]);
+    await store.ensureData(parent);
+    await expect(pendingEnsure!).rejects.toBe("superseded");
+
+    expect(await store.ensureData(seeded)).toBe("loaded:server-seed");
+    expect(receivedSeeds).toEqual(["server-seed"]);
+  } finally {
+    store.dispose();
+  }
+});
+
+it("revalidates watch and load authority when reentrant equals returns false", async () => {
+  const store = clientStore();
+  let loadCount = 0;
+  let resolveRefresh!: (value: { v: number }) => void;
+  let resolveSecond!: (value: { v: number }) => void;
+  let watchContext: DataResourceWatchContext<{ v: number }> | undefined;
+  let mode: "none" | "refresh" | "hydrate" = "none";
+  let startedRefresh: Promise<unknown> | undefined;
+
+  const resource = dataResource<[], { v: number }>({
+    key: () => ["reentrant-equals-false"],
+    load: () => {
+      loadCount += 1;
+      if (loadCount === 1) return { v: 1 };
+      if (loadCount === 2) {
+        return new Promise((resolve) => {
+          resolveRefresh = resolve;
+        });
+      }
+      return new Promise((resolve) => {
+        resolveSecond = resolve;
+      });
+    },
+    equals: (previous, next) => {
+      if (mode === "refresh") {
+        mode = "none";
+        startedRefresh = store.refreshData(resource);
+      } else if (mode === "hydrate") {
+        mode = "none";
+        store.hydrate([{ key: ["reentrant-equals-false"], value: { v: 99 } }]);
+      }
+      return previous.v === next.v;
+    },
+    watch: (context) => {
+      watchContext = context;
+    },
+  });
+
+  const owner = {};
+  try {
+    expect(read(store, owner, resource, [])).toEqual({ v: 1 });
+    await flushMicrotasks();
+
+    // Watch publish whose equals starts a refresh and returns false must not
+    // overwrite or supersede that newer refresh.
+    mode = "refresh";
+    watchContext!.publish({ v: 2 });
+    expect(store.inspectDataEntries()[0]).toMatchObject({
+      status: "refreshing",
+      pending: true,
+      value: { v: 1 },
+    });
+    resolveRefresh({ v: 10 });
+    expect(await startedRefresh!).toEqual({
+      status: "fulfilled",
+      value: { v: 10 },
+    });
+
+    // Watch publish whose equals hydrates a newer value and returns false must
+    // not overwrite the hydrated value.
+    mode = "hydrate";
+    watchContext!.publish({ v: 20 });
+    expect(store.inspectDataEntries()[0]?.value).toEqual({ v: 99 });
+
+    // Load refresh whose equals starts a newer refresh and returns false must
+    // not overwrite or strand the newer refresh.
+    loadCount = 1;
+    const first = store.refreshData(resource);
+    mode = "refresh";
+    resolveRefresh({ v: 30 });
+    expect(await first).toEqual({
+      status: "aborted",
+      reason: "superseded",
+      staleValue: { v: 99 },
+    });
+    expect(store.inspectDataEntries()[0]).toMatchObject({
+      status: "refreshing",
+      pending: true,
+      value: { v: 99 },
+    });
+    resolveSecond({ v: 40 });
+    expect(await startedRefresh!).toEqual({
+      status: "fulfilled",
+      value: { v: 40 },
+    });
+  } finally {
+    store.dispose();
   }
 });

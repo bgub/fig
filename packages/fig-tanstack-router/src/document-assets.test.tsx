@@ -157,6 +157,46 @@ describe("router document assets", () => {
     expect(readManifest).toHaveBeenCalledTimes(providerRenders);
     router.serverSsr?.cleanup();
   });
+
+  it("deduplicates authored route preloads with manifest preloads in the browser", async () => {
+    const rootRoute = createRootRoute({
+      component: AssetDocument,
+      head: () => ({
+        links: [{ href: "/route.js", rel: "modulepreload" }],
+      }),
+    });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute,
+    });
+    await router.load();
+    router.ssr = {
+      manifest: {
+        routes: {
+          [rootRoute.id]: {
+            preloads: ["/route.js", "/manifest-only.js"],
+          },
+        },
+      },
+    };
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    await act(() => root.render(createElement(RouterProvider, { router })));
+
+    const routeLinks = document.head.querySelectorAll(
+      'link[rel="modulepreload"][href="/route.js"]',
+    );
+    expect(routeLinks).toHaveLength(1);
+    expect(routeLinks[0]?.getAttribute("fetchpriority")).toBeNull();
+
+    const manifestOnlyLinks = document.head.querySelectorAll(
+      'link[rel="modulepreload"][href="/manifest-only.js"]',
+    );
+    expect(manifestOnlyLinks).toHaveLength(1);
+    expect(manifestOnlyLinks[0]?.getAttribute("fetchpriority")).toBeNull();
+  });
 });
 
 function AssetDocument(): FigNode {
