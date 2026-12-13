@@ -226,9 +226,7 @@ const hostConfig: HostConfig<Container, Element, TextLike> = {
     // boundary hook to re-drain them; root completion is their backstop.
     queueMicrotask(replayQueuedEvents);
   },
-  resumeRootHydration: (container) => {
-    enableRootHydration(container);
-  },
+  resumeRootHydration: enableRootHydration,
   preparePortalContainer: registerPortalContainer,
   removePortalContainer,
 };

@@ -192,37 +192,25 @@ export function markRootFinished(root: LaneRoot, remainingLanes: Lanes): void {
   root.expiredLanes &= remainingLanes;
   root.entangledLanes &= remainingLanes;
 
-  let lanes = noLongerPending;
-  while (lanes !== NoLanes) {
-    const index = laneToIndex(lanes);
-    const lane = 1 << index;
+  forEachLane(noLongerPending, (_lane, index) => {
     root.entanglements[index] = NoLanes;
     root.expirationTimes[index] = NoTimestamp;
-    lanes &= ~lane;
-  }
+  });
 
   // A surviving lane must not retain an edge to a completed lane: that bit
   // may be allocated to unrelated work on the next trip around the pool.
-  lanes = root.entangledLanes;
-  while (lanes !== NoLanes) {
-    const index = laneToIndex(lanes);
-    const lane = 1 << index;
+  forEachLane(root.entangledLanes, (_lane, index) => {
     root.entanglements[index] &= remainingLanes;
-    lanes &= ~lane;
-  }
+  });
 }
 
 export function markRootSuspended(root: LaneRoot, lanes: Lanes): void {
   root.suspendedLanes |= lanes;
   root.pingedLanes &= ~lanes;
 
-  let laneSet = lanes;
-  while (laneSet !== NoLanes) {
-    const index = laneToIndex(laneSet);
-    const lane = 1 << index;
+  forEachLane(lanes, (_lane, index) => {
     root.expirationTimes[index] = NoTimestamp;
-    laneSet &= ~lane;
-  }
+  });
 }
 
 export function markRootPinged(root: LaneRoot, lanes: Lanes): void {
@@ -232,24 +220,16 @@ export function markRootPinged(root: LaneRoot, lanes: Lanes): void {
 export function markRootEntangled(root: LaneRoot, lanes: Lanes): void {
   root.entangledLanes |= lanes;
 
-  let laneSet = lanes;
-  while (laneSet !== NoLanes) {
-    const index = laneToIndex(laneSet);
-    const lane = 1 << index;
+  forEachLane(lanes, (_lane, index) => {
     root.entanglements[index] |= lanes;
-    laneSet &= ~lane;
-  }
+  });
 }
 
 export function markStarvedLanesAsExpired(
   root: LaneRoot,
   currentTime: number,
 ): void {
-  let lanes = root.pendingLanes & ~RetryLanes;
-
-  while (lanes !== NoLanes) {
-    const index = laneToIndex(lanes);
-    const lane = 1 << index;
+  forEachLane(root.pendingLanes & ~RetryLanes, (lane, index) => {
     const expiration = root.expirationTimes[index];
 
     if (expiration === NoTimestamp) {
@@ -262,7 +242,17 @@ export function markStarvedLanesAsExpired(
     } else if (expiration <= currentTime) {
       root.expiredLanes |= lane;
     }
+  });
+}
 
+function forEachLane(
+  lanes: Lanes,
+  visit: (lane: Lane, index: number) => void,
+): void {
+  while (lanes !== NoLanes) {
+    const index = laneToIndex(lanes);
+    const lane = 1 << index;
+    visit(lane, index);
     lanes &= ~lane;
   }
 }

@@ -637,9 +637,12 @@ interface RunInstance {
   live: boolean;
 }
 
-interface TransitionState {
+interface PendingRunState {
   instance: RunInstance;
-  pendingCount: number;
+  pending: number;
+}
+
+interface TransitionState extends PendingRunState {
   start: StartTransition | null;
 }
 
@@ -651,10 +654,9 @@ interface ActionStateInstance<S, Args extends unknown[]> extends RunInstance {
   value: S;
 }
 
-interface ActionState<S, Args extends unknown[]> {
+interface ActionState<S, Args extends unknown[]> extends PendingRunState {
   error: unknown;
   instance: ActionStateInstance<S, Args>;
-  pending: number;
   action: ActionStateAction<S, Args>;
   value: S;
 }
@@ -726,7 +728,7 @@ interface ActivityState<Instance> {
   // Internal Suspense primaries clear schedulable lanes while blocked behind a
   // fallback so idle retries don't spin; remember parked offscreen work so the
   // next reveal merges OffscreenLane without promoting skipped transitions.
-  hasParkedOffscreenWork: boolean;
+  parkedOffscreen: boolean;
 }
 
 type BoundaryState<Container, Instance, TextInstance> =
@@ -848,10 +850,11 @@ interface FiberRoot<Container, Instance, TextInstance>
   // Root suspension and preserved transitions outlive discarded attempts.
   // Retain pending reads per owner and lane mask so completing one transition
   // releases its holds immediately without waiting on unrelated transitions.
-  suspendedDataReads: Map<
-    Fiber<Container, Instance, TextInstance>,
-    Map<Lanes, FigDataReads>
-  >;
+  suspendedDataReads: Array<{
+    owner: Fiber<Container, Instance, TextInstance>;
+    lanes: Lanes;
+    reads: FigDataReads;
+  }>;
   attachedSuspenseRetries: WeakMap<
     object,
     WeakSet<Fiber<Container, Instance, TextInstance>>
@@ -875,7 +878,7 @@ interface FiberRoot<Container, Instance, TextInstance>
   hiddenStates: Set<ActivityState<Instance>>;
   // Active during a commit transaction on this root when hidden boundaries
   // exist or change visibility, avoiding parameter threading across commit walks.
-  commitHasHiddenBoundaries: boolean;
+  commitHasHidden: boolean;
   // Active hydration ownership: shell hydration survives restarts until commit,
   // while selective Suspense/Activity scopes live only for that boundary walk.
   hydrationScope: HydrationScope<Container, Instance, TextInstance> | null;
@@ -888,7 +891,7 @@ interface FiberRoot<Container, Instance, TextInstance>
     HostNode<Instance, TextInstance>,
     Fiber<Container, Instance, TextInstance>
   >;
-  dehydratedRetryScheduled: boolean;
+  retryScheduled: boolean;
   needsRootHydrationCompletion: boolean;
   nextHydratableInstance: HostNode<Instance, TextInstance> | null;
   clearContainerBeforeCommit: boolean;
@@ -973,6 +976,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   let validatedActivityHydration = false;
   let validatedHoistedAssets = false;
   let renderingFiber: F | null = null;
+  let renderingRoot: R | null = null;
   let currentHook: Hook | null = null;
   let workInProgressHook: Hook | null = null;
   let localIdCounter = 0;
@@ -1030,16 +1034,14 @@ export function createRenderer<Container, Instance, TextInstance>(
       args: TArgs,
     ): TValue {
       const fiber = requireRenderingFiber();
-      const root = rootOf(fiber);
+      const root = renderingRoot!;
       return root.dataStore.readData(
         resource,
         args,
         root.attempt.dataReads(fiber),
       );
     },
-    readPromise<T>(promise: PromiseLike<T>): T {
-      return readThenable(promise);
-    },
+    readPromise: readThenable,
   };
 
   function createRoot(
@@ -1134,7 +1136,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       pendingReactiveEffects: [],
       reactiveCallback: null,
       suspendedThenables: new WeakMap(),
-      suspendedDataReads: new Map(),
+      suspendedDataReads: [],
       attachedSuspenseRetries: new WeakMap(),
       onRecoverableError:
         options.onRecoverableError ?? defaultOnRecoverableError,
@@ -1144,12 +1146,12 @@ export function createRenderer<Container, Instance, TextInstance>(
       attempt: new RenderAttempt((reads) => dataStore.releaseDataReads(reads)),
       committedCaughtErrors: [],
       hiddenStates: new Set(),
-      commitHasHiddenBoundaries: false,
+      commitHasHidden: false,
       hydrationScope: null,
       isHydrationRoot: false,
       hydrationParent: null,
       dehydratedBoundaries: new Map(),
-      dehydratedRetryScheduled: false,
+      retryScheduled: false,
       needsRootHydrationCompletion: false,
       nextHydratableInstance: null,
       clearContainerBeforeCommit: false,
@@ -1287,8 +1289,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         if (root.pendingCapture && mode !== "forced") continue;
         if (root.pendingLanes !== NoLanes) {
           root.callback?.cancel();
-          root.callback = null;
-          root.callbackPriority = NoLane;
+          clearRootCallback(root);
           performRoot(root, mode);
         } else {
           pendingRoots.delete(root);
@@ -1362,39 +1363,24 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function markRootCompleted(root: R, remainingLanes: Lanes): void {
     markRootFinished(root, remainingLanes);
-    for (const [owner, byLanes] of root.suspendedDataReads) {
-      for (const [lanes, reads] of Array.from(byLanes)) {
-        const nextLanes = lanes & remainingLanes;
-        if (nextLanes === lanes) continue;
-        byLanes.delete(lanes);
-        if (nextLanes === NoLanes) {
-          root.dataStore.releaseDataReads(reads);
-        } else {
-          const existing = byLanes.get(nextLanes);
-          if (existing === undefined) {
-            byLanes.set(nextLanes, reads);
-          } else {
-            for (const key of reads.keys()) {
-              root.dataStore.holdDataRead(existing, key);
-            }
-            root.dataStore.releaseDataReads(reads);
-          }
-        }
+    const suspended = root.suspendedDataReads;
+    for (let i = suspended.length - 1; i >= 0; i -= 1) {
+      const held = suspended[i];
+      held.lanes &= remainingLanes;
+      if (held.lanes === NoLanes) {
+        suspended.splice(i, 1);
+        root.dataStore.releaseDataReads(held.reads);
       }
-      if (byLanes.size === 0) root.suspendedDataReads.delete(owner);
     }
     transitionOptionsHooks.complete?.(root, remainingLanes);
   }
 
   function effectPhaseFlag(phase: EffectPhase): Flag {
-    switch (phase) {
-      case BeforeLayoutEffect:
-        return BeforeLayoutEffectFlag;
-      case BeforePaintEffect:
-        return BeforePaintEffectFlag;
-      case ReactiveEffect:
-        return ReactiveEffectFlag;
-    }
+    return phase === BeforeLayoutEffect
+      ? BeforeLayoutEffectFlag
+      : phase === BeforePaintEffect
+        ? BeforePaintEffectFlag
+        : ReactiveEffectFlag;
   }
 
   function scheduleOrBatchRoot(root: R): void {
@@ -1467,41 +1453,52 @@ export function createRenderer<Container, Instance, TextInstance>(
         return;
       }
 
-      const info = root.uncaughtErrorInfo ?? errorInfoFor(root.current, error);
-      clearRootAfterUncaughtError(root);
-      reportUncaughtError(root, error, info);
-
-      // flushSync callers observe the error directly. Outside flushSync the
-      // error must not escape into the scheduler tick (that would stall other
-      // queued tasks), so without an onUncaughtError handler it is rethrown
-      // from a detached task to surface as a global error.
-      if (flushingSyncWork) throw error;
-      if (root.onUncaughtError === null) {
-        setTimeout(() => {
-          throw error;
-        });
-      }
+      handleUncaughtRootError(root, error, flushingSyncWork);
     }
   }
 
-  function recoverFromHydrationMismatch(root: R): void {
-    if (root.hydrationScope?.kind === "suspense") {
-      recoverFromSuspenseHydrationMismatch(root, root.hydrationScope.boundary);
-      return;
+  function handleUncaughtRootError(
+    root: R,
+    error: unknown,
+    rethrowSync = false,
+  ): void {
+    const info = root.uncaughtErrorInfo ?? errorInfoFor(root.current, error);
+    clearRootAfterUncaughtError(root);
+    reportUncaughtError(root, error, info);
+
+    // flushSync callers observe the error directly. Outside flushSync the
+    // error must not escape into the scheduler tick (that would stall other
+    // queued tasks), so without an onUncaughtError handler it is rethrown
+    // from a detached task to surface as a global error.
+    if (rethrowSync) throw error;
+    if (root.onUncaughtError === null) {
+      setTimeout(() => {
+        throw error;
+      });
     }
-    if (root.hydrationScope?.kind === "activity") {
-      const state = root.hydrationScope.state;
-      if (state.dehydrated !== null) state.dehydrated.forceClientRender = true;
-      markHydrationRecovery(root, "root");
-      resetRootWork(root);
-      deactivateHydration(root);
-      performRoot(root, "sync");
+  }
+
+  function clearRootCallback(root: R): void {
+    root.callback = null;
+    root.callbackPriority = NoLane;
+  }
+
+  function recoverFromHydrationMismatch(root: R): void {
+    const scope = root.hydrationScope;
+    if (scope?.kind === "suspense") {
+      recoverFromSuspenseHydrationMismatch(root, scope.boundary);
       return;
     }
 
     markHydrationRecovery(root, "root");
     resetRootWork(root);
-    forceClientRender(root);
+    if (scope?.kind === "activity") {
+      if (scope.state.dehydrated !== null) {
+        scope.state.dehydrated.forceClientRender = true;
+      }
+    } else {
+      forceClientRender(root);
+    }
     performRoot(root, "sync");
   }
 
@@ -1619,8 +1616,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       nextLanes = getNextLanes(root, root.renderLanes);
     }
     if (nextLanes === NoLanes && root.wip === null) {
-      root.callback = null;
-      root.callbackPriority = NoLane;
+      clearRootCallback(root);
       return;
     }
 
@@ -1649,12 +1645,11 @@ export function createRenderer<Container, Instance, TextInstance>(
         isSyncLane(getHighestPriorityLane(root.renderLanes)) ||
         !shouldYieldToHost())
     ) {
-      root.wip = performUnit(root.wip);
+      root.wip = performUnit(root, root.wip);
     }
 
     if (root.wip !== null) {
-      root.callback = null;
-      root.callbackPriority = NoLane;
+      clearRootCallback(root);
       scheduleRoot(root);
       return;
     }
@@ -1685,8 +1680,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     root.finishedWork = null;
     root.renderLanes = NoLanes;
     root.coalescedReadyLanes = NoLanes;
-    root.callback = null;
-    root.callbackPriority = NoLane;
+    clearRootCallback(root);
     root.attempt.dispose();
     root.attempt = new RenderAttempt((reads) =>
       root.dataStore.releaseDataReads(reads),
@@ -1711,22 +1705,21 @@ export function createRenderer<Container, Instance, TextInstance>(
     resetHydrationCursor(root);
   }
 
-  function performUnit(node: F): F | null {
+  function performUnit(root: R, node: F): F | null {
     try {
-      begin(node);
+      begin(root, node);
     } catch (error) {
-      return handleThrownValue(node, error);
+      return handleThrownValue(root, node, error);
     }
 
     if ((node.flags & AdoptedFlag) === 0 && node.child !== null) {
       return node.child;
     }
 
-    return completeUnit(node);
+    return completeUnit(root, node);
   }
 
-  function handleThrownValue(node: F, error: unknown): F | null {
-    const root = rootOf(node);
+  function handleThrownValue(root: R, node: F, error: unknown): F | null {
     const mismatch = error instanceof HydrationMismatchError;
     if (root.hydrationScope?.kind === "activity" && !mismatch) {
       deactivateHydration(root);
@@ -1739,10 +1732,10 @@ export function createRenderer<Container, Instance, TextInstance>(
     for (let frame: F | null = node; frame !== null; frame = frame.return) {
       if (frame !== node && frame.boundaryState === null) {
         if (suspended && frame.tag === SuspenseTag) {
-          return captureSuspenseBoundary(frame, error);
+          return captureSuspenseBoundary(root, frame, error);
         }
         if (!suspended && !mismatch && frame.tag === ErrorBoundaryTag) {
-          return captureErrorBoundary(frame, error, node);
+          return captureErrorBoundary(root, frame, error, node);
         }
       }
       if (
@@ -1759,18 +1752,17 @@ export function createRenderer<Container, Instance, TextInstance>(
     throw error;
   }
 
-  function completeUnit(node: F): F | null {
+  function completeUnit(root: R, node: F): F | null {
     let next: F | null = node;
     while (next !== null) {
-      complete(next);
+      complete(root, next);
       if (next.sibling !== null) return next.sibling;
       next = next.return;
     }
     return null;
   }
 
-  function begin(node: F): void {
-    const root = rootOf(node);
+  function begin(root: R, node: F): void {
     // Before bailouts and descendants: stable props may still need host work,
     // updates must commit parent-first, and host predicate errors must unwind.
     if (node.alternate !== null) {
@@ -1815,7 +1807,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     if (node.tag === RootTag) {
       const state = { ...(node.memoizedState as QueuedHook<FigNode>) };
-      processHookQueue(node, state);
+      processHookQueue(root, node, state);
       node.memoizedState = state;
       node.props.children = state.memoizedState;
     }
@@ -1917,7 +1909,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
 
     if (node.tag === SuspenseTag) {
-      beginSuspense(node, hasOwnWork);
+      beginSuspense(root, node, hasOwnWork);
       return;
     }
 
@@ -2028,7 +2020,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       const state = fiberActivityState(node);
       if (
         (includesSomeLane(node.childLanes, OffscreenLane) ||
-          state?.hasParkedOffscreenWork === true) &&
+          state?.parkedOffscreen === true) &&
         !includesSomeLane(root.renderLanes, OffscreenLane)
       ) {
         root.renderLanes = mergeLanes(root.renderLanes, OffscreenLane);
@@ -2138,18 +2130,27 @@ export function createRenderer<Container, Instance, TextInstance>(
     return false;
   }
 
-  function completeHydration(node: F): void {
-    const root = rootOf(node);
+  function completeHydration(root: R, node: F): void {
     const scope = root.hydrationScope;
     if (scope === null) return;
 
-    if (scope.kind === "suspense" && scope.boundary === node) {
-      completeDehydratedSuspenseHydration(root, node, scope.state.boundary);
-      return;
-    }
-
-    if (scope.kind === "activity" && scope.boundary === node) {
-      if (root.nextHydratableInstance !== null) {
+    if (scope.kind !== "shell" && scope.boundary === node) {
+      if (scope.kind === "suspense") {
+        const boundary = scope.state.boundary;
+        if (
+          boundary.status === "completed" &&
+          !boundary.forceClientRender &&
+          root.nextHydratableInstance !== boundary.end
+        ) {
+          throwHydrationMismatch(
+            root,
+            node,
+            undefined,
+            " in Suspense",
+            boundary.id ?? undefined,
+          );
+        }
+      } else if (root.nextHydratableInstance !== null) {
         throwHydrationMismatch(root, node, undefined, " in Activity");
       }
       deactivateHydration(root);
@@ -2173,28 +2174,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       node.tag === HostTag
         ? hydrationHost.getNextHydratableSibling(node.stateNode as Instance)
         : null;
-  }
-
-  function completeDehydratedSuspenseHydration(
-    root: R,
-    node: F,
-    boundary: DehydratedSuspenseBoundary<Instance, TextInstance>,
-  ): void {
-    if (
-      boundary.status === "completed" &&
-      !boundary.forceClientRender &&
-      root.nextHydratableInstance !== boundary.end
-    ) {
-      throwHydrationMismatch(
-        root,
-        node,
-        undefined,
-        " in Suspense",
-        boundary.id ?? undefined,
-      );
-    }
-
-    deactivateHydration(root);
   }
 
   function nextHydrationParent(node: F | null): F | null {
@@ -2434,6 +2413,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       setCurrentDataStore(previousDataStore);
       setCurrentDispatcher(previousDispatcher);
       renderingFiber = null;
+      renderingRoot = null;
       currentHook = null;
       workInProgressHook = null;
       localIdCounter = 0;
@@ -2442,6 +2422,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function prepareHookRender(node: F, root: R): void {
     renderingFiber = node;
+    renderingRoot = root;
     currentHook = node.alternate?.memoizedState ?? null;
     workInProgressHook = null;
     localIdCounter = 0;
@@ -2452,8 +2433,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     root.attempt.record(node);
   }
 
-  function beginSuspense(node: F, hasOwnWork: boolean): void {
-    const root = rootOf(node);
+  function beginSuspense(root: R, node: F, hasOwnWork: boolean): void {
     const previousSuspenseState = fiberSuspenseState(node.alternate);
 
     node.boundaryState = null;
@@ -2468,11 +2448,11 @@ export function createRenderer<Container, Instance, TextInstance>(
     root.attempt.record(node);
 
     if (previousSuspenseState?.kind === "dehydrated") {
-      hydrateDehydratedSuspenseBoundary(node, previousSuspenseState);
+      hydrateDehydratedSuspenseBoundary(root, node, previousSuspenseState);
       return;
     }
 
-    if (tryDehydrateSuspenseBoundary(node)) return;
+    if (tryDehydrateSuspenseBoundary(root, node)) return;
 
     if (previousSuspenseState === null) {
       beginSuspensePrimary(node, suspensePrimaryFiber(node.alternate));
@@ -2564,13 +2544,18 @@ export function createRenderer<Container, Instance, TextInstance>(
     return primary === null ? (node?.child ?? null) : primary.sibling;
   }
 
-  function tryDehydrateSuspenseBoundary(node: F): boolean {
-    const root = rootOf(node);
-    if (!shouldHydrateFiber(root, node)) return false;
-    if (host.getSuspenseBoundary === undefined) return false;
+  function nextHydratableForBoundary(
+    root: R,
+    node: F,
+  ): HostNode<Instance, TextInstance> | null {
+    return shouldHydrateFiber(root, node) ? root.nextHydratableInstance : null;
+  }
 
-    const hydratable = root.nextHydratableInstance;
-    if (hydratable === null) return false;
+  function tryDehydrateSuspenseBoundary(root: R, node: F): boolean {
+    const hydratable = nextHydratableForBoundary(root, node);
+    if (hydratable === null || host.getSuspenseBoundary === undefined) {
+      return false;
+    }
 
     const boundary = host.getSuspenseBoundary(hydratable);
     if (boundary === null) return false;
@@ -2590,10 +2575,10 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function hydrateDehydratedSuspenseBoundary(
+    root: R,
     node: F,
     state: DehydratedSuspenseState<Instance, TextInstance>,
   ): void {
-    const root = rootOf(node);
     const boundary = state.boundary;
 
     if (!boundary.forceClientRender) {
@@ -2673,11 +2658,10 @@ export function createRenderer<Container, Instance, TextInstance>(
     node: F,
     state: ActivityState<Instance>,
   ): boolean {
-    if (!shouldHydrateFiber(root, node)) return false;
-    if (host.getActivityBoundary === undefined) return false;
-
-    const hydratable = root.nextHydratableInstance;
-    if (hydratable === null) return false;
+    const hydratable = nextHydratableForBoundary(root, node);
+    if (hydratable === null || host.getActivityBoundary === undefined) {
+      return false;
+    }
 
     const boundary = host.getActivityBoundary(hydratable);
     if (boundary === null) return false;
@@ -2786,17 +2770,6 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
 
     if (instance.runner === null) {
-      const updatePending = (delta: 1 | -1, lane: Lane) => {
-        scheduleHookUpdate(
-          fiber,
-          queue,
-          (state) => ({
-            ...state,
-            pending: Math.max(0, state.pending + delta),
-          }),
-          lane,
-        );
-      };
       const finish = (lane: Lane, error: unknown, ...value: [] | [S]) => {
         scheduleHookUpdate(
           fiber,
@@ -2825,8 +2798,8 @@ export function createRenderer<Container, Instance, TextInstance>(
         runLatest(
           instance,
           fiber,
+          queue,
           (signal) => instance.action(instance.value, ...args, signal),
-          updatePending,
           (lane, value, failed) => {
             if (failed) finish(lane, value);
             else finish(lane, NoActionStateError, value as S);
@@ -2851,7 +2824,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     const oldHook = updateHook(IdHook) as Hook<string> | null;
     const id =
       oldHook === null
-        ? createFiberId(rootOf(fiber), fiber, localIdCounter)
+        ? createFiberId(renderingRoot!, fiber, localIdCounter)
         : oldHook.memoizedState;
     localIdCounter += 1;
 
@@ -2878,7 +2851,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     hasInitialValue: boolean,
   ): T {
     const fiber = requireRenderingFiber();
-    const root = rootOf(fiber);
+    const root = renderingRoot!;
     const oldHook = updateHook(DeferredValueHook) as Hook<T> | null;
     // Server rendering uses the current value, so hydration must match it.
     // Only a client mount should briefly render the optional initial value.
@@ -2911,7 +2884,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   function updateTransitionHook(): [boolean, StartTransition] {
     const initialState: TransitionState = {
       instance: { controller: null, live: false },
-      pendingCount: 0,
+      pending: 0,
       start: null,
     };
     const hook: QueuedHook<TransitionState> = updateQueuedHook(
@@ -2923,18 +2896,6 @@ export function createRenderer<Container, Instance, TextInstance>(
     let start = hook.memoizedState.start;
     if (start === null) {
       const fiber = renderingFiber!;
-      const updatePending = (delta: 1 | -1, lane: Lane) => {
-        scheduleHookUpdate(
-          fiber,
-          queue,
-          (state) => ({
-            ...state,
-            pendingCount: Math.max(0, state.pendingCount + delta),
-          }),
-          lane,
-        );
-      };
-
       const instance = hook.memoizedState.instance;
       start = (callback: TransitionCallback, options?: TransitionOptions) => {
         if (renderingFiber !== null) {
@@ -2952,15 +2913,15 @@ export function createRenderer<Container, Instance, TextInstance>(
         runLatest(
           instance,
           fiber,
+          queue,
           (signal, update) =>
             callback(signal, (run) => {
               // Teardown retires all owners before individual cleanups abort
               // their signals. Saved updates must respect that earlier cutoff.
               if (instance.live) update(run);
             }),
-          updatePending,
           (lane, value, failed, asynchronous) => {
-            updatePending(-1, lane);
+            schedulePendingDelta(fiber, queue, -1, lane);
             if (failed) {
               if (!asynchronous) throw value;
               queueMicrotask(() => {
@@ -2974,17 +2935,31 @@ export function createRenderer<Container, Instance, TextInstance>(
       hook.memoizedState.start = start;
     }
 
-    return [hook.memoizedState.pendingCount > 0, start];
+    return [hook.memoizedState.pending > 0, start];
+  }
+
+  function schedulePendingDelta<S extends PendingRunState>(
+    fiber: F,
+    queue: HookQueue<S>,
+    delta: 1 | -1,
+    lane: Lane,
+  ): void {
+    scheduleHookUpdate(
+      fiber,
+      queue,
+      (state) => ({ ...state, pending: Math.max(0, state.pending + delta) }),
+      lane,
+    );
   }
 
   // A transition and an action are the same cancellable effect up to how
   // their result is folded into state. This owns the shared protocol: one
   // scope, one owning controller, and settlements from only the latest run.
-  function runLatest<T>(
+  function runLatest<S extends PendingRunState, T>(
     instance: RunInstance,
     fiber: F,
+    queue: HookQueue<S>,
     run: TransitionCallback<T | PromiseLike<T>>,
-    updatePending: (delta: 1 | -1, lane: Lane) => void,
     settled: (
       lane: Lane,
       value: unknown,
@@ -3002,8 +2977,9 @@ export function createRenderer<Container, Instance, TextInstance>(
       // Publish ownership and its pending slot before abort listeners can
       // start a newer run. A reentrant start must supersede this invocation.
       instance.controller = controller;
-      if (previous !== null) updatePending(-1, DefaultLane);
-      updatePending(1, SyncLane);
+      if (previous !== null)
+        schedulePendingDelta(fiber, queue, -1, DefaultLane);
+      schedulePendingDelta(fiber, queue, 1, SyncLane);
       previous?.abort();
     } else controller.abort();
 
@@ -3025,9 +3001,11 @@ export function createRenderer<Container, Instance, TextInstance>(
     else store.run(invoke);
   }
 
-  function requireRenderingFiber(): F {
+  function requireRenderingFiber(caller = "Hooks"): F {
     if (renderingFiber === null) {
-      throw new Error("Hooks can only be called while rendering a component.");
+      throw new Error(
+        `${caller} can only be called while rendering a component.`,
+      );
     }
 
     return renderingFiber;
@@ -3046,7 +3024,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     appendHook(hook);
 
-    processHookQueue(fiber, hook);
+    processHookQueue(renderingRoot!, fiber, hook);
 
     return hook;
   }
@@ -3060,7 +3038,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     const oldHook = updateHook(ExternalStoreHook) as Hook<
       ExternalStoreState<T, F>
     > | null;
-    const root = rootOf(fiber);
+    const root = renderingRoot!;
     const value = readExternalStoreSnapshot(
       root,
       getSnapshot,
@@ -3159,7 +3137,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     return getServerSnapshot();
   }
 
-  function processHookQueue<S>(owner: F, hook: QueuedHook<S>): void {
+  function processHookQueue<S>(root: R, owner: F, hook: QueuedHook<S>): void {
     const queue = hook.queue;
     let updates = hook.baseQueue;
     if (queue.pending !== null) {
@@ -3168,7 +3146,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       updates = updates === null ? pending : updates.concat(pending);
     }
     if (updates === null || updates.length === 0) return;
-    const { renderLanes } = rootOf(owner);
+    const { renderLanes } = root;
 
     let state = hook.baseState;
     let newBaseState = state;
@@ -3341,22 +3319,16 @@ export function createRenderer<Container, Instance, TextInstance>(
     if (hasChanged) {
       fiber.effects ??= [];
       fiber.effects.push(effect);
-      rootOf(fiber).attempt.record(fiber, effectPhaseFlag(phase));
+      renderingRoot!.attempt.record(fiber, effectPhaseFlag(phase));
     }
   }
 
   function readContextValue<T>(context: FigContext<T>): T {
-    if (renderingFiber === null) {
-      throw new Error(
-        "readContext can only be called while rendering a component.",
-      );
-    }
-
-    const root = rootOf(renderingFiber);
+    const fiber = requireRenderingFiber("readContext");
     const contextKey = context as FigContext<unknown>;
-    const value = currentContextValue(root, contextKey);
+    const value = currentContextValue(renderingRoot!, contextKey);
 
-    addContextDependency(renderingFiber, contextKey, value);
+    addContextDependency(fiber, contextKey, value);
     return value as T;
   }
 
@@ -3461,8 +3433,8 @@ export function createRenderer<Container, Instance, TextInstance>(
     );
   }
 
-  function complete(node: F): void {
-    completeHydration(node);
+  function complete(root: R, node: F): void {
+    completeHydration(root, node);
 
     let child = node.child;
     let childLanes = NoLanes;
@@ -3501,7 +3473,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       (node.committedProps === null ||
         node.committedProps.assets !== node.props.assets)
     ) {
-      rootOf(node).attempt.record(node, AssetFlag);
+      root.attempt.record(node, AssetFlag);
     }
 
     node.childLanes = childLanes;
@@ -3509,7 +3481,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     node.contextMask = contextMask;
     node.memoizedProps = node.props;
     if (node.tag === ContextProviderTag && (node.flags & AdoptedFlag) === 0) {
-      popContextProvider(node);
+      popContextProvider(node, root);
     }
   }
 
@@ -3783,7 +3755,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         commitHostUpdates(root);
         if (__DEV__) assertHostUpdateCommitParity(finishedWork.child);
         commitMutationEffects(finishedWork.child, false);
-        if (root.commitHasHiddenBoundaries) {
+        if (root.commitHasHidden) {
           commitHiddenBoundaryVisibility(root, finishedWork.child);
         }
         if (__DEV__) assertPlacedHostCommitParity(finishedWork.child, false);
@@ -3800,7 +3772,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         // A coordinator may defer this transaction. Publish hook instances and
         // run before-layout effects only when its host mutation actually begins.
         commitLiveHookInstances(root);
-        if (root.commitHasHiddenBoundaries) {
+        if (root.commitHasHidden) {
           prepareHiddenBoundaryHooks(finishedWork.child);
         }
         if (__DEV__) assertLiveHookInstanceParity(finishedWork.child);
@@ -3886,16 +3858,13 @@ export function createRenderer<Container, Instance, TextInstance>(
       const candidate = attempt.finish(
         () => !markInconsistentStores(root, attempt, finishedWork),
         () => {
-          const previousHasHidden = root.commitHasHiddenBoundaries;
-          root.commitHasHiddenBoundaries = rootHasHiddenBoundaries(
-            root,
-            finishedWork,
-          );
+          const previousHasHidden = root.commitHasHidden;
+          root.commitHasHidden = rootHasHiddenBoundaries(root, finishedWork);
           try {
             commitHostChanges();
             completeCommit();
           } finally {
-            root.commitHasHiddenBoundaries = previousHasHidden;
+            root.commitHasHidden = previousHasHidden;
           }
         },
       );
@@ -3937,15 +3906,7 @@ export function createRenderer<Container, Instance, TextInstance>(
                 candidate.outcome !== "failed"
               )
                 throw error;
-              const info =
-                root.uncaughtErrorInfo ?? errorInfoFor(root.current, error);
-              clearRootAfterUncaughtError(root);
-              reportUncaughtError(root, error, info);
-              if (root.onUncaughtError === null) {
-                setTimeout(() => {
-                  throw error;
-                });
-              }
+              handleUncaughtRootError(root, error);
               return { kind: "failed" };
             } finally {
               if (isDeferredCommit) commitDepth -= 1;
@@ -3956,8 +3917,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         if (typeof result === "object") {
           candidate.defer(result.interrupt);
           root.pendingCapture = candidate;
-          root.callback = null;
-          root.callbackPriority = NoLane;
+          clearRootCallback(root);
           if (candidate.captureReleased) finishDeferredCommit();
           return true;
         }
@@ -3990,8 +3950,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     root.coalescedReadyLanes = NoLanes;
     // The scheduler callback that carried this attempt is spent; clear it so
     // the coordinator's resume callback (or a newer update) is not deduped.
-    root.callback = null;
-    root.callbackPriority = NoLane;
+    clearRootCallback(root);
     if (getNextLanes(root, NoLanes, root.renderLanes) !== NoLanes) {
       scheduleRoot(root);
     }
@@ -4029,24 +3988,19 @@ export function createRenderer<Container, Instance, TextInstance>(
       host.completeRootHydration?.(root.container);
     }
 
-    if (nextCount === 0 || root.dehydratedRetryScheduled) return;
-    let hasRetriable = false;
+    if (nextCount === 0 || root.retryScheduled) return;
     for (const boundary of root.dehydratedBoundaries.values()) {
-      if (retriableDehydratedSuspenseLane(boundary) !== NoLane) {
-        hasRetriable = true;
-        break;
-      }
+      if (retriableDehydratedSuspenseLane(boundary) === NoLane) continue;
+      root.retryScheduled = true;
+      queueMicrotask(() => {
+        root.retryScheduled = false;
+        for (const item of Array.from(root.dehydratedBoundaries.values())) {
+          const lane = retriableDehydratedSuspenseLane(item);
+          if (lane !== NoLane) scheduleFiber(item, lane);
+        }
+      });
+      return;
     }
-    if (!hasRetriable) return;
-
-    root.dehydratedRetryScheduled = true;
-    queueMicrotask(() => {
-      root.dehydratedRetryScheduled = false;
-      for (const boundary of Array.from(root.dehydratedBoundaries.values())) {
-        const lane = retriableDehydratedSuspenseLane(boundary);
-        if (lane !== NoLane) scheduleFiber(boundary, lane);
-      }
-    });
   }
 
   function collectDehydratedSuspense(
@@ -4192,9 +4146,9 @@ export function createRenderer<Container, Instance, TextInstance>(
     resetRootWork(root);
     deactivateHydration(root);
     root.dehydratedBoundaries.clear();
-    root.dehydratedRetryScheduled = false;
+    root.retryScheduled = false;
     root.hiddenStates.clear();
-    root.commitHasHiddenBoundaries = false;
+    root.commitHasHidden = false;
     root.clearContainerBeforeCommit = false;
     root.hydrationInitialElement = NoHydrationInitialElement;
     root.committedCaughtErrors.length = 0;
@@ -4269,7 +4223,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       // Preassembled subtrees also pre-hide nested hidden boundaries'
       // content, which never gets a placement of its own.
       if (placedHidden) hidePlacedNode(current);
-      if (hostOwnsChildren && rootOf(current).commitHasHiddenBoundaries) {
+      if (hostOwnsChildren && rootOf(current).commitHasHidden) {
         hideNestedBoundaryContent(current.child);
       }
       commitHostMutation(current, () => commitPlacement(current, before));
@@ -4307,7 +4261,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       const cursorHidden = hidden || isHiddenBoundary(cursor);
       if (cursor.tag === PortalTag) {
         if (cursorHidden) setSubtreeVisibility(cursor.child, true);
-        if (rootOf(cursor).commitHasHiddenBoundaries) {
+        if (rootOf(cursor).commitHasHidden) {
           hideNestedBoundaryContent(cursor.child);
         }
         commitHostMutation(cursor, () => commitPortal(cursor));
@@ -4545,7 +4499,6 @@ export function createRenderer<Container, Instance, TextInstance>(
   // subtrees the walk will place apply while those nodes are still at their
   // old position (or detached); the insertion carries them over.
   function commitHostUpdates(root: R): void {
-    const hasHidden = root.commitHasHiddenBoundaries;
     for (const cursor of root.attempt.commitIndex) {
       if ((cursor.flags & HostUpdateMask) === 0) continue;
       if ((cursor.flags & (HydrationFlag | PlacementFlag)) !== 0) continue;
@@ -4554,7 +4507,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       if (cursor.committedProps === null && cursor.tag !== TextTag) continue;
       commitHostMutation(cursor, () => commitUpdate(cursor));
       // Prerendered mutations inside hidden trees must stay hidden.
-      if (hasHidden && isInsideHiddenBoundary(cursor)) {
+      if (isCommittedHidden(root, cursor)) {
         hideHostFiber(cursor);
       }
       // Own-fiber update bits never reach subtreeFlags, so the flag-clearing
@@ -4629,7 +4582,6 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function commitDataDependencies(root: R): void {
-    const hasHidden = root.commitHasHiddenBoundaries;
     for (const cursor of root.attempt.commitIndex) {
       if (!cursor.dataDependenciesDirty) continue;
       const consistent = root.dataStore.commitDataDependencies(
@@ -4641,10 +4593,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       if (cursor.alternate !== null)
         cursor.alternate.dataDependenciesDirty = false;
       if (!consistent) {
-        const lane =
-          hasHidden && isInsideHiddenBoundary(cursor)
-            ? OffscreenLane
-            : SyncLane;
+        const lane = isCommittedHidden(root, cursor) ? OffscreenLane : SyncLane;
         scheduleFiber(cursor, lane);
         if (isSyncLane(lane)) needsPostCommitSyncFlush = true;
       }
@@ -4718,17 +4667,12 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function deleteFiberDataOwner(node: F, root: R): void {
     const store = root.dataStore;
-    if (root.suspendedDataReads.size > 0) {
-      const releaseOwner = (owner: F) => {
-        const byLanes = root.suspendedDataReads.get(owner);
-        if (byLanes === undefined) return;
-        root.suspendedDataReads.delete(owner);
-        for (const reads of byLanes.values()) {
-          store.releaseDataReads(reads);
-        }
-      };
-      releaseOwner(node);
-      if (node.alternate !== null) releaseOwner(node.alternate);
+    const suspended = root.suspendedDataReads;
+    for (let i = suspended.length - 1; i >= 0; i -= 1) {
+      const owner = suspended[i].owner;
+      if (owner === node || owner === node.alternate) {
+        store.releaseDataReads(suspended.splice(i, 1)[0].reads);
+      }
     }
     store.releaseDataOwner(node);
     if (node.alternate !== null) store.releaseDataOwner(node.alternate);
@@ -5017,7 +4961,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     const state: ActivityState<Instance> = {
       hidden: false,
       dehydrated: null,
-      hasParkedOffscreenWork: false,
+      parkedOffscreen: false,
     };
     node.boundaryState = state;
     return state;
@@ -5080,8 +5024,11 @@ export function createRenderer<Container, Instance, TextInstance>(
     return null;
   }
 
-  function captureSuspenseBoundary(boundary: F, thenable: Thenable): F | null {
-    const root = rootOf(boundary);
+  function captureSuspenseBoundary(
+    root: R,
+    boundary: F,
+    thenable: Thenable,
+  ): F | null {
     const lanes = root.renderLanes;
     const checkpoint = boundary.renderCheckpoint!;
     // Two pings per suspension. The root ping is identity-free: if this
@@ -5109,7 +5056,7 @@ export function createRenderer<Container, Instance, TextInstance>(
           root,
           root.current,
           lanes,
-          root.attempt.readKeysBefore(checkpoint),
+          root.attempt.readKeys(checkpoint, true),
         );
       }
       markRootSuspended(root, lanes);
@@ -5164,7 +5111,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       boundary.boundaryState = { ...dehydrated, retrySuppressed: true };
       boundary.flags &= ~HydrationFlag;
       boundary.child = null;
-      return completeUnit(boundary);
+      return completeUnit(root, boundary);
     }
 
     if (currentPrimary !== null) {
@@ -5251,17 +5198,17 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function captureErrorBoundary(
+    root: R,
     boundary: F,
     error: unknown,
     source: F,
   ): F | null {
-    const root = rootOf(boundary);
     rollbackBoundaryCommitWork(root, boundary);
     root.attempt.record(boundary);
     const state = createErrorBoundaryState(error, source);
     boundary.boundaryState = state;
     reconcileCurrentChildren(boundary, errorBoundaryFallback(boundary, state));
-    return boundary.child ?? completeUnit(boundary);
+    return boundary.child ?? completeUnit(root, boundary);
   }
 
   function rollbackBoundaryCommitWork(root: R, boundary: F): void {
@@ -5315,21 +5262,16 @@ export function createRenderer<Container, Instance, TextInstance>(
     keys: string[],
   ): void {
     if (keys.length === 0) return;
-    let byLanes =
-      root.suspendedDataReads.get(owner) ??
-      (owner.alternate === null
-        ? undefined
-        : root.suspendedDataReads.get(owner.alternate));
-    if (byLanes === undefined) {
-      byLanes = new Map();
-      root.suspendedDataReads.set(owner, byLanes);
+    let held = root.suspendedDataReads.find(
+      (item) =>
+        item.lanes === lanes &&
+        (item.owner === owner || item.owner === owner.alternate),
+    );
+    if (held === undefined) {
+      held = { owner, lanes, reads: new Map() };
+      root.suspendedDataReads.push(held);
     }
-    let reads = byLanes.get(lanes);
-    if (reads === undefined) {
-      reads = new Map();
-      byLanes.set(lanes, reads);
-    }
-    for (const key of keys) root.dataStore.holdDataRead(reads, key);
+    for (const key of keys) root.dataStore.holdDataRead(held.reads, key);
   }
 
   function shouldPreserveSuspenseBoundary(root: R, boundary: F): boolean {
@@ -5835,7 +5777,7 @@ export function createRenderer<Container, Instance, TextInstance>(
           root.hiddenStates.add(state);
         } else {
           root.hiddenStates.delete(state);
-          state.hasParkedOffscreenWork = false;
+          state.parkedOffscreen = false;
         }
         setSubtreeVisibility(cursor.child, effectiveHidden);
         if (effectiveHidden && cursor.child !== null)
@@ -5926,7 +5868,7 @@ export function createRenderer<Container, Instance, TextInstance>(
               state !== null &&
               includesSomeLane(owner.lanes | owner.childLanes, OffscreenLane)
             ) {
-              state.hasParkedOffscreenWork = true;
+              state.parkedOffscreen = true;
             }
             owner.lanes = NoLanes;
             owner.childLanes = NoLanes;
@@ -5941,7 +5883,6 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function commitLiveHookInstances(root: R): void {
-    const hasHidden = root.commitHasHiddenBoundaries;
     for (const owner of root.attempt.commitIndex) {
       if (owner.hiddenPrimaryChild !== null) {
         for (let child = owner.child; child !== null; child = child.sibling)
@@ -5964,16 +5905,12 @@ export function createRenderer<Container, Instance, TextInstance>(
         owner.retryQueueReads = undefined;
       }
       for (let hook = owner.memoizedState; hook !== null; hook = hook.next) {
-        commitLiveHookInstance(owner, hook, hasHidden);
+        commitLiveHookInstance(root, owner, hook);
       }
     }
   }
 
-  function commitLiveHookInstance(
-    owner: F,
-    hook: Hook,
-    hasHidden: boolean,
-  ): void {
+  function commitLiveHookInstance(root: R, owner: F, hook: Hook): void {
     if (isQueuedHook(hook)) {
       if (hook.queue.pending !== null)
         acknowledgeQueue(hook.queue, hook.readThrough);
@@ -5984,20 +5921,15 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
 
     if (isStableEventHook(hook)) {
-      const instance = hook.memoizedState.instance;
-      instance.handler = hook.memoizedState.next;
-      instance.live = !hasHidden || !isInsideHiddenBoundary(owner);
-    }
-
-    if (hook.kind === ActionStateHook) {
+      hook.memoizedState.instance.handler = hook.memoizedState.next;
+    } else if (hook.kind === ActionStateHook) {
       const state = hook.memoizedState as ActionState<unknown, unknown[]>;
       state.instance.action = state.action;
       state.instance.value = state.value;
     }
-    if (hook.kind === TransitionHook || hook.kind === ActionStateHook) {
-      (
-        hook.memoizedState as TransitionState | ActionState<unknown, unknown[]>
-      ).instance.live = !hasHidden || !isInsideHiddenBoundary(owner);
+    const instance = liveHookInstance(hook);
+    if (instance !== null) {
+      instance.live = !isCommittedHidden(root, owner);
     }
   }
 
@@ -6094,6 +6026,10 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
   }
 
+  function isCommittedHidden(root: R, node: F): boolean {
+    return root.commitHasHidden && isInsideHiddenBoundary(node);
+  }
+
   function isInsideHiddenBoundary(node: F): boolean {
     for (let parent = node.return; parent !== null; parent = parent.return) {
       if (isHiddenBoundary(parent)) return true;
@@ -6149,11 +6085,10 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function commitExternalStores(root: R): void {
-    const hasHidden = root.commitHasHiddenBoundaries;
     for (const cursor of root.attempt.commitIndex) {
       if ((cursor.flags & ExternalStoreFlag) === 0) continue;
       // Subscriptions under hidden boundaries are deferred until reveal.
-      if (hasHidden && isInsideHiddenBoundary(cursor)) continue;
+      if (isCommittedHidden(root, cursor)) continue;
       for (let hook = cursor.memoizedState; hook !== null; hook = hook.next) {
         if (isExternalStoreHook(hook))
           commitExternalStore(root, cursor, hook.memoizedState);
@@ -6242,7 +6177,6 @@ export function createRenderer<Container, Instance, TextInstance>(
     finishedWork: F,
     phase: typeof BeforeLayoutEffect | typeof BeforePaintEffect,
   ): void {
-    const hasHidden = root.commitHasHiddenBoundaries;
     const phaseFlag = effectPhaseFlag(phase);
     let executed = 0;
     if (((finishedWork.flags | finishedWork.subtreeFlags) & phaseFlag) !== 0) {
@@ -6251,7 +6185,7 @@ export function createRenderer<Container, Instance, TextInstance>(
           const effects = owner.effects;
           if (effects === null) continue;
           // Effects under hidden boundaries stay deferred until reveal.
-          if (hasHidden && isInsideHiddenBoundary(owner)) continue;
+          if (isCommittedHidden(root, owner)) continue;
           for (const effect of effects) {
             if (effect.phase !== phase) continue;
             if (__DEV__) executed += 1;
@@ -6464,22 +6398,20 @@ export function createRenderer<Container, Instance, TextInstance>(
     });
   }
 
+  function liveHookInstance(hook: Hook): { live: boolean } | null {
+    return hook.kind === StableEventHook ||
+      hook.kind === TransitionHook ||
+      hook.kind === ActionStateHook
+      ? (hook.memoizedState as { instance: { live: boolean } }).instance
+      : null;
+  }
+
   // This pass invokes no user code. Controllers stay attached until cleanup
   // so their signals and pending slots are retired exactly once as before.
   function deactivateFiberHooks(owner: F): void {
     for (let hook = owner.memoizedState; hook !== null; hook = hook.next) {
-      if (isStableEventHook(hook)) {
-        hook.memoizedState.instance.live = false;
-      } else if (
-        hook.kind === TransitionHook ||
-        hook.kind === ActionStateHook
-      ) {
-        (
-          hook.memoizedState as
-            | TransitionState
-            | ActionState<unknown, unknown[]>
-        ).instance.live = false;
-      }
+      const instance = liveHookInstance(hook);
+      if (instance !== null) instance.live = false;
     }
   }
 
@@ -6497,31 +6429,17 @@ export function createRenderer<Container, Instance, TextInstance>(
         // re-enter this event during unmount or hide.
         instance.live = false;
         controller?.abort();
-      } else if (hook.kind === TransitionHook) {
-        const state = hook.memoizedState as TransitionState;
+      } else if (
+        hook.kind === TransitionHook ||
+        hook.kind === ActionStateHook
+      ) {
+        const state = hook.memoizedState as PendingRunState;
         state.instance.live = false;
         if (retireRun(state.instance) && retirePending) {
-          scheduleHookUpdate(
+          schedulePendingDelta(
             owner,
-            (hook as QueuedHook<TransitionState>).queue,
-            (previous) => ({
-              ...previous,
-              pendingCount: Math.max(0, previous.pendingCount - 1),
-            }),
-            DefaultLane,
-          );
-        }
-      } else if (hook.kind === ActionStateHook) {
-        const state = hook.memoizedState as ActionState<unknown, unknown[]>;
-        state.instance.live = false;
-        if (retireRun(state.instance) && retirePending) {
-          scheduleHookUpdate(
-            owner,
-            (hook as QueuedHook<ActionState<unknown, unknown[]>>).queue,
-            (previous) => ({
-              ...previous,
-              pending: Math.max(0, previous.pending - 1),
-            }),
+            (hook as QueuedHook<PendingRunState>).queue,
+            -1,
             DefaultLane,
           );
         }

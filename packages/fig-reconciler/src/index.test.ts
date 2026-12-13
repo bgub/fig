@@ -3583,27 +3583,37 @@ describe("reconciler", () => {
   });
 
   it("checks live hook instance parity iteratively on deep component trees without overflowing the stack", () => {
-    const { createRoot, flushSync } = createRenderer(host);
+    // Null-leaf hydration skips host placement recursion so commit walks
+    // straight into assertLiveHookInstanceParity across all 7,000 frames,
+    // exceeding V8's recursive call-stack limit for that walk.
+    const { hydrateRoot, flushSync } = createRenderer({
+      ...host,
+      getFirstHydratableChild: () => null,
+      getNextHydratableSibling: () => null,
+      canHydrateInstance: () => false,
+      canHydrateTextInstance: () => false,
+      clearContainer: () => undefined,
+    });
     const container = new TestElement("root");
-    const root = createRoot(container);
+    let leafRenders = 0;
 
     function Chain({
       depth,
-      version,
     }: {
       depth: number;
-      version: number;
-    }): ReturnType<typeof createElement> {
-      if (depth <= 0) return createElement("span", null, `leaf:${version}`);
-      return createElement(Chain, { depth: depth - 1, version });
+    }): ReturnType<typeof createElement> | null {
+      if (depth <= 0) {
+        leafRenders += 1;
+        return null;
+      }
+      return createElement(Chain, { depth: depth - 1 });
     }
 
-    for (let depth = 500; depth <= 2500; depth += 500) {
-      flushSync(() => root.render(createElement(Chain, { depth, version: 0 })));
-    }
     flushSync(() =>
-      root.render(createElement(Chain, { depth: 2500, version: 1 })),
+      hydrateRoot(container, createElement(Chain, { depth: 7000 }), {
+        devtools: false,
+      }),
     );
-    expect(container.textContent).toBe("leaf:1");
-  });
+    expect(leafRenders).toBeGreaterThan(0);
+  }, 20_000);
 });
