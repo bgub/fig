@@ -3287,4 +3287,117 @@ describe("reconciler", () => {
     await waitForHostTurns();
     expect(container.textContent).toBe("count:1second");
   });
+
+  it("derives effect phase and deletion commit gates from the finished tree after rollback and Activity reveal", async () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+    const log: string[] = [];
+    const gate = deferred<string>();
+    let ready = false;
+
+    function DiscardedEffects() {
+      useBeforeLayout((signal) => {
+        log.push("discarded:before-layout");
+        signal.addEventListener("abort", () =>
+          log.push("discarded:before-layout:abort"),
+        );
+      }, []);
+      useBeforePaint((signal) => {
+        log.push("discarded:before-paint");
+        signal.addEventListener("abort", () =>
+          log.push("discarded:before-paint:abort"),
+        );
+      }, []);
+      return createElement("span", null, "BeforeSuspend");
+    }
+
+    function Suspender() {
+      if (!ready) readPromise(gate.promise);
+      return createElement("span", null, "Ready");
+    }
+
+    function HiddenEffects() {
+      useBeforeLayout((signal) => {
+        log.push("activity:before-layout");
+        signal.addEventListener("abort", () =>
+          log.push("activity:before-layout:abort"),
+        );
+      }, []);
+      useBeforePaint((signal) => {
+        log.push("activity:before-paint");
+        signal.addEventListener("abort", () =>
+          log.push("activity:before-paint:abort"),
+        );
+      }, []);
+      return createElement("span", null, "Panel");
+    }
+
+    // Mount a Suspense fallback whose discarded primary attempted effects,
+    // alongside a hidden Activity whose effects must stay deferred until reveal.
+    flushSync(() =>
+      root.render(
+        createElement(
+          "main",
+          null,
+          createElement(
+            Suspense,
+            { fallback: createElement("span", null, "Loading") },
+            createElement(DiscardedEffects, null),
+            createElement(Suspender, null),
+          ),
+          createElement(
+            Activity,
+            { mode: "hidden" },
+            createElement(HiddenEffects, null),
+          ),
+        ),
+      ),
+    );
+    expect(log).toEqual([]);
+
+    // Reveal the hidden Activity: both before-layout and before-paint phase
+    // flags must propagate through the finished tree in phase order.
+    flushSync(() =>
+      root.render(
+        createElement(
+          "main",
+          null,
+          createElement(
+            Suspense,
+            { fallback: createElement("span", null, "Loading") },
+            createElement(DiscardedEffects, null),
+            createElement(Suspender, null),
+          ),
+          createElement(
+            Activity,
+            { mode: "visible" },
+            createElement(HiddenEffects, null),
+          ),
+        ),
+      ),
+    );
+    expect(log).toEqual([
+      "activity:before-layout",
+      "activity:before-layout:abort",
+      "activity:before-layout",
+      "activity:before-paint",
+      "activity:before-paint:abort",
+      "activity:before-paint",
+    ]);
+
+    // Resolve the suspended boundary and confirm fallback deletion + primary effects.
+    log.length = 0;
+    ready = true;
+    gate.resolve("ok");
+    await waitForHostTurns();
+    expect(log).toEqual([
+      "discarded:before-layout",
+      "discarded:before-layout:abort",
+      "discarded:before-layout",
+      "discarded:before-paint",
+      "discarded:before-paint:abort",
+      "discarded:before-paint",
+    ]);
+  });
 });

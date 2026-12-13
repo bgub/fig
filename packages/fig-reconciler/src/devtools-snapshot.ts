@@ -38,11 +38,9 @@ import {
   MemoHook,
 } from "./hook-kinds.ts";
 import {
-  AllTransitionLanes,
   DefaultHydrationLane,
   DefaultLane,
   DeferredLane,
-  GestureLane,
   IdleHydrationLane,
   IdleLane,
   InputContinuousHydrationLane,
@@ -54,7 +52,7 @@ import {
   SelectiveHydrationLane,
   SyncHydrationLane,
   SyncLane,
-  TransitionHydrationLane,
+  TransitionLanes,
 } from "./lanes.ts";
 import { now } from "./scheduler.ts";
 
@@ -218,8 +216,7 @@ function devtoolsWorkLabels(lanes: Lanes): FigDevtoolsWorkLabel[] {
   if (includesSomeLane(lanes, DefaultHydrationLane | DefaultLane)) {
     labels.push("default");
   }
-  if (includesSomeLane(lanes, GestureLane)) labels.push("gesture");
-  if (includesSomeLane(lanes, AllTransitionLanes | TransitionHydrationLane)) {
+  if (includesSomeLane(lanes, TransitionLanes)) {
     labels.push("transition");
   }
   if (includesSomeLane(lanes, RetryLanes)) labels.push("retry");

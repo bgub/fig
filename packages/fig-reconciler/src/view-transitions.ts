@@ -33,11 +33,11 @@ import {
   ViewTransitionStaticFlag,
 } from "./fiber-work.ts";
 import {
-  AllTransitionLanes,
   DeferredLane,
   IdleLane,
   NoLanes,
   RetryLanes,
+  TransitionLanes,
 } from "./lanes.ts";
 import type {
   ViewTransitionPlannerFiber as PlannerFiber,
@@ -148,7 +148,7 @@ interface ViewTransitionCollection<Instance> {
 }
 
 const ViewTransitionEligibleLanes =
-  AllTransitionLanes | RetryLanes | DeferredLane | IdleLane;
+  TransitionLanes | RetryLanes | DeferredLane | IdleLane;
 
 /** Creates view transition commit coordinator. */
 export function createViewTransitionCommitCoordinator<Container, Instance>(
@@ -169,9 +169,11 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
     finishedWork: PlannerFiber,
   ): ViewTransitionPlan<Instance> | null {
     if (!isEligible(root)) return null;
+    const hasDeletions =
+      ((finishedWork.flags | finishedWork.subtreeFlags) & DeletionFlag) !== 0;
     if (
       (finishedWork.subtreeFlags & ViewTransitionStaticFlag) === 0 &&
-      !root.needsCommitDeletions
+      !hasDeletions
     ) {
       return null;
     }
@@ -188,7 +190,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
       plan,
     };
 
-    if (root.needsCommitDeletions) {
+    if (hasDeletions) {
       collectDeletedViewTransitions(root, finishedWork, collection);
     }
     collection.changedBoundaries = attributeQueuedHostUpdates(root, plan);

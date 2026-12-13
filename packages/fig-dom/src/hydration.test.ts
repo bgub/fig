@@ -2757,6 +2757,72 @@ describe("@bgub/fig-dom hydration", () => {
       "Cannot call createRoot on a container that already has a Fig root.",
     );
   });
+
+  it("suppresses redundant automatic retries across unrelated commits without leaking from speculative attempts", async () => {
+    const { container, content } = suspenseDom("completed", "button", "Server");
+    let resolveContent!: (value: string) => void;
+    const contentPromise = new Promise<string>((resolve) => {
+      resolveContent = resolve;
+    });
+    let attempts = 0;
+
+    function Content() {
+      attempts += 1;
+      const value = readPromise(contentPromise);
+      return createElement("button", null, value);
+    }
+
+    function App({ tick }: { tick: number }) {
+      return createElement(
+        "main",
+        null,
+        createElement("span", null, `tick:${tick}`),
+        createElement(
+          Suspense,
+          { fallback: createElement("span", null, "Loading") },
+          createElement(Content, null),
+        ),
+      );
+    }
+
+    const rootContainer = new FakeElement("root");
+    const main = new FakeElement("main");
+    const tickSpan = element("span", "tick:0");
+    main.appendChild(tickSpan);
+    for (const child of Array.from(container.childNodes)) {
+      main.appendChild(child);
+    }
+    rootContainer.appendChild(main);
+
+    let root!: ReturnType<typeof hydrateRoot>;
+    flushSync(() => {
+      root = hydrateRoot(
+        rootContainer as unknown as Element,
+        createElement(App, { tick: 0 }),
+      );
+    });
+
+    // Wait for the initial post-commit hydration retry, which suspends and
+    // commits with retrySuppressed: true.
+    await waitForHostTurns();
+    expect(attempts).toBeGreaterThan(0);
+    const afterFirstSuspend = attempts;
+
+    // An unrelated update commits without re-triggering automatic retries on
+    // the suppressed dehydrated boundary.
+    flushSync(() => root.render(createElement(App, { tick: 1 })));
+    await waitForHostTurns();
+    expect(attempts).toBe(afterFirstSuspend);
+    expect(tickSpan.textContent).toBe("tick:1");
+
+    // Once the promise settles, the committed boundary retry hydrates the
+    // preserved server button cleanly.
+    resolveContent("Server");
+    await waitForHostTurns();
+    expect(attempts).toBeGreaterThan(afterFirstSuspend);
+    expect(content.textContent).toBe("Server");
+    expect(rootContainer.textContent).toBe("tick:1Server");
+  });
 });
 
 describe("enclosingSuspenseBoundaryStart", () => {

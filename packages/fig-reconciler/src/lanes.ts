@@ -27,8 +27,7 @@ export const InputContinuousHydrationLane = 1 << 2;
 export const InputContinuousLane = 1 << 3;
 export const DefaultHydrationLane = 1 << 4;
 export const DefaultLane = 1 << 5;
-export const GestureLane = 1 << 6;
-export const TransitionHydrationLane = 1 << 7;
+// Bits 6-7 and 18-21 are reserved gaps preserving the 31-bit lane layout.
 export const TransitionLane1 = 1 << 8;
 export const TransitionLane2 = 1 << 9;
 export const TransitionLane3 = 1 << 10;
@@ -39,10 +38,6 @@ export const TransitionLane7 = 1 << 14;
 export const TransitionLane8 = 1 << 15;
 export const TransitionLane9 = 1 << 16;
 export const TransitionLane10 = 1 << 17;
-export const TransitionLane11 = 1 << 18;
-export const TransitionLane12 = 1 << 19;
-export const TransitionLane13 = 1 << 20;
-export const TransitionLane14 = 1 << 21;
 export const RetryLane1 = 1 << 22;
 export const RetryLane2 = 1 << 23;
 export const RetryLane3 = 1 << 24;
@@ -64,9 +59,6 @@ export const TransitionLanes =
   TransitionLane8 |
   TransitionLane9 |
   TransitionLane10;
-export const TransitionDeferredLanes =
-  TransitionLane11 | TransitionLane12 | TransitionLane13 | TransitionLane14;
-export const AllTransitionLanes = TransitionLanes | TransitionDeferredLanes;
 export const RetryLanes = RetryLane1 | RetryLane2 | RetryLane3 | RetryLane4;
 export const NonIdleLanes = (1 << 27) - 1;
 
@@ -74,7 +66,6 @@ export type LanePriority =
   | "sync"
   | "input"
   | "default"
-  | "gesture"
   | "transition"
   | "retry"
   | "idle"
@@ -129,10 +120,6 @@ export function getHighestPriorityLane(lanes: Lanes): Lane {
 
 export function getHighestPriorityLanes(lanes: Lanes): Lanes {
   const lane = getHighestPriorityLane(lanes);
-
-  if (includesSomeLane(TransitionDeferredLanes, lane)) {
-    return lanes & TransitionDeferredLanes;
-  }
 
   if (includesSomeLane(RetryLanes, lane)) {
     return lanes & RetryLanes;
@@ -306,7 +293,7 @@ export function isSyncLane(lane: Lane): boolean {
 }
 
 export function includesOnlyTransitions(lanes: Lanes): boolean {
-  return (lanes & AllTransitionLanes) === lanes;
+  return (lanes & TransitionLanes) === lanes;
 }
 
 export function getLanePriority(lane: Lane): LanePriority {
@@ -324,10 +311,7 @@ export function getLanePriority(lane: Lane): LanePriority {
   ) {
     return "default";
   }
-  if (includesSomeLane(GestureLane, lane)) return "gesture";
-  if (includesSomeLane(AllTransitionLanes | TransitionHydrationLane, lane)) {
-    return "transition";
-  }
+  if (includesSomeLane(TransitionLanes, lane)) return "transition";
   if (includesSomeLane(RetryLanes, lane)) return "retry";
   if (includesSomeLane(DeferredLane, lane)) return "deferred";
   if (includesSomeLane(OffscreenLane, lane)) return "offscreen";
@@ -343,10 +327,7 @@ export function getLaneSchedulerPriority(lane: Lane): PriorityLevel {
     return ImmediatePriority;
   }
   if (
-    includesSomeLane(
-      InputContinuousHydrationLane | InputContinuousLane | GestureLane,
-      lane,
-    )
+    includesSomeLane(InputContinuousHydrationLane | InputContinuousLane, lane)
   ) {
     return UserBlockingPriority;
   }
@@ -357,8 +338,7 @@ export function getLaneSchedulerPriority(lane: Lane): PriorityLevel {
     includesSomeLane(
       DefaultHydrationLane |
         DefaultLane |
-        AllTransitionLanes |
-        TransitionHydrationLane |
+        TransitionLanes |
         SelectiveHydrationLane,
       lane,
     )
@@ -388,7 +368,7 @@ export function runWithTransition<T>(
   callback: TransitionCallback<T>,
   options?: TransitionOptions,
 ): T {
-  const lane = includesSomeLane(AllTransitionLanes, currentUpdateLane)
+  const lane = includesSomeLane(TransitionLanes, currentUpdateLane)
     ? currentUpdateLane
     : claimNextTransitionLane();
   return runWithTransitionLane(lane, callback, options);
@@ -419,8 +399,7 @@ function computeExpirationTime(lane: Lane, currentTime: number): number {
       SyncHydrationLane |
         SyncLane |
         InputContinuousHydrationLane |
-        InputContinuousLane |
-        GestureLane,
+        InputContinuousLane,
       lane,
     )
   ) {
@@ -428,13 +407,7 @@ function computeExpirationTime(lane: Lane, currentTime: number): number {
   }
 
   if (
-    includesSomeLane(
-      DefaultHydrationLane |
-        DefaultLane |
-        TransitionHydrationLane |
-        AllTransitionLanes,
-      lane,
-    )
+    includesSomeLane(DefaultHydrationLane | DefaultLane | TransitionLanes, lane)
   ) {
     return currentTime + transitionLaneExpirationMs;
   }

@@ -9,7 +9,11 @@ export const HydrationFlag = 1 << 2;
 export const TextContentFlag = 1 << 3;
 export const VisibilityFlag = 1 << 5;
 export const DeletionFlag = 1 << 7;
-export const EffectFlag = 1 << 9;
+export const ReactiveEffectFlag = 1 << 9;
+export const BeforeLayoutEffectFlag = 1 << 16;
+export const BeforePaintEffectFlag = 1 << 17;
+export const EffectFlag =
+  ReactiveEffectFlag | BeforeLayoutEffectFlag | BeforePaintEffectFlag;
 export const ExternalStoreFlag = 1 << 11;
 // An Assets fiber owes its renderer a committed descriptor-list diff. Asset
 // work is sparse-indexed and out-of-band, so it never enters subtreeFlags.

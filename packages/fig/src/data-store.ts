@@ -122,8 +122,9 @@ interface Entry<Owner extends object, Lane> {
   lane: Lane | null;
   pending: PendingLoad<unknown> | null;
   preloadTimer: TimerHandle | null;
-  refreshError: unknown;
-  refreshFailed: boolean;
+  // Distinguishes a failed refresh whose rejection reason was `undefined`
+  // from no failure, so reads do not auto-retry failed refreshes.
+  refreshFailure: { error: unknown } | null;
   resource: DataResource<unknown[], unknown> | null;
   stale: boolean;
   status: FigDataEntryStatus;
@@ -727,6 +728,13 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       const entry = this.entryFor(resource, args, true);
       this.clearInactiveTimer(entry);
       this.retainPreload(entry);
+      if (until !== undefined) {
+        // A cached or hydrated entry returns at once, so acquiring the
+        // signal-owned hold must itself restart a push-only watch the hold wants.
+        this.recordWatchSource(entry, resource, args);
+        this.retainForSignal(entry, until);
+        this.scheduleWatchReconcile(entry);
+      }
 
       if (entryHasValue(entry)) {
         this.revalidateIfStale(entry, resource, args);
@@ -925,7 +933,7 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       entry.status !== "fulfilled" ||
       !entry.stale ||
       entry.pending !== null ||
-      entry.refreshFailed ||
+      entry.refreshFailure !== null ||
       resource.load === undefined
     ) {
       return;
@@ -979,8 +987,7 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       lane: null,
       pending: null,
       preloadTimer: null,
-      refreshError: undefined,
-      refreshFailed: false,
+      refreshFailure: null,
       resource,
       stale: false,
       status,
@@ -1030,34 +1037,29 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
     return pending;
   }
 
+  private retainForSignal(
+    entry: Entry<Owner, Lane>,
+    signal: AbortSignal,
+  ): void {
+    if (signal.aborted || entry.retainers?.has(signal)) return;
+    (entry.retainers ??= new Set()).add(signal);
+    signal.addEventListener(
+      "abort",
+      () => this.releaseRetainer(entry, signal),
+      {
+        once: true,
+      },
+    );
+  }
+
   // The `data` handle given to a load or watch. Its ensureData retains the
   // ensured entry for as long as the calling generation lives, so a resource
   // derived from another (rows from an open database) keeps its source cached
   // while the derived value is visible or watched.
   private dependentHandle(signal: AbortSignal): FigDataStoreHandle {
-    const retain = (entry: Entry<Owner, Lane>) => {
-      if (signal.aborted || entry.retainers?.has(signal)) return;
-      (entry.retainers ??= new Set()).add(signal);
-      this.clearInactiveTimer(entry);
-      signal.addEventListener(
-        "abort",
-        () => this.releaseRetainer(entry, signal),
-        { once: true },
-      );
-    };
     return {
-      ensureData: (resource, ...args) => {
-        if (signal.aborted) return Promise.reject(signal.reason);
-        if (!this.disposed) {
-          const entry = this.entryFor(resource, args, true);
-          // A cached or hydrated entry returns at once, so acquiring the
-          // hold must itself restart a push-only watch the hold now wants.
-          this.recordWatchSource(entry, resource, args);
-          retain(entry);
-          this.scheduleWatchReconcile(entry);
-        }
-        return this.ensureDataUntil(resource, args, signal);
-      },
+      ensureData: (resource, ...args) =>
+        this.ensureDataUntil(resource, args, signal),
       hydrate: (entries) => this.hydrate(entries),
       invalidateData: (resource, ...args) =>
         this.invalidateData(resource, ...args),
@@ -1070,17 +1072,30 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
     };
   }
 
+  private settleFulfilled(entry: Entry<Owner, Lane>, stale: boolean): void {
+    entry.error = undefined;
+    entry.pending = null;
+    entry.refreshFailure = null;
+    entry.stale = stale;
+    entry.status = "fulfilled";
+  }
+
+  private recordRefreshFailure(
+    entry: Entry<Owner, Lane>,
+    error: unknown,
+  ): void {
+    entry.refreshFailure = { error };
+    entry.stale = true;
+    // A watch failure may arrive while a refresh load is still in flight.
+    if (entry.pending === null) entry.status = "fulfilled";
+  }
+
   // A new value equal to the visible one keeps that value, its identity, and
   // the generation that produced it, so streamed work inside it continues and
   // readers render nothing. It still counts as a successful update: failure
   // and staleness clear.
   private keepEqualValue(entry: Entry<Owner, Lane>, stale: boolean): void {
-    entry.error = undefined;
-    entry.pending = null;
-    entry.refreshError = undefined;
-    entry.refreshFailed = false;
-    entry.stale = stale;
-    entry.status = "fulfilled";
+    this.settleFulfilled(entry, stale);
     this.notifyEntryChange(entry);
     this.scheduleInactiveCleanup(entry);
   }
@@ -1240,9 +1255,7 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
     if (entryHasValue(entry)) {
       // Same as a failed refresh: the value stays visible and reads do not
       // retry on their own.
-      entry.refreshError = error;
-      entry.refreshFailed = true;
-      entry.stale = true;
+      this.recordRefreshFailure(entry, error);
       this.publish(entry);
       return;
     }
@@ -1269,21 +1282,16 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
     const valueController = entry.valueController;
     const pending = entry.pending;
     entry.valueController = null;
-    entry.pending = null;
-    entry.error = undefined;
     // The hydrated value replaces whatever attributed hole errors the old
     // value carried; a boundary still holding one must not retire it.
     entry.valueErrors = new WeakSet();
     entry.invalidationVersion = 0;
     entry.key = key;
     entry.lane = null;
-    entry.refreshError = undefined;
-    entry.refreshFailed = false;
-    entry.stale = false;
-    entry.status = "fulfilled";
     entry.value = value;
     entry.transferred = transferred;
     entry.seed = null;
+    this.settleFulfilled(entry, false);
     pending?.resolve(abortedRefreshResult(entry, "superseded"));
     this.publish(entry);
     // Abort listeners may synchronously refresh this key. Publish the hydrated
@@ -1373,14 +1381,12 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       // live for the background work still streaming into the value.
       entry.valueController = controller;
       entry.valueErrors = valueErrors;
-      entry.error = undefined;
-      entry.pending = null;
-      entry.refreshError = undefined;
-      entry.refreshFailed = false;
-      entry.stale = entry.invalidationVersion !== invalidationVersion;
-      entry.status = "fulfilled";
       entry.value = value;
       entry.transferred = false;
+      this.settleFulfilled(
+        entry,
+        entry.invalidationVersion !== invalidationVersion,
+      );
       pending.resolve({ status: "fulfilled", value });
       this.publish(entry);
       // The predecessor loses authority only now that the successor's value
@@ -1399,10 +1405,7 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       entry.pending = null;
 
       if (entryHasValue(entry)) {
-        entry.refreshError = error;
-        entry.refreshFailed = true;
-        entry.stale = true;
-        entry.status = "fulfilled";
+        this.recordRefreshFailure(entry, error);
         pending.resolve({
           error,
           staleValue: entry.value as TValue,
@@ -1648,7 +1651,7 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       hasValue,
       key: entry.key,
       pending: entry.pending !== null,
-      refreshError: entry.refreshError,
+      refreshError: entry.refreshFailure?.error,
       stale: entry.stale,
       status: entry.status,
       subscriberCount: entry.subscribers.size,
@@ -1688,8 +1691,7 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
     entry.stale = true;
     // Clearing the prior refresh failure re-enables auto-refresh-on-read; an
     // explicit invalidation is a fresh "this is stale, fetch again" intent.
-    entry.refreshError = undefined;
-    entry.refreshFailed = false;
+    entry.refreshFailure = null;
     let retiredController: AbortController | null = null;
     if (
       isAttributableError(attributedError) &&

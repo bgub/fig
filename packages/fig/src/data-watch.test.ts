@@ -3,6 +3,7 @@ import type {
   DataResourceLoadContext,
   DataResourceWatchContext,
   FigDataReads,
+  FigDataStoreHandle,
 } from "./data.ts";
 import { describe, expect, it, vi } from "vitest";
 import { dataResource } from "./index.ts";
@@ -1115,5 +1116,123 @@ it("releases repeated dependency acquisitions only with their owning generations
   } finally {
     store.dispose();
     vi.useRealTimers();
+  }
+});
+
+it("acquires dependent entries once and skips lookup when already aborted", async () => {
+  const store = clientStore();
+  let keyCalls = 0;
+  let capturedData: FigDataStoreHandle | undefined;
+  let parentSignal: AbortSignal | undefined;
+  const dependency = dataResource<[string], string>({
+    key: (id) => {
+      keyCalls += 1;
+      return ["single-lookup-dep", id];
+    },
+    load: (id) => `dep:${id}`,
+  });
+  const parent = dataResource<[], string>({
+    key: () => ["single-lookup-parent"],
+    load: async ({ data, signal }) => {
+      capturedData = data;
+      parentSignal = signal;
+      return await data.ensureData(dependency, "one");
+    },
+  });
+  try {
+    // Cache miss: one lookup to acquire/start, one re-inspection after await.
+    expect(await store.ensureData(parent)).toBe("dep:one");
+    expect(keyCalls).toBe(2);
+
+    // Cache hit: one lookup total (no separate dependentHandle pre-lookup).
+    keyCalls = 0;
+    await store.refreshData(parent);
+    expect(keyCalls).toBe(1);
+
+    // Retiring the parent aborts its signal; a late ensureData rejects before
+    // normalizing the key or creating an entry.
+    await store.refreshData(parent);
+    expect(parentSignal?.aborted).toBe(true);
+    keyCalls = 0;
+    await expect(capturedData!.ensureData(dependency, "two")).rejects.toBe(
+      "superseded",
+    );
+    expect(keyCalls).toBe(0);
+    expect(
+      store
+        .inspectDataEntries()
+        .find((entry) => entry.canonicalKey.includes("two")),
+    ).toBeUndefined();
+  } finally {
+    store.dispose();
+  }
+});
+
+it("keeps an in-flight refresh active across watch failure and records undefined rejections", async () => {
+  const store = clientStore();
+  let watchContext: DataResourceWatchContext<string> | undefined;
+  let resolveRefresh!: (value: string) => void;
+  let rejectSecondRefresh!: (reason?: unknown) => void;
+  let loads = 0;
+  const resource = dataResource<[], string>({
+    key: () => ["watch-fail-in-flight"],
+    load: () => {
+      loads += 1;
+      if (loads === 1) return "v1";
+      if (loads === 2) {
+        return new Promise<string>((resolve) => {
+          resolveRefresh = resolve;
+        });
+      }
+      return new Promise<string>((_resolve, reject) => {
+        rejectSecondRefresh = reject;
+      });
+    },
+    watch: (context) => {
+      watchContext = context;
+    },
+  });
+  try {
+    const owner = {};
+    expect(read(store, owner, resource, [])).toBe("v1");
+    await flushMicrotasks();
+    expect(watchContext).toBeDefined();
+
+    const firstRefresh = store.refreshData(resource);
+    const watchError = new Error("socket dropped");
+    watchContext!.fail(watchError);
+    expect(store.inspectDataEntries()[0]).toMatchObject({
+      status: "refreshing",
+      stale: true,
+      pending: true,
+      refreshError: watchError,
+      value: "v1",
+    });
+
+    resolveRefresh("v2");
+    expect(await firstRefresh).toEqual({ status: "fulfilled", value: "v2" });
+    expect(store.inspectDataEntries()[0]).toMatchObject({
+      status: "fulfilled",
+      stale: false,
+      pending: false,
+      refreshError: undefined,
+      value: "v2",
+    });
+
+    // Rejecting a refresh with `undefined` must still block auto-revalidation.
+    const secondRefresh = store.refreshData(resource);
+    rejectSecondRefresh(undefined);
+    expect(await secondRefresh).toEqual({
+      status: "rejected",
+      error: undefined,
+      staleValue: "v2",
+    });
+    expect(loads).toBe(3);
+    expect(read(store, owner, resource, [])).toBe("v2");
+    expect(loads).toBe(3);
+
+    store.releaseDataOwner(owner);
+  } finally {
+    store.dispose();
   }
 });
