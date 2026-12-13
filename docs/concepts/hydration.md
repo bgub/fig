@@ -43,6 +43,7 @@ Fig handles mismatch types differently:
 - Text mismatches recover by client-rendering the root and report through `onRecoverableError`. Without a root handler, Fig reports the error to the console.
 - Structural mismatches inside a dehydrated Suspense boundary normally recover only that boundary.
 - If that boundary contains a `Document`'s `<html>` element, recovery escalates to the root because a document cannot temporarily contain two document elements.
+- Mismatches inside a dehydrated `<Activity>` boundary recover by removing its stale template and client-rendering only that Activity boundary (preserving already-hydrated root and ancestor DOM) while reporting `recovery: "root"` in `RecoverableErrorInfo`.
 
 `unsafeHTML` is an opaque trusted subtree. Fig validates the client prop but does not compare or rewrite `innerHTML` during hydration because browser serialization is not stable across equivalent HTML.
 

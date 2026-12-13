@@ -3,7 +3,7 @@ packages:
   "@bgub/fig":
     type: patch
   "@bgub/fig-reconciler":
-    type: patch
+    type: minor
   "@bgub/fig-dom":
     type: patch
 ---
