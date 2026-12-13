@@ -15,6 +15,10 @@ import { bindPart } from "./parts.ts";
 import { createPartCollection } from "./registration.ts";
 import { useRegistrationReconcile } from "./reconcile.ts";
 
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
+
 export type CheckedChangeDetails = ChangeDetails;
 
 export type CheckedChangeHandler = (
@@ -63,11 +67,13 @@ interface ToggleState {
 
 const toggleMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: ToggleState) => {
-    expectHost(
-      context,
-      state.role === "switch" ? "switch control" : "checkbox control",
-      "input",
-    );
+    if (__DEV__) {
+      expectHost(
+        context,
+        state.role === "switch" ? "switch control" : "checkbox control",
+        "input",
+      );
+    }
     return {
       bind: bindPart(context, state.owner, state.noteInput),
       checked: state.checked,
@@ -152,7 +158,7 @@ export function useToggleControl(
 
   useBeforePaint(() => {
     const inputs = input.items();
-    assertSinglePart(inputs, "checkbox or switch control");
+    if (__DEV__) assertSinglePart(inputs, "checkbox or switch control");
     const node = inputs.at(-1)?.node;
     if (node instanceof HTMLInputElement) node.indeterminate = indeterminate;
   });

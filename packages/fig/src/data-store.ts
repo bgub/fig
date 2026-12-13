@@ -26,6 +26,7 @@ import {
   setCurrentDataStore,
 } from "./data.ts";
 import { readBrowser } from "./hooks.ts";
+import { isThenable } from "./thenables.ts";
 
 declare const __FIG_DEV__: boolean | undefined;
 
@@ -121,8 +122,9 @@ interface Entry<Owner extends object, Lane> {
   lane: Lane | null;
   pending: PendingLoad<unknown> | null;
   preloadTimer: TimerHandle | null;
-  refreshError: unknown;
-  refreshFailed: boolean;
+  // Distinguishes a failed refresh whose rejection reason was `undefined`
+  // from no failure, so reads do not auto-retry failed refreshes.
+  refreshFailure: { error: unknown } | null;
   resource: DataResource<unknown[], unknown> | null;
   stale: boolean;
   status: FigDataEntryStatus;
@@ -140,10 +142,11 @@ interface Entry<Owner extends object, Lane> {
 interface WatchSource {
   args: unknown[];
   resource: DataResource<unknown[], unknown>;
+  watch: DataResourceWatcher<unknown[], unknown>;
 }
 
 interface PendingLoad<T> {
-  controller: AbortController;
+  controller: AbortController | null;
   promise: Promise<DataRefreshResult<T>>;
   resolve: (result: DataRefreshResult<T>) => void;
   // A push-only resource's first read waits on its watch instead of a loader.
@@ -160,11 +163,6 @@ interface NormalizedKey {
 interface EncodePath {
   root: string;
   segments: Array<string | number>;
-}
-
-interface LoadOptions<Lane> {
-  lane: Lane;
-  refresh: boolean;
 }
 
 // Why an in-flight load was aborted: "superseded" by a newer load, the store was
@@ -233,7 +231,7 @@ export function createDataStore(
 ): FigDataStoreController {
   const state: DataStoreControllerState = { host: null };
   const store = createRendererDataStore<object, unknown>({
-    getLane: () => (state.host === null ? null : state.host.getLane()),
+    getLane: () => state.host?.getLane() ?? null,
     schedule: (owner, lane) => state.host?.schedule(owner, lane),
     get watchSources() {
       return state.host?.watchSources === true;
@@ -280,43 +278,31 @@ export function attachDataStore(
   return controller as unknown as DataStore;
 }
 
-/** Creates renderer data store. */
-export function createRendererDataStore<Owner extends object, Lane>(
-  host: DataStoreHost<Owner, Lane>,
-): DataStore<Owner, Lane> {
-  return new DefaultDataStore(host);
-}
-
 /** Normalizes data resource key. */
 export function normalizeDataResourceKey(key: DataResourceKey): string {
   return normalizeKey(key).canonical;
 }
 
-class DefaultDataStore<Owner extends object, Lane> implements DataStore<
-  Owner,
-  Lane
-> {
-  private readonly entries = new Map<string, Entry<Owner, Lane>>();
+/** Creates renderer data store. */
+export function createRendererDataStore<Owner extends object, Lane>(
+  host: DataStoreHost<Owner, Lane>,
+): DataStore<Owner, Lane> {
+  const entryMap = new Map<string, Entry<Owner, Lane>>();
   // Keys whose transfer form a server stream promised to send later. Loads of
   // these park until the form arrives or the stream ends.
-  private readonly awaitedForms = new Set<string>();
-  private readonly inactiveRetentionMs: number;
-  private readonly ownerKeys = new WeakMap<object, Set<string>>();
-  private readonly preloadRetentionMs: number;
-  private disposed = false;
-  private pendingWatchReconciles: Set<Entry<Owner, Lane>> | null = null;
+  const awaitedForms = new Set<string>();
+  const inactiveRetentionMs =
+    host.inactiveRetentionMs ?? DEFAULT_INACTIVE_RETENTION_MS;
+  const ownerKeyMap = new WeakMap<object, Set<string>>();
+  const preloadRetentionMs =
+    host.preloadRetentionMs ?? DEFAULT_PRELOAD_RETENTION_MS;
+  let disposed = false;
+  let pendingWatchReconciles: Set<Entry<Owner, Lane>> | null = null;
 
-  constructor(readonly host: DataStoreHost<Owner, Lane>) {
-    this.inactiveRetentionMs =
-      host.inactiveRetentionMs ?? DEFAULT_INACTIVE_RETENTION_MS;
-    this.preloadRetentionMs =
-      host.preloadRetentionMs ?? DEFAULT_PRELOAD_RETENTION_MS;
-  }
-
-  areDataDependenciesConsistent(reads: FigDataReads): boolean {
+  function areDataDependenciesConsistent(reads: FigDataReads): boolean {
     for (const [key, snapshot] of reads) {
       if (snapshot === undefined) continue;
-      const entry = this.entries.get(key);
+      const entry = entryMap.get(key);
       if (
         entry === undefined ||
         !entryHasValue(entry) ||
@@ -327,130 +313,89 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
     return true;
   }
 
-  commitDataDependencies(
+  function commitDataDependencies(
     owner: Owner,
     previousOwner: object | null,
     reads?: FigDataReads,
   ): boolean {
     // Committed subscriptions retain keys, never the speculative values.
-    const nextKeys = reads === undefined ? null : new Set(reads.keys());
-    const ownerKeys = this.ownerKeys.get(owner) ?? null;
+    const nextKeys =
+      reads !== undefined && reads.size > 0 ? new Set(reads.keys()) : null;
+    const ownerKeys = ownerKeyMap.get(owner) ?? null;
     const previousOwnerKeys =
-      previousOwner === null
+      previousOwner === null || previousOwner === owner
         ? null
-        : (this.ownerKeys.get(previousOwner) ?? null);
+        : (ownerKeyMap.get(previousOwner) ?? null);
 
-    if (
-      (nextKeys === null || nextKeys.size === 0) &&
-      ownerKeys === null &&
-      previousOwnerKeys === null
-    ) {
+    if (nextKeys === null && ownerKeys === null && previousOwnerKeys === null) {
       return true;
     }
 
-    // Capture the entries this fiber's generations subscribed to before the
-    // delete, then abort any that end up with no retainer once the new owner has
-    // re-subscribed. Keys the owner still reads keep at least one subscriber, so
-    // only genuinely dropped keys are orphaned.
-    let orphanCandidates: Set<Entry<Owner, Lane>> | null = null;
-    orphanCandidates = this.collectSubscribedEntries(
-      ownerKeys,
-      orphanCandidates,
-    );
-    orphanCandidates = this.collectSubscribedEntries(
-      previousOwnerKeys,
-      orphanCandidates,
-    );
+    if (previousOwnerKeys !== null) ownerKeyMap.delete(previousOwner!);
+    if (nextKeys !== null) ownerKeyMap.set(owner, nextKeys);
+    else if (ownerKeys !== null) ownerKeyMap.delete(owner);
 
-    this.deleteDataOwner(owner, nextKeys);
-    if (previousOwner !== null) this.deleteDataOwner(previousOwner, nextKeys);
-
-    if (nextKeys !== null && nextKeys.size > 0) {
-      this.ownerKeys.set(owner, nextKeys);
-
+    // Install additions and transfer retained keys before releasing drops so
+    // retained entries never dip to zero subscribers and reentrant cleanup
+    // sees the new subscriptions already live.
+    if (nextKeys !== null) {
       for (const key of nextKeys) {
-        const entry = this.entries.get(key);
-        if (entry !== undefined) {
-          this.clearInactiveTimer(entry);
-          entry.subscribers.add(owner);
-          // The committed subscription replaces the uncommitted hold.
-          if (reads !== undefined) entry.retainers?.delete(reads);
-          this.notifyEntryChange(entry);
+        const entry = entryMap.get(key);
+        if (entry === undefined) continue;
+        const sizeBefore = entry.subscribers.size;
+        clearInactiveTimer(entry);
+        entry.subscribers.add(owner);
+        if (previousOwnerKeys !== null) {
+          entry.subscribers.delete(previousOwner as Owner);
+        }
+        // The committed subscription replaces the uncommitted hold.
+        entry.retainers?.delete(reads!);
+        const changed = entry.subscribers.size !== sizeBefore;
+        if (changed) notifyEntryChange(entry);
+        if (changed || entry.watchController === null) {
+          scheduleWatchReconcile(entry);
         }
       }
     }
 
-    if (orphanCandidates !== null) {
-      for (const entry of orphanCandidates) this.abortOrphanedLoad(entry);
-    }
-    if (nextKeys !== null) {
-      for (const key of nextKeys) {
-        const entry = this.entries.get(key);
-        if (entry !== undefined) this.scheduleWatchReconcile(entry);
+    let dropped: Set<Entry<Owner, Lane>> | null = null;
+    for (const [keys, subscriber] of [
+      [ownerKeys, owner],
+      [previousOwnerKeys, previousOwner as Owner],
+    ] as const) {
+      if (keys === null) continue;
+      for (const key of keys) {
+        if (nextKeys?.has(key) === true) continue;
+        const entry = entryMap.get(key);
+        if (entry?.subscribers.delete(subscriber) === true) {
+          (dropped ??= new Set()).add(entry);
+        }
       }
     }
+
+    if (dropped !== null) {
+      for (const entry of dropped) {
+        notifyEntryChange(entry);
+        scheduleInactiveCleanup(entry);
+        scheduleWatchReconcile(entry);
+      }
+      for (const entry of dropped) abortOrphanedLoad(entry);
+    }
+
     // Cleanup and subscription callbacks can change an entry before this owner
     // subscribes. Check after installing every subscription so no notification
     // can fall between the catch-up check and subscription establishment.
     const consistent =
-      reads === undefined || this.areDataDependenciesConsistent(reads);
+      reads === undefined || areDataDependenciesConsistent(reads);
     reads?.clear();
     return consistent;
   }
 
-  releaseDataOwner(owner: object): void {
-    // The genuine-deletion path (fiber unmount). Unlike deleteDataOwner, which
-    // is also used for transient commit churn, this aborts in-flight loads left
-    // with no retainer so an unmounted subtree does not keep fetching.
-    const orphanCandidates = this.collectSubscribedEntries(
-      this.ownerKeys.get(owner) ?? null,
-      null,
-    );
-    this.deleteDataOwner(owner);
-    if (orphanCandidates !== null) {
-      for (const entry of orphanCandidates) this.abortOrphanedLoad(entry);
-    }
+  function releaseDataOwner(owner: object): void {
+    commitDataDependencies(owner as Owner, null);
   }
 
-  deleteDataOwner(
-    owner: object,
-    retainedKeys: ReadonlySet<string> | null = null,
-  ): void {
-    const keys = this.ownerKeys.get(owner);
-    if (keys === undefined) return;
-
-    this.ownerKeys.delete(owner);
-    for (const key of keys) {
-      const entry = this.entries.get(key);
-      if (entry === undefined) continue;
-
-      entry.subscribers.delete(owner as Owner);
-      this.notifyEntryChange(entry);
-      if (retainedKeys?.has(key) !== true) {
-        this.scheduleInactiveCleanup(entry);
-        this.scheduleWatchReconcile(entry);
-      }
-    }
-  }
-
-  private collectSubscribedEntries(
-    keys: ReadonlySet<string> | null,
-    into: Set<Entry<Owner, Lane>> | null,
-  ): Set<Entry<Owner, Lane>> | null {
-    if (keys === null) return into;
-
-    for (const key of keys) {
-      const entry = this.entries.get(key);
-      if (entry !== undefined) {
-        into ??= new Set();
-        into.add(entry);
-      }
-    }
-
-    return into;
-  }
-
-  private abortOrphanedLoad(entry: Entry<Owner, Lane>): void {
+  function abortOrphanedLoad(entry: Entry<Owner, Lane>): void {
     // Only a value-less in-flight load (a cache-miss "pending" entry) with no
     // committed subscriber and no preload retainer is safe to drop: it has no
     // value to lose, and any reader of such a key suspends rather than commits,
@@ -459,8 +404,8 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
     // refresh settles into the normal inactive-retention path. Evicting those
     // would discard a live value or strand a sibling that read it without
     // suspending.
-    if (this.entries.get(entry.canonicalKey) !== entry) return;
     if (
+      !hasEntry(entry) ||
       isHeld(entry) ||
       entry.preloadTimer !== null ||
       entry.pending === null ||
@@ -469,12 +414,12 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       return;
     }
 
-    this.evictEntry(entry, "evicted");
+    evictEntry(entry, "evicted");
   }
 
-  dispose(): void {
-    this.disposed = true;
-    this.awaitedForms.clear();
+  function dispose(): void {
+    disposed = true;
+    awaitedForms.clear();
 
     // Disposal retires live values (closing a client empties it), but a server
     // render's getData() may run after its stream closes. Freeze each transfer
@@ -482,7 +427,7 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
     // that throws leaves its entry unfrozen; cleanup still runs, and the
     // first such error is rethrown after it.
     let failure: { error: unknown } | undefined;
-    for (const entry of this.entries.values()) {
+    for (const entry of entryMap.values()) {
       try {
         const transferred = transferValue(entry);
         if (transferred === undefined) continue;
@@ -493,36 +438,35 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       }
     }
 
-    for (const entry of this.entries.values()) {
-      this.clearInactiveTimer(entry);
-      this.clearPreloadTimer(entry);
-      this.abortEntryGenerations(entry, "store-disposed");
-      this.notifyEntryChange(entry);
+    for (const entry of entryMap.values()) {
+      clearTimers(entry);
+      abortEntryGenerations(entry, "store-disposed");
+      notifyEntryChange(entry);
     }
     if (failure !== undefined) throw failure.error;
   }
 
-  hydrate(entries: readonly FigDataHydrationEntry[]): void {
-    this.hydrateEntries(entries, true);
+  function hydrate(entries: readonly FigDataHydrationEntry[]): void {
+    hydrateEntries(entries, true);
   }
 
-  hydrateMissing(entries: readonly FigDataHydrationEntry[]): void {
-    this.hydrateEntries(entries, false);
+  function hydrateMissing(entries: readonly FigDataHydrationEntry[]): void {
+    hydrateEntries(entries, false);
   }
 
-  private hydrateEntries(
+  function hydrateEntries(
     entries: readonly FigDataHydrationEntry[],
     replaceValues: boolean,
   ): void {
-    if (this.disposed) return;
+    if (disposed) return;
 
     for (const hydrated of entries) {
       // Retiring an earlier entry can dispose the store through an abort listener.
-      if (this.disposed) return;
+      if (disposed) return;
       const normalized = normalizeKey(hydrated.key);
       const storeKey = normalized.canonical;
-      const current = this.entries.get(storeKey);
-      this.awaitedForms.delete(storeKey);
+      const current = entryMap.get(storeKey);
+      awaitedForms.delete(storeKey);
 
       if (current !== undefined) {
         // A load parked for this form takes it as its seed.
@@ -532,12 +476,12 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
           continue;
         }
         if (replaceValues || !entryHasValue(current)) {
-          this.hydrateEntry(current, normalized.key, hydrated.value, true);
+          hydrateEntry(current, normalized.key, hydrated.value, true);
         }
         continue;
       }
 
-      const entry = this.createEntry(
+      const entry = createEntry<Owner, Lane>(
         normalized,
         null,
         null,
@@ -545,16 +489,16 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
         hydrated.value,
       );
       entry.transferred = true;
-      this.entries.set(storeKey, entry);
-      this.notifyEntryChange(entry);
+      entryMap.set(storeKey, entry);
+      notifyEntryChange(entry);
     }
   }
 
-  awaitTransferForms(keys: readonly DataResourceKey[]): void {
-    if (this.disposed) return;
+  function awaitTransferForms(keys: readonly DataResourceKey[]): void {
+    if (disposed) return;
     for (const key of keys) {
       const canonical = normalizeKey(key).canonical;
-      const entry = this.entries.get(canonical);
+      const entry = entryMap.get(canonical);
       // A value or a load already under way does not wait for the form.
       if (
         entry !== undefined &&
@@ -562,50 +506,50 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       ) {
         continue;
       }
-      this.awaitedForms.add(canonical);
+      awaitedForms.add(canonical);
     }
   }
 
-  releaseTransferForms(): void {
-    const keys = [...this.awaitedForms];
-    this.awaitedForms.clear();
+  function releaseTransferForms(): void {
+    const keys = [...awaitedForms];
+    awaitedForms.clear();
     for (const key of keys) {
-      const entry = this.entries.get(key);
+      const entry = entryMap.get(key);
       if (entry !== undefined) runParkedLoad(entry);
     }
   }
 
-  snapshot(): FigDataHydrationEntry[] {
-    return this.snapshotKeys(this.entries.keys());
+  function snapshot(): FigDataHydrationEntry[] {
+    return snapshotKeys(entryMap.keys());
   }
 
-  snapshotKeys(
+  function snapshotKeys(
     canonicalKeys: Iterable<string>,
     deferred?: FigDataHydrationEntry[],
   ): FigDataHydrationEntry[] {
     const entries: FigDataHydrationEntry[] = [];
-    this.collectSnapshot(canonicalKeys, entries, deferred ?? entries);
+    collectSnapshot(canonicalKeys, entries, deferred ?? entries);
     return entries;
   }
 
-  snapshotDependencies(
+  function snapshotDependencies(
     canonicalKeys: Iterable<string>,
   ): FigDataHydrationEntry[] {
     const dependencies: FigDataHydrationEntry[] = [];
-    this.collectSnapshot(canonicalKeys, null, dependencies);
+    collectSnapshot(canonicalKeys, null, dependencies);
     return dependencies;
   }
 
   // Transfers the requested entries into `requestedRows` (none when null)
   // and their opted-in dependencies into `dependencyRows`.
-  private collectSnapshot(
+  function collectSnapshot(
     canonicalKeys: Iterable<string>,
     requestedRows: FigDataHydrationEntry[] | null,
     dependencyRows: FigDataHydrationEntry[],
   ): void {
     // A load's ensured entries are retained by its generation's signal.
     const sources = new Map<object, Entry<Owner, Lane>[]>();
-    for (const entry of this.entries.values()) {
+    for (const entry of entryMap.values()) {
       for (const retainer of entry.retainers ?? []) {
         const retained = sources.get(retainer);
         if (retained === undefined) sources.set(retainer, [entry]);
@@ -631,111 +575,130 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       if (transferred === undefined) return;
       rows.push({ key: entry.key, value: transferred.value });
     };
-    for (const key of requested) visit(this.entries.get(key));
+    for (const key of requested) visit(entryMap.get(key));
   }
 
-  inspectDataEntries(): DataStoreEntrySnapshot[] {
-    return Array.from(this.entries.values(), (entry) =>
-      this.snapshotEntry(entry),
-    );
+  function inspectDataEntries(): DataStoreEntrySnapshot[] {
+    return Array.from(entryMap.values(), snapshotEntry);
   }
 
-  inspectDataDependencyCanonicalKeys(owner: object): string[] {
+  function inspectDataDependencyCanonicalKeys(owner: object): string[] {
     // Inspection surface only (devtools snapshots are dev-gated); returns
     // empty in prod even though ownerKeys is populated there.
     if (!__DEV__) return [];
 
-    const keys = this.ownerKeys.get(owner);
+    const keys = ownerKeyMap.get(owner);
     if (keys === undefined) return [];
 
     const dependencies: string[] = [];
     for (const key of keys) {
-      const entry = this.entries.get(key);
+      const entry = entryMap.get(key);
       if (entry !== undefined) dependencies.push(entry.canonicalKey);
     }
     return dependencies;
   }
 
-  invalidateData<TArgs extends unknown[], TValue>(
+  function invalidateData<TArgs extends unknown[], TValue>(
     resource: DataResource<TArgs, TValue>,
     ...args: TArgs
   ): void {
-    if (this.disposed) return;
+    if (disposed) return;
 
-    const entry = this.entryFor(resource, args, false);
-    if (entry === null) return;
-
-    this.invalidateEntry(entry, this.host.getLane());
+    const entry = entryFor(resource, args, false);
+    if (entry !== null) invalidateEntry(entry);
   }
 
-  invalidateDataError(error: unknown): boolean {
-    if (this.disposed) return false;
+  function invalidateDataError(error: unknown): boolean {
+    if (disposed) return false;
 
     const keys = dataResourceKeysForError(error);
-    if (keys === undefined || keys.length === 0) return false;
+    if (keys === undefined) return false;
 
     const entries: Entry<Owner, Lane>[] = [];
     for (const key of keys) {
-      const entry = this.entryForKey(key);
+      const entry = entryForKey(key);
       if (entry !== null) entries.push(entry);
     }
 
-    this.invalidateEntries(entries, error);
+    invalidateEntries(entries, error);
     return true;
   }
 
-  invalidateDataKey(key: DataResourceKey): void {
-    if (this.disposed) return;
+  function invalidateDataKey(key: DataResourceKey): void {
+    if (disposed) return;
 
-    const entry = this.entryForKey(key);
-    if (entry === null) return;
-
-    this.invalidateEntry(entry, this.host.getLane());
+    const entry = entryForKey(key);
+    if (entry !== null) invalidateEntry(entry);
   }
 
-  invalidateDataPrefix(prefix: DataResourceKey): void {
-    if (this.disposed) return;
+  function invalidateDataPrefix(prefix: DataResourceKey): void {
+    if (disposed) return;
 
     const prefixCanonical = normalizeKey(prefix).canonical;
     const entries: Entry<Owner, Lane>[] = [];
-    for (const entry of this.entries.values()) {
+    for (const entry of entryMap.values()) {
       if (canonicalKeyStartsWith(entry.canonicalKey, prefixCanonical)) {
         entries.push(entry);
       }
     }
 
-    this.invalidateEntries(entries);
+    invalidateEntries(entries);
   }
 
-  ensureData<TArgs extends unknown[], TValue>(
+  function ensureData<TArgs extends unknown[], TValue>(
     resource: DataResource<TArgs, TValue>,
     ...args: TArgs
   ): Promise<TValue> {
-    return this.ensureDataUntil(resource, args, undefined);
+    return ensureDataUntil(resource, args, undefined);
   }
 
   // `until` scopes one caller's wait: when it aborts, that caller stops
   // waiting and releases its retainer. The load or watch it waited on keeps
   // running for any other caller or reader.
-  private async ensureDataUntil<TArgs extends unknown[], TValue>(
+  async function ensureDataUntil<TArgs extends unknown[], TValue>(
     resource: DataResource<TArgs, TValue>,
     args: TArgs,
     until: AbortSignal | undefined,
   ): Promise<TValue> {
     for (;;) {
       if (until?.aborted === true) throw until.reason;
-      if (this.disposed) {
+      if (disposed) {
         throw new Error(
           "ensureData() requires a live data store; this store was disposed.",
         );
       }
 
-      const entry = this.entryFor(resource, args, true);
-      this.clearInactiveTimer(entry);
-      this.retainPreload(entry);
+      const entry = entryFor(resource, args, true, until);
+      // Reentrant onEntryChange callbacks inside entryFor may have
+      // synchronously retired `until` or disposed the store.
+      if (until !== undefined && isAborted(until)) {
+        if (
+          hasEntry(entry) &&
+          entry.status === "pending" &&
+          entry.pending === null &&
+          entry.seed === null &&
+          !entry.transferred &&
+          entry.parkedLoad === null &&
+          !isHeld(entry) &&
+          entry.preloadTimer === null
+        ) {
+          evictEntry(entry, "evicted");
+        }
+        throw until.reason;
+      }
+      if (disposed) continue;
+      clearInactiveTimer(entry);
+      retainPreload(entry);
+      if (until !== undefined) {
+        // A cached or hydrated entry returns at once, so acquiring the
+        // signal-owned hold must itself restart a push-only watch the hold wants.
+        recordWatchSource(entry, resource, args);
+        retainForSignal(entry, until);
+        scheduleWatchReconcile(entry);
+      }
 
       if (entryHasValue(entry)) {
-        this.revalidateIfStale(entry, resource, args);
+        revalidateIfStale(entry, resource, args);
         return entry.value as TValue;
       }
 
@@ -744,26 +707,16 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       const retainer = {};
       (entry.retainers ??= new Set()).add(retainer);
       try {
-        this.recordWatchSource(entry, resource, args);
-        let settled: Promise<unknown>;
-        if (entry.pending !== null) {
-          settled = entry.pending.promise;
-        } else if (this.waitsOnWatch(resource)) {
-          settled = this.beginWatchPending(entry).promise;
-        } else {
-          settled = this.startLoad(entry, resource, args, {
-            lane: this.host.getLane(),
-            refresh: false,
-          });
-        }
+        recordWatchSource(entry, resource, args);
+        const settled = startPending(entry, resource, args);
         await (until === undefined ? settled : untilAborted(settled, until));
       } finally {
         entry.retainers?.delete(retainer);
         // Hand retention back to the normal preload window so a reader
         // (the route component about to render) can still claim the entry.
-        if (this.entries.get(entry.canonicalKey) === entry) {
-          this.retainPreload(entry);
-          this.scheduleWatchReconcile(entry);
+        if (hasEntry(entry)) {
+          retainPreload(entry);
+          scheduleWatchReconcile(entry);
         }
       }
       // Loop and re-inspect the entry rather than trusting this load's
@@ -772,32 +725,28 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
     }
   }
 
-  preloadData<TArgs extends unknown[], TValue>(
+  function preloadData<TArgs extends unknown[], TValue>(
     resource: DataResource<TArgs, TValue>,
     ...args: TArgs
   ): void {
-    if (this.disposed || resource.load === undefined) return;
+    if (disposed || resource.load === undefined) return;
 
-    const entry = this.entryFor(resource, args, true);
-    this.clearInactiveTimer(entry);
-    this.retainPreload(entry);
+    const entry = entryFor(resource, args, true);
+    clearInactiveTimer(entry);
+    retainPreload(entry);
     if (entry.pending !== null) return;
     if (entry.status === "fulfilled" && !entry.stale) return;
 
-    void this.startLoad(entry, resource, args, {
-      lane: this.host.getLane(),
-      refresh: entry.status === "fulfilled",
-    });
+    void startLoad(entry, resource, args, host.getLane());
   }
 
-  readData<TArgs extends unknown[], TValue>(
+  function readData<TArgs extends unknown[], TValue>(
     resource: DataResource<TArgs, TValue>,
     args: TArgs,
     reads?: FigDataReads,
   ): TValue {
-    const entry = this.entryFor(resource, args, true);
-    this.clearInactiveTimer(entry);
-    this.clearPreloadTimer(entry);
+    const entry = entryFor(resource, args, true);
+    clearTimers(entry);
     // A render's read set holds the entry until its attempt commits, which
     // swaps the hold for a subscription, or is discarded, which releases the
     // hold and re-arms cleanup.
@@ -805,41 +754,38 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
     // A read that throws still establishes a dependency, but has no snapshot.
     if (reads !== undefined && !reads.has(entry.canonicalKey))
       reads.set(entry.canonicalKey, undefined);
-    this.recordWatchSource(entry, resource, args);
-    this.revalidateIfStale(entry, resource, args);
+    recordWatchSource(entry, resource, args);
+    revalidateIfStale(entry, resource, args);
 
     if (entry.status === "pending" && entry.pending === null) {
       const seeded = __DEV__ && entry.seed !== null;
-      if (this.waitsOnWatch(resource)) {
-        this.beginWatchPending(entry);
-      } else {
-        void this.startLoad(entry, resource, args, {
-          lane: this.host.getLane(),
-          refresh: false,
-        });
-      }
+      void startPending(entry, resource, args);
       // A transfer form exists so the live value can be rebuilt without
       // waiting; a load that returns a promise for it suspends the read
       // (and, while hydrating, that boundary's hydration) for no reason.
-      if (seeded && loaderReturnedThenable(entry)) {
+      if (
+        __DEV__ &&
+        seeded &&
+        (entry.pending as PendingLoad<TValue> | null)?.returnedThenable === true
+      ) {
         throw new Error(
           `Data resource "${entry.canonicalKey}" was read in render with a transferred value, but its load returned a promise for it. Return the value synchronously when \`transferred\` is set (a load declared \`async\` always returns a promise).`,
         );
       }
     }
 
-    const value = this.readCurrentValue<TValue>(entry);
+    const value = readCurrentValue<TValue>(entry);
     // Retain the first successful read, even if a later read changes or throws.
     if (reads !== undefined && reads.get(entry.canonicalKey) === undefined)
       reads.set(entry.canonicalKey, { value });
     return value;
   }
 
-  refreshData<TArgs extends unknown[], TValue>(
+  function refreshData<TArgs extends unknown[], TValue>(
     resource: DataResource<TArgs, TValue>,
     ...args: TArgs
   ): Promise<DataRefreshResult<TValue>> {
-    if (this.disposed) {
+    if (disposed) {
       return Promise.resolve({
         reason: "store-disposed",
         staleValue: undefined,
@@ -848,30 +794,27 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
     }
 
     if (resource.load === undefined) {
-      const entry = this.entryFor(resource, args, false);
+      const entry = entryFor(resource, args, false);
       if (entry === null) {
         return Promise.resolve(unsupportedRefreshResult<TValue>());
       }
 
-      this.clearInactiveTimer(entry);
+      clearInactiveTimer(entry);
       return Promise.resolve(unsupportedRefreshResult<TValue>(entry));
     }
 
-    const entry = this.entryFor(resource, args, true);
-    this.clearInactiveTimer(entry);
+    const entry = entryFor(resource, args, true);
+    clearInactiveTimer(entry);
 
     if (entry.pending !== null && entry.status !== "refreshing") {
       return entry.pending.promise as Promise<DataRefreshResult<TValue>>;
     }
 
-    return this.startLoad(entry, resource, args, {
-      lane: this.host.getLane(),
-      refresh: entry.status === "fulfilled" || entry.status === "refreshing",
-    });
+    return startLoad(entry, resource, args, host.getLane());
   }
 
-  run<T>(callback: () => T): T {
-    const previousStore = setCurrentDataStore(this);
+  function run<T>(callback: () => T): T {
+    const previousStore = setCurrentDataStore(store);
     try {
       return callback();
     } finally {
@@ -879,46 +822,44 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
     }
   }
 
-  private entryFor<TArgs extends unknown[], TValue>(
+  function entryFor<TArgs extends unknown[], TValue>(
     resource: DataResource<TArgs, TValue>,
     args: TArgs,
     create: true,
+    until?: AbortSignal,
   ): Entry<Owner, Lane>;
-  private entryFor<TArgs extends unknown[], TValue>(
+  function entryFor<TArgs extends unknown[], TValue>(
     resource: DataResource<TArgs, TValue>,
     args: TArgs,
     create: false,
   ): Entry<Owner, Lane> | null;
-  private entryFor<TArgs extends unknown[], TValue>(
+  function entryFor<TArgs extends unknown[], TValue>(
     resource: DataResource<TArgs, TValue>,
     args: TArgs,
     create: boolean,
+    until?: AbortSignal,
   ): Entry<Owner, Lane> | null {
     const normalized = normalizeKey(resource.key(...args));
+    until?.throwIfAborted();
     // The fingerprint feeds only the dev drift diagnostics below, so
     // production never pays for encoding the args on every read.
     const fingerprint = __DEV__ ? fingerprintFor(resource, args) : null;
     const key = normalized.canonical;
-    const current = this.entries.get(key);
+    const current = entryMap.get(key);
 
     if (current !== undefined) {
       if (resource.inactiveRetentionMs !== undefined)
         current.inactiveRetentionMs = resource.inactiveRetentionMs;
       if (__DEV__) {
-        diagnoseEntryDrift(
-          current,
-          resource,
-          normalized.canonical,
-          fingerprint,
-        );
+        diagnoseEntryDrift(current, resource, key, fingerprint);
       }
-      this.adoptResource(current, resource);
+      adoptResource(current, resource);
       return current;
     }
 
     if (!create) return null;
 
-    const entry = this.createEntry(
+    const entry = createEntry<Owner, Lane>(
       normalized,
       resource as DataResource<unknown[], unknown>,
       fingerprint,
@@ -928,14 +869,14 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
     entry.inactiveRetentionMs = resource.inactiveRetentionMs;
     // A disposed store is terminal: hand back a transient entry but never
     // register it, so post-dispose reads cannot resurrect the cache.
-    if (this.disposed) return entry;
+    if (disposed) return entry;
 
-    this.entries.set(key, entry);
-    this.notifyEntryChange(entry);
+    entryMap.set(key, entry);
+    notifyEntryChange(entry);
     return entry;
   }
 
-  private revalidateIfStale<TArgs extends unknown[], TValue>(
+  function revalidateIfStale<TArgs extends unknown[], TValue>(
     entry: Entry<Owner, Lane>,
     resource: DataResource<TArgs, TValue>,
     args: TArgs,
@@ -944,7 +885,7 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       entry.status !== "fulfilled" ||
       !entry.stale ||
       entry.pending !== null ||
-      entry.refreshFailed ||
+      entry.refreshFailure !== null ||
       resource.load === undefined
     ) {
       return;
@@ -952,94 +893,33 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
 
     // Serve the stale value and revalidate in the background. A recorded
     // refreshError blocks retries until an explicit invalidate/refresh.
-    void this.startLoad(entry, resource, args, {
-      lane: this.host.getLane(),
-      refresh: true,
-    });
+    void startLoad(entry, resource, args, host.getLane());
   }
 
-  // Entries created by hydration meet their resource on first read, which
-  // names their transfer rule. A resource with a transfer function turns a
-  // hydrated transfer form into the seed of its next load, so its value comes
-  // from load alone.
-  private adoptResource<TArgs extends unknown[], TValue>(
-    entry: Entry<Owner, Lane>,
-    resource: DataResource<TArgs, TValue>,
-  ): void {
-    entry.resource ??= resource as DataResource<unknown[], unknown>;
-    if (
-      !entry.transferred ||
-      typeof resource.transfer !== "function" ||
-      resource.load === undefined ||
-      !entryHasValue(entry)
-    )
-      return;
-    entry.transferred = false;
-    entry.seed = { value: entry.value };
-    entry.value = undefined;
-    entry.status = "pending";
-  }
-
-  private entryForKey(key: DataResourceKey): Entry<Owner, Lane> | null {
+  function entryForKey(key: DataResourceKey): Entry<Owner, Lane> | null {
     const normalized = normalizeKey(key);
-    return this.entries.get(normalized.canonical) ?? null;
+    return entryMap.get(normalized.canonical) ?? null;
   }
 
-  private createEntry(
-    normalized: NormalizedKey,
-    resource: DataResource<unknown[], unknown> | null,
-    fingerprint: string | null,
-    status: FigDataEntryStatus,
-    value: unknown,
-  ): Entry<Owner, Lane> {
-    return {
-      canonicalKey: normalized.canonical,
-      retainers: null,
-      error: undefined,
-      fingerprint,
-      invalidationVersion: 0,
-      inactiveRetentionMs: undefined,
-      inactiveTimer: null,
-      transferred: false,
-      seed: null,
-      parkedLoad: null,
-      key: normalized.key,
-      lane: null,
-      pending: null,
-      preloadTimer: null,
-      refreshError: undefined,
-      refreshFailed: false,
-      resource,
-      stale: false,
-      status,
-      subscribers: new Set(),
-      value,
-      valueController: null,
-      valueErrors: new WeakSet(),
-      watchController: null,
-      watchSource: null,
-    };
-  }
-
-  private recordWatchSource<TArgs extends unknown[], TValue>(
+  function startPending<TArgs extends unknown[], TValue>(
     entry: Entry<Owner, Lane>,
     resource: DataResource<TArgs, TValue>,
     args: TArgs,
-  ): void {
-    if (resource.watch === undefined || entry.watchSource !== null) return;
-    entry.watchSource = {
-      args,
-      resource: resource as DataResource<unknown[], unknown>,
-    };
+  ): Promise<unknown> {
+    if (entry.pending !== null) return entry.pending.promise;
+    if (waitsOnWatch(resource)) {
+      return beginWatchPending(entry).promise;
+    }
+    return startLoad(entry, resource, args, host.getLane());
   }
 
-  private waitsOnWatch<TArgs extends unknown[], TValue>(
+  function waitsOnWatch<TArgs extends unknown[], TValue>(
     resource: DataResource<TArgs, TValue>,
   ): boolean {
     return (
       resource.load === undefined &&
       resource.watch !== undefined &&
-      this.host.watchSources === true
+      host.watchSources === true
     );
   }
 
@@ -1048,54 +928,35 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
   // watch open: the read set of the render in progress, the Suspense boundary
   // that took that read over, or an ensureData caller. When none remain, the
   // watch stops and the value-less entry evicts.
-  private beginWatchPending(entry: Entry<Owner, Lane>): PendingLoad<unknown> {
-    if (entry.pending !== null) return entry.pending;
-    const pending = createPendingLoad<unknown>(new AbortController());
+  function beginWatchPending(entry: Entry<Owner, Lane>): PendingLoad<unknown> {
+    const pending = createPendingLoad<unknown>(null);
     pending.watch = true;
     entry.pending = pending;
-    entry.status = "pending";
-    this.notifyEntryChange(entry);
-    this.scheduleWatchReconcile(entry);
+    notifyEntryChange(entry);
+    scheduleWatchReconcile(entry);
     return pending;
+  }
+
+  function retainForSignal(
+    entry: Entry<Owner, Lane>,
+    signal: AbortSignal,
+  ): void {
+    if (signal.aborted || entry.retainers?.has(signal)) return;
+    (entry.retainers ??= new Set()).add(signal);
+    signal.addEventListener("abort", () => releaseRetainer(entry, signal), {
+      once: true,
+    });
   }
 
   // The `data` handle given to a load or watch. Its ensureData retains the
   // ensured entry for as long as the calling generation lives, so a resource
   // derived from another (rows from an open database) keeps its source cached
   // while the derived value is visible or watched.
-  private dependentHandle(signal: AbortSignal): FigDataStoreHandle {
-    const retain = (entry: Entry<Owner, Lane>) => {
-      if (signal.aborted || entry.retainers?.has(signal)) return;
-      (entry.retainers ??= new Set()).add(signal);
-      this.clearInactiveTimer(entry);
-      signal.addEventListener(
-        "abort",
-        () => this.releaseRetainer(entry, signal),
-        { once: true },
-      );
-    };
+  function dependentHandle(signal: AbortSignal): FigDataStoreHandle {
     return {
-      ensureData: (resource, ...args) => {
-        if (signal.aborted) return Promise.reject(signal.reason);
-        if (!this.disposed) {
-          const entry = this.entryFor(resource, args, true);
-          // A cached or hydrated entry returns at once, so acquiring the
-          // hold must itself restart a push-only watch the hold now wants.
-          this.recordWatchSource(entry, resource, args);
-          retain(entry);
-          this.scheduleWatchReconcile(entry);
-        }
-        return this.ensureDataUntil(resource, args, signal);
-      },
-      hydrate: (entries) => this.hydrate(entries),
-      invalidateData: (resource, ...args) =>
-        this.invalidateData(resource, ...args),
-      invalidateDataError: (error) => this.invalidateDataError(error),
-      invalidateDataKey: (key) => this.invalidateDataKey(key),
-      invalidateDataPrefix: (prefix) => this.invalidateDataPrefix(prefix),
-      preloadData: (resource, ...args) => this.preloadData(resource, ...args),
-      refreshData: (resource, ...args) => this.refreshData(resource, ...args),
-      run: (callback) => this.run(callback),
+      ...publicHandle,
+      ensureData: (resource, ...args) =>
+        ensureDataUntil(resource, args, signal),
     };
   }
 
@@ -1103,41 +964,36 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
   // the generation that produced it, so streamed work inside it continues and
   // readers render nothing. It still counts as a successful update: failure
   // and staleness clear.
-  private keepEqualValue(entry: Entry<Owner, Lane>, stale: boolean): void {
-    entry.error = undefined;
-    entry.pending = null;
-    entry.refreshError = undefined;
-    entry.refreshFailed = false;
-    entry.stale = stale;
-    entry.status = "fulfilled";
-    this.notifyEntryChange(entry);
-    this.scheduleInactiveCleanup(entry);
+  function keepEqualValue(entry: Entry<Owner, Lane>, stale: boolean): void {
+    settleFulfilled(entry, stale);
+    notifyEntryChange(entry);
+    scheduleInactiveCleanup(entry);
   }
 
   // Watches start and stop from a microtask rather than inside commit or
   // cleanup: source code never runs mid-commit, and an unsubscribe followed by
   // a resubscribe in the same turn (owner churn) keeps the running watch.
-  private scheduleWatchReconcile(entry: Entry<Owner, Lane>): void {
+  function scheduleWatchReconcile(entry: Entry<Owner, Lane>): void {
     if (entry.watchSource === null && entry.watchController === null) return;
-    if (this.pendingWatchReconciles !== null) {
-      this.pendingWatchReconciles.add(entry);
+    if (pendingWatchReconciles !== null) {
+      pendingWatchReconciles.add(entry);
       return;
     }
     const entries = new Set([entry]);
-    this.pendingWatchReconciles = entries;
+    pendingWatchReconciles = entries;
     queueMicrotask(() => {
-      this.pendingWatchReconciles = null;
-      for (const pending of entries) this.reconcileWatch(pending);
+      pendingWatchReconciles = null;
+      for (const pending of entries) reconcileWatch(pending);
     });
   }
 
-  private wantsWatch(entry: Entry<Owner, Lane>): boolean {
+  function wantsWatch(entry: Entry<Owner, Lane>): boolean {
     const source = entry.watchSource;
     if (
       source === null ||
-      this.disposed ||
-      this.host.watchSources !== true ||
-      this.entries.get(entry.canonicalKey) !== entry
+      disposed ||
+      host.watchSources !== true ||
+      !hasEntry(entry)
     ) {
       return false;
     }
@@ -1147,79 +1003,73 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
     return source.resource.load === undefined && isHeld(entry);
   }
 
-  private reconcileWatch(entry: Entry<Owner, Lane>): void {
-    const wanted = this.wantsWatch(entry);
-    if (wanted && entry.watchController === null) this.startWatch(entry);
+  function reconcileWatch(entry: Entry<Owner, Lane>): void {
+    const wanted = wantsWatch(entry);
+    if (wanted && entry.watchController === null) startWatch(entry);
     else if (!wanted && entry.watchController !== null)
-      this.stopWatch(entry, "released");
+      stopWatch(entry, "released");
     // Nobody is waiting for a value that only this watch could deliver.
     if (!wanted && entry.pending?.watch === true && !isHeld(entry)) {
-      this.evictEntry(entry, "evicted");
+      evictEntry(entry, "evicted");
     }
   }
 
-  holdDataRead(reads: FigDataReads, canonicalKey: string): void {
+  function holdDataRead(reads: FigDataReads, canonicalKey: string): void {
     if (!reads.has(canonicalKey)) reads.set(canonicalKey, undefined);
-    const entry = this.entries.get(canonicalKey);
+    const entry = entryMap.get(canonicalKey);
     if (entry !== undefined) (entry.retainers ??= new Set()).add(reads);
   }
 
-  releaseDataReads(reads: FigDataReads): void {
+  function releaseDataReads(reads: FigDataReads): void {
     // Discarding a render is not cancellation: a preserved transition may
     // still await its load. Only committed owner release cancels orphaned loads.
     for (const key of reads.keys()) {
-      const entry = this.entries.get(key);
-      if (entry !== undefined) this.releaseRetainer(entry, reads);
+      const entry = entryMap.get(key);
+      if (entry !== undefined) releaseRetainer(entry, reads);
     }
   }
 
-  private releaseRetainer(entry: Entry<Owner, Lane>, owner: object): void {
-    if (
-      !entry.retainers?.delete(owner) ||
-      this.entries.get(entry.canonicalKey) !== entry
-    )
-      return;
-    this.scheduleInactiveCleanup(entry);
-    this.scheduleWatchReconcile(entry);
+  function releaseRetainer(entry: Entry<Owner, Lane>, owner: object): void {
+    if (!entry.retainers?.delete(owner) || !hasEntry(entry)) return;
+    scheduleInactiveCleanup(entry);
+    scheduleWatchReconcile(entry);
   }
 
-  private startWatch(entry: Entry<Owner, Lane>): void {
-    const source = entry.watchSource;
-    const watch = source?.resource.watch;
-    if (source === null || watch === undefined) return;
-
+  function startWatch(entry: Entry<Owner, Lane>): void {
+    const source = entry.watchSource!;
     const controller = new AbortController();
     entry.watchController = controller;
-    this.notifyEntryChange(entry);
-    const context = this.createWatchContext(entry, source, controller);
+    notifyEntryChange(entry);
+    const context = createWatchContext(entry, source, controller);
     try {
-      watch(...source.args, context);
+      source.watch(...source.args, context);
     } catch (error) {
       context.fail(error);
     }
   }
 
-  private stopWatch(entry: Entry<Owner, Lane>, reason: WatchAbortReason): void {
+  function stopWatch(
+    entry: Entry<Owner, Lane>,
+    reason: WatchAbortReason,
+  ): void {
     const controller = entry.watchController;
     if (controller === null) return;
     entry.watchController = null;
     // Nothing keeps the value current any more; the next read revalidates.
     if (reason === "released" && entryHasValue(entry)) entry.stale = true;
-    this.notifyEntryChange(entry);
+    notifyEntryChange(entry);
     controller.abort(reason);
   }
 
-  private createWatchContext(
+  function createWatchContext(
     entry: Entry<Owner, Lane>,
     source: WatchSource,
     controller: AbortController,
   ): DataResourceWatchContext<unknown> {
     const live = () =>
-      !this.disposed &&
-      !controller.signal.aborted &&
-      this.entries.get(entry.canonicalKey) === entry;
+      !disposed && !controller.signal.aborted && hasEntry(entry);
 
-    const data = this.dependentHandle(controller.signal);
+    const data = dependentHandle(controller.signal);
     return {
       data,
       signal: controller.signal,
@@ -1230,31 +1080,43 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
         // values can still participate in equality without being loaded.
         const hasTransferForm =
           entry.transferred && typeof source.resource.transfer === "function";
-        if (
-          !hasTransferForm &&
-          entryHasValue(entry) &&
-          equals(entry.value, value)
-        ) {
-          // Like any publish, this supersedes an in-flight refresh, but the
-          // visible generation stays authoritative.
-          const pending = entry.pending;
-          entry.invalidationVersion = 0;
-          entry.lane = null;
-          this.keepEqualValue(entry, false);
-          pending?.resolve(abortedRefreshResult(entry, "superseded"));
-          pending?.controller.abort("superseded");
-          return;
+        if (!hasTransferForm && entryHasValue(entry)) {
+          const previousPending = entry.pending;
+          const previousValue = entry.value;
+          const previousController = entry.valueController;
+          const equal = equals(previousValue, value);
+          // Revalidate after custom `equals` regardless of its return value:
+          // it may synchronously stop the watch, dispose the store, hydrate
+          // another value, or start a newer refresh.
+          if (
+            !live() ||
+            entry.pending !== previousPending ||
+            !entryHasValue(entry) ||
+            !Object.is(entry.value, previousValue) ||
+            entry.valueController !== previousController
+          ) {
+            return;
+          }
+          if (equal) {
+            // Like any publish, this supersedes an in-flight refresh, but the
+            // visible generation stays authoritative.
+            entry.invalidationVersion = 0;
+            entry.lane = null;
+            keepEqualValue(entry, false);
+            abortPending(entry, previousPending, "superseded");
+            return;
+          }
         }
-        this.hydrateEntry(entry, entry.key, value, false);
-        this.scheduleWatchReconcile(entry);
+        hydrateEntry(entry, entry.key, value, false);
+        scheduleWatchReconcile(entry);
       },
       fail: (error) => {
         if (!live()) return;
-        this.failWatchedEntry(entry, error);
+        failEntry(entry, error, entryHasValue(entry) ? null : entry.pending);
       },
       refresh: () => {
-        if (live()) return this.refreshData(source.resource, ...source.args);
-        const reason: AbortReason | "released" = this.disposed
+        if (live()) return refreshData(source.resource, ...source.args);
+        const reason: AbortReason | "released" = disposed
           ? "store-disposed"
           : controller.signal.reason === "released"
             ? "released"
@@ -1263,77 +1125,77 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       },
       invalidate: () => {
         if (!live()) return;
-        this.invalidateEntry(entry, this.host.getLane());
+        invalidateEntry(entry);
       },
     };
   }
 
-  private failWatchedEntry(entry: Entry<Owner, Lane>, error: unknown): void {
+  function failEntry(
+    entry: Entry<Owner, Lane>,
+    error: unknown,
+    pending: PendingLoad<unknown> | null,
+  ): void {
+    if (pending !== null) entry.pending = null;
     if (entryHasValue(entry)) {
-      // Same as a failed refresh: the value stays visible and reads do not
-      // retry on their own.
-      entry.refreshError = error;
-      entry.refreshFailed = true;
-      entry.stale = true;
-      this.publish(entry);
+      // A failed refresh or watch keeps the stale value visible and live.
+      recordRefreshFailure(entry, error);
+      pending?.resolve({
+        error,
+        staleValue: entry.value,
+        status: "rejected",
+      });
+      publish(entry);
+      pending?.controller?.abort(error);
       return;
     }
 
-    const pending = entry.pending;
-    entry.pending = null;
     entry.error = error;
     entry.status = "rejected";
     markDataResourceError(error, entry.key);
     pending?.resolve({ error, status: "rejected" });
-    this.publish(entry);
-    pending?.controller.abort(error);
+    publish(entry);
+    pending?.controller?.abort(error);
   }
 
   // Installs a value from outside a load: hydrated wire data (`transferred`:
   // possibly a transfer form) or a watch's locally published live value.
-  private hydrateEntry(
+  function hydrateEntry(
     entry: Entry<Owner, Lane>,
     key: DataResourceKey,
     value: unknown,
     transferred: boolean,
   ): void {
-    this.clearInactiveTimer(entry);
+    clearInactiveTimer(entry);
     const valueController = entry.valueController;
     const pending = entry.pending;
     entry.valueController = null;
-    entry.pending = null;
-    entry.error = undefined;
     // The hydrated value replaces whatever attributed hole errors the old
     // value carried; a boundary still holding one must not retire it.
     entry.valueErrors = new WeakSet();
     entry.invalidationVersion = 0;
     entry.key = key;
     entry.lane = null;
-    entry.refreshError = undefined;
-    entry.refreshFailed = false;
-    entry.stale = false;
-    entry.status = "fulfilled";
     entry.value = value;
     entry.transferred = transferred;
     entry.seed = null;
+    settleFulfilled(entry, false);
     pending?.resolve(abortedRefreshResult(entry, "superseded"));
-    this.publish(entry);
+    publish(entry);
     // Abort listeners may synchronously refresh this key. Publish the hydrated
     // generation first, and never overwrite a successor after calling them.
-    pending?.controller.abort("superseded");
+    pending?.controller?.abort("superseded");
     valueController?.abort("superseded");
   }
 
-  private startLoad<TArgs extends unknown[], TValue>(
+  function startLoad<TArgs extends unknown[], TValue>(
     entry: Entry<Owner, Lane>,
     resource: DataResource<TArgs, TValue>,
     args: TArgs,
-    options: LoadOptions<Lane>,
+    lane: Lane,
   ): Promise<DataRefreshResult<TValue>> {
-    const hadValue = entryHasValue(entry);
     const load = resource.load;
 
-    if (this.disposed) {
+    if (disposed) {
       return Promise.resolve(abortedRefreshResult(entry, "store-disposed"));
     }
 
@@ -1344,12 +1206,12 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       entry.error = error;
       entry.status = "rejected";
       markDataResourceError(error, entry.key);
-      this.notifyEntryChange(entry);
+      notifyEntryChange(entry);
       return Promise.resolve(unsupportedRefreshResult<TValue>(entry));
     }
 
-    if (this.awaitedForms.has(entry.canonicalKey)) {
-      return this.parkLoad(entry, resource, args, options);
+    if (awaitedForms.has(entry.canonicalKey)) {
+      return parkLoad(entry, resource, args, lane);
     }
 
     const previousPending = entry.pending;
@@ -1364,65 +1226,43 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
     const invalidationVersion = entry.invalidationVersion;
     const pending = createPendingLoad<TValue>(controller);
 
-    entry.lane = options.lane;
+    entry.lane = lane;
     entry.pending = pending as PendingLoad<unknown>;
-    entry.status = options.refresh && hadValue ? "refreshing" : "pending";
+    entry.status = entryHasValue(entry) ? "refreshing" : "pending";
     // Install the successor before retiring its predecessor: an abort listener
     // can start a newer refresh or dispose the store synchronously.
-    previousPending?.resolve(abortedRefreshResult(entry, "superseded"));
-    previousPending?.controller.abort("superseded");
-    this.notifyEntryChange(entry);
+    abortPending(entry, previousPending, "superseded");
+    notifyEntryChange(entry);
     if (controller.signal.aborted) return pending.promise;
 
-    let loaded: TValue | PromiseLike<TValue>;
-    let missingCapability: unknown;
-    let threw = false;
-    try {
-      loaded = load(
-        ...args,
-        this.createLoadContext(entry, controller, valueErrors),
-      );
-    } catch (error) {
-      if (isMissingCapability(error)) missingCapability = error;
-      loaded = Promise.reject(error);
-      threw = true;
-    }
-
-    const settleAborted = (): DataRefreshResult<TValue> => {
-      const result = abortedRefreshResult<TValue, Owner, Lane>(
-        entry,
-        "superseded",
-      );
-      pending.resolve(result);
-      return result;
-    };
-    const fulfill = (value: TValue): DataRefreshResult<TValue> => {
-      if (entry.pending !== pending || controller.signal.aborted) {
-        return settleAborted();
-      }
+    const fulfill = (value: TValue): void => {
+      if (entry.pending !== pending) return;
 
       const equals = resource.equals ?? Object.is;
       let equal: boolean;
       try {
         equal = entryHasValue(entry) && equals(entry.value as TValue, value);
       } catch (error) {
-        return reject(error);
+        reject(error);
+        return;
       }
+      // Custom `equals` may synchronously start a superseding refresh, hydrate
+      // over this entry, evict it, or dispose the store.
+      if (entry.pending !== pending) return;
       if (equal) {
         // An equal reload keeps the visible value, its identity, and the
         // generation that produced it; readers have nothing to re-render. The
         // new generation's value is discarded, so its background work stops.
-        this.keepEqualValue(
+        keepEqualValue(
           entry,
           entry.invalidationVersion !== invalidationVersion,
         );
-        const result: DataRefreshResult<TValue> = {
+        pending.resolve({
           status: "fulfilled",
           value: entry.value as TValue,
-        };
-        pending.resolve(result);
+        });
         controller.abort("superseded");
-        return result;
+        return;
       }
 
       const superseded = entry.valueController;
@@ -1430,67 +1270,31 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       // live for the background work still streaming into the value.
       entry.valueController = controller;
       entry.valueErrors = valueErrors;
-      entry.error = undefined;
-      entry.pending = null;
-      entry.refreshError = undefined;
-      entry.refreshFailed = false;
-      entry.stale = entry.invalidationVersion !== invalidationVersion;
-      entry.status = "fulfilled";
       entry.value = value;
       entry.transferred = false;
-      const result: DataRefreshResult<TValue> = { status: "fulfilled", value };
-      pending.resolve(result);
-      this.publish(entry);
+      settleFulfilled(entry, entry.invalidationVersion !== invalidationVersion);
+      pending.resolve({ status: "fulfilled", value });
+      publish(entry);
       // The predecessor loses authority only now that the successor's value
       // has published: subscribers re-render top-down onto the new tree in
       // the same pass, so the old generation's retired holes unmount before
       // their abort rejections could reach a mounted reader.
       superseded?.abort("superseded");
-      return result;
     };
-    const reject = (error: unknown): DataRefreshResult<TValue> => {
-      if (entry.pending !== pending || controller.signal.aborted) {
-        return settleAborted();
-      }
-
-      // A rejected load's generation never becomes authoritative; abort its
-      // signal so background work it started stops. The previous
-      // generation's valueController is deliberately untouched: a failed
-      // refresh keeps the stale value fully alive, live holes included.
-      entry.pending = null;
-
-      if (hadValue && entryHasValue(entry)) {
-        entry.refreshError = error;
-        entry.refreshFailed = true;
-        entry.stale = true;
-        entry.status = "fulfilled";
-        const result: DataRefreshResult<TValue> = {
-          error,
-          staleValue: entry.value as TValue,
-          status: "rejected",
-        };
-        pending.resolve(result);
-        this.publish(entry);
-        controller.abort(error);
-        return result;
-      }
-
-      entry.error = error;
-      entry.status = "rejected";
-      markDataResourceError(error, entry.key);
-      const result: DataRefreshResult<TValue> = { error, status: "rejected" };
-      pending.resolve(result);
-      this.publish(entry);
-      controller.abort(error);
-      return result;
+    const reject = (error: unknown): void => {
+      if (entry.pending !== pending) return;
+      failEntry(entry, error, pending as PendingLoad<unknown>);
     };
 
-    // A load that requires the browser before doing any work settles at once,
-    // so a server render leaves its boundary for the browser in the shell
-    // instead of streaming that decision later.
-    if (missingCapability !== undefined) {
-      void (loaded as Promise<TValue>).catch(() => undefined);
-      reject(missingCapability);
+    let loaded: TValue | PromiseLike<TValue>;
+    try {
+      loaded = load(...args, createLoadContext(entry, controller, valueErrors));
+    } catch (error) {
+      // A load that requires the browser before doing any work settles at once,
+      // so a server render leaves its boundary for the browser in the shell
+      // instead of streaming that decision later.
+      if (isMissingCapability(error)) reject(error);
+      else void Promise.resolve().then(() => reject(error));
       return pending.promise;
     }
 
@@ -1504,7 +1308,7 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
     }
 
     if (thenable) {
-      if (!threw) pending.returnedThenable = true;
+      if (__DEV__) pending.returnedThenable = true;
       void Promise.resolve(loaded).then(fulfill, reject);
     } else {
       fulfill(loaded as TValue);
@@ -1515,36 +1319,36 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
   // The server stream promised this key's transfer form. The load waits on a
   // placeholder until the form arrives, as its seed, or the stream ends; then
   // it starts and settles the placeholder with its result.
-  private parkLoad<TArgs extends unknown[], TValue>(
+  function parkLoad<TArgs extends unknown[], TValue>(
     entry: Entry<Owner, Lane>,
     resource: DataResource<TArgs, TValue>,
     args: TArgs,
-    options: LoadOptions<Lane>,
+    lane: Lane,
   ): Promise<DataRefreshResult<TValue>> {
     // Already parked: later requests share the placeholder.
     if (entry.pending !== null) {
       return entry.pending.promise as Promise<DataRefreshResult<TValue>>;
     }
-    const parked = createPendingLoad<TValue>(new AbortController());
+    const parked = createPendingLoad<TValue>(null);
     entry.pending = parked as PendingLoad<unknown>;
     entry.status = "pending";
     entry.parkedLoad = () => {
       // Evicted or disposed while parked.
       if (entry.pending !== parked) return;
       entry.pending = null;
-      void this.startLoad(entry, resource, args, options).then(parked.resolve);
+      void startLoad(entry, resource, args, lane).then(parked.resolve);
     };
-    this.notifyEntryChange(entry);
+    notifyEntryChange(entry);
     return parked.promise;
   }
 
-  private createLoadContext(
+  function createLoadContext(
     entry: Entry<Owner, Lane>,
     controller: AbortController,
     valueErrors: WeakSet<object>,
   ): DataResourceLoadContext {
     const context: DataResourceLoadContext = {
-      data: this.dependentHandle(controller.signal),
+      data: dependentHandle(controller.signal),
       signal: controller.signal,
       transferred: entry.seed?.value,
     };
@@ -1560,7 +1364,7 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
         // must not make their successor invalidatable by a stale error object;
         // the errors land in this generation's own set, which reaches the entry
         // only if this generation publishes.
-        if (this.disposed || controller.signal.aborted) return;
+        if (disposed || controller.signal.aborted) return;
         markDataResourceError(error, entry.key);
         if (isAttributableError(error)) valueErrors.add(error);
       },
@@ -1570,7 +1374,7 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
         // value keeps hydrating through a superseding refresh's window;
         // retired, evicted, and disposed decodes cannot mutate the store
         // (every retirement path aborts the signal).
-        if (this.disposed || controller.signal.aborted) return;
+        if (disposed || controller.signal.aborted) return;
 
         // The loading entry's own value comes from the loader's return, never
         // from a data row: hydrating its key here would supersede — and abort —
@@ -1588,29 +1392,29 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
           // Replacing an entry invokes its abort listeners synchronously. A
           // listener can retire this generation before the next row is applied.
           if (controller.signal.aborted) return;
-          this.hydrate([hydrated]);
+          hydrate([hydrated]);
         }
       },
     });
     return context;
   }
 
-  private publish(entry: Entry<Owner, Lane>): void {
-    this.notifyEntryChange(entry);
-    this.scheduleInactiveCleanup(entry);
+  function publish(entry: Entry<Owner, Lane>): void {
+    notifyEntryChange(entry);
+    scheduleInactiveCleanup(entry);
 
-    this.scheduleSubscribers(entry, entry.lane ?? this.host.getLane());
+    scheduleSubscribers(entry, entry.lane ?? host.getLane());
   }
 
-  private scheduleSubscribers(entry: Entry<Owner, Lane>, lane: Lane): void {
+  function scheduleSubscribers(entry: Entry<Owner, Lane>, lane: Lane): void {
     for (const subscriber of entry.subscribers) {
-      this.host.schedule(subscriber, lane);
+      host.schedule(subscriber, lane);
     }
   }
 
   // Terminal paths end every captured generation. Detach all of them before
   // invoking abort listeners so reentrant work cannot be cleared or aborted.
-  private abortEntryGenerations(
+  function abortEntryGenerations(
     entry: Entry<Owner, Lane>,
     reason: AbortReason,
   ): void {
@@ -1618,136 +1422,69 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
     const pending = entry.pending;
     entry.valueController = null;
     entry.pending = null;
-    pending?.resolve(abortedRefreshResult(entry, reason));
-    pending?.controller.abort(reason);
+    abortPending(entry, pending, reason);
     valueController?.abort(reason);
-    this.stopWatch(entry, reason);
+    stopWatch(entry, reason);
   }
 
-  private retainPreload(entry: Entry<Owner, Lane>): void {
-    this.clearPreloadTimer(entry);
-    if (this.disposed || !Number.isFinite(this.preloadRetentionMs)) return;
+  function retainPreload(entry: Entry<Owner, Lane>): void {
+    clearPreloadTimer(entry);
+    if (disposed || !Number.isFinite(preloadRetentionMs)) return;
 
     entry.preloadTimer = scheduleStoreTimer(
       () => {
         entry.preloadTimer = null;
         if (!isHeld(entry) && entry.pending !== null && !entryHasValue(entry)) {
-          this.evictEntry(entry, "evicted");
+          evictEntry(entry, "evicted");
           return;
         }
-        this.scheduleInactiveCleanup(entry);
+        scheduleInactiveCleanup(entry);
       },
-      Math.max(0, this.preloadRetentionMs),
+      Math.max(0, preloadRetentionMs),
     );
   }
 
-  private scheduleInactiveCleanup(entry: Entry<Owner, Lane>): void {
-    const retention = entry.inactiveRetentionMs ?? this.inactiveRetentionMs;
-    if (
-      this.disposed ||
-      isHeld(entry) ||
-      entry.pending !== null ||
-      entry.preloadTimer !== null ||
-      !Number.isFinite(retention)
-    ) {
-      return;
-    }
+  function scheduleInactiveCleanup(entry: Entry<Owner, Lane>): void {
+    const retention = entry.inactiveRetentionMs ?? inactiveRetentionMs;
+    if (disposed || isActive(entry) || !Number.isFinite(retention)) return;
 
-    this.clearInactiveTimer(entry);
+    clearInactiveTimer(entry);
     entry.inactiveTimer = scheduleStoreTimer(
       () => {
         entry.inactiveTimer = null;
-        if (
-          isHeld(entry) ||
-          entry.pending !== null ||
-          entry.preloadTimer !== null
-        ) {
-          return;
-        }
-        this.evictEntry(entry, "evicted");
+        if (!isActive(entry)) evictEntry(entry, "evicted");
       },
       Math.max(0, retention),
     );
   }
 
-  private evictEntry(entry: Entry<Owner, Lane>, reason: AbortReason): void {
-    if (this.entries.get(entry.canonicalKey) !== entry) return;
-
-    this.clearInactiveTimer(entry);
-    this.clearPreloadTimer(entry);
-    this.entries.delete(entry.canonicalKey);
-    this.abortEntryGenerations(entry, reason);
-    this.host.onEntryEvict?.(this.snapshotEntry(entry));
+  function hasEntry(entry: Entry<Owner, Lane>): boolean {
+    return entryMap.get(entry.canonicalKey) === entry;
   }
 
-  private clearInactiveTimer(entry: Entry<Owner, Lane>): void {
-    if (entry.inactiveTimer === null) return;
+  function evictEntry(entry: Entry<Owner, Lane>, reason: AbortReason): void {
+    if (!hasEntry(entry)) return;
 
-    clearTimeout(entry.inactiveTimer);
-    entry.inactiveTimer = null;
+    clearTimers(entry);
+    entryMap.delete(entry.canonicalKey);
+    abortEntryGenerations(entry, reason);
+    host.onEntryEvict?.(snapshotEntry(entry));
   }
 
-  private clearPreloadTimer(entry: Entry<Owner, Lane>): void {
-    if (entry.preloadTimer === null) return;
-
-    clearTimeout(entry.preloadTimer);
-    entry.preloadTimer = null;
+  function notifyEntryChange(entry: Entry<Owner, Lane>): void {
+    host.onEntryChange?.(snapshotEntry(entry));
   }
 
-  private notifyEntryChange(entry: Entry<Owner, Lane>): void {
-    this.host.onEntryChange?.(this.snapshotEntry(entry));
-  }
-
-  private snapshotEntry(entry: Entry<Owner, Lane>): DataStoreEntrySnapshot {
-    const hasValue = entryHasValue(entry);
-    return {
-      canonicalKey: entry.canonicalKey,
-      error: entry.status === "rejected" ? entry.error : undefined,
-      hasValue,
-      key: entry.key,
-      pending: entry.pending !== null,
-      refreshError: entry.refreshError,
-      stale: entry.stale,
-      status: entry.status,
-      subscriberCount: entry.subscribers.size,
-      value: hasValue ? entry.value : undefined,
-      ...(entry.watchController === null ? {} : { watching: true }),
-    };
-  }
-
-  private readCurrentValue<TValue>(entry: Entry<Owner, Lane>): TValue {
-    if (entryHasValue(entry)) {
-      return entry.value as TValue;
-    }
-
-    if (entry.status === "rejected") {
-      // A load that needs the browser leaves this read's Suspense boundary for
-      // the browser during server rendering. In a browser render, readBrowser
-      // is a no-op and the requirement surfaces as an ordinary error.
-      if (isMissingCapability(entry.error)) readBrowser(entry.error.reason);
-      throwDataResourceError(entry);
-    }
-
-    if (entry.pending === null) {
-      throw new Error(
-        `Data resource "${entry.canonicalKey}" has no pending load.`,
-      );
-    }
-
-    throw entry.pending.promise;
-  }
-
-  private invalidateEntry(
+  function invalidateEntry(
     entry: Entry<Owner, Lane>,
-    lane: Lane,
+    lane: Lane = host.getLane(),
     attributedError?: unknown,
   ): void {
     entry.invalidationVersion += 1;
     entry.stale = true;
     // Clearing the prior refresh failure re-enables auto-refresh-on-read; an
     // explicit invalidation is a fresh "this is stale, fetch again" intent.
-    entry.refreshError = undefined;
-    entry.refreshFailed = false;
+    entry.refreshFailure = null;
     let retiredController: AbortController | null = null;
     if (
       isAttributableError(attributedError) &&
@@ -1767,22 +1504,213 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       entry.error = undefined;
       entry.status = "pending";
     }
-    this.notifyEntryChange(entry);
-    this.scheduleSubscribers(entry, lane);
+    notifyEntryChange(entry);
+    scheduleSubscribers(entry, lane);
     retiredController?.abort(attributedError);
   }
 
-  private invalidateEntries(
+  function invalidateEntries(
     entries: readonly Entry<Owner, Lane>[],
     attributedError?: unknown,
   ): void {
     if (entries.length === 0) return;
 
-    const lane = this.host.getLane();
+    const lane = host.getLane();
     for (const entry of entries) {
-      this.invalidateEntry(entry, lane, attributedError);
+      invalidateEntry(entry, lane, attributedError);
     }
   }
+  const publicHandle: FigDataStoreHandle = {
+    ensureData,
+    hydrate,
+    invalidateData,
+    invalidateDataError,
+    invalidateDataKey,
+    invalidateDataPrefix,
+    preloadData,
+    refreshData,
+    run,
+  };
+  const store: DataStore<Owner, Lane> = {
+    ...publicHandle,
+    areDataDependenciesConsistent,
+    awaitTransferForms,
+    commitDataDependencies,
+    dispose,
+    holdDataRead,
+    host,
+    hydrateMissing,
+    inspectDataDependencyCanonicalKeys,
+    inspectDataEntries,
+    readData,
+    releaseDataOwner,
+    releaseDataReads,
+    releaseTransferForms,
+    snapshot,
+    snapshotDependencies,
+    snapshotKeys,
+  };
+  return store;
+}
+
+// Entries created by hydration meet their resource on first read, which
+// names their transfer rule. A resource with a transfer function turns a
+// hydrated transfer form into the seed of its next load, so its value comes
+// from load alone.
+function adoptResource<
+  Owner extends object,
+  Lane,
+  TArgs extends unknown[],
+  TValue,
+>(entry: Entry<Owner, Lane>, resource: DataResource<TArgs, TValue>): void {
+  entry.resource ??= resource as DataResource<unknown[], unknown>;
+  if (!entry.transferred || typeof resource.transfer !== "function") return;
+  entry.transferred = false;
+  entry.seed = { value: entry.value };
+  entry.value = undefined;
+  entry.status = "pending";
+}
+
+function createEntry<Owner extends object, Lane>(
+  normalized: NormalizedKey,
+  resource: DataResource<unknown[], unknown> | null,
+  fingerprint: string | null,
+  status: FigDataEntryStatus,
+  value: unknown,
+): Entry<Owner, Lane> {
+  return {
+    canonicalKey: normalized.canonical,
+    retainers: null,
+    error: undefined,
+    fingerprint,
+    invalidationVersion: 0,
+    inactiveRetentionMs: undefined,
+    inactiveTimer: null,
+    transferred: false,
+    seed: null,
+    parkedLoad: null,
+    key: normalized.key,
+    lane: null,
+    pending: null,
+    preloadTimer: null,
+    refreshFailure: null,
+    resource,
+    stale: false,
+    status,
+    subscribers: new Set(),
+    value,
+    valueController: null,
+    valueErrors: new WeakSet(),
+    watchController: null,
+    watchSource: null,
+  };
+}
+
+function recordWatchSource<
+  Owner extends object,
+  Lane,
+  TArgs extends unknown[],
+  TValue,
+>(
+  entry: Entry<Owner, Lane>,
+  resource: DataResource<TArgs, TValue>,
+  args: TArgs,
+): void {
+  if (resource.watch === undefined || entry.watchSource !== null) return;
+  entry.watchSource = {
+    args,
+    resource: resource as DataResource<unknown[], unknown>,
+    watch: resource.watch as DataResourceWatcher<unknown[], unknown>,
+  };
+}
+
+function settleFulfilled<Owner extends object, Lane>(
+  entry: Entry<Owner, Lane>,
+  stale: boolean,
+): void {
+  entry.error = undefined;
+  entry.pending = null;
+  entry.refreshFailure = null;
+  entry.stale = stale;
+  entry.status = "fulfilled";
+}
+
+function recordRefreshFailure<Owner extends object, Lane>(
+  entry: Entry<Owner, Lane>,
+  error: unknown,
+): void {
+  entry.refreshFailure = { error };
+  entry.stale = true;
+  // A watch failure may arrive while a refresh load is still in flight.
+  if (entry.pending === null) entry.status = "fulfilled";
+}
+
+function clearInactiveTimer<Owner extends object, Lane>(
+  entry: Entry<Owner, Lane>,
+): void {
+  if (entry.inactiveTimer === null) return;
+  clearTimeout(entry.inactiveTimer);
+  entry.inactiveTimer = null;
+}
+
+function clearPreloadTimer<Owner extends object, Lane>(
+  entry: Entry<Owner, Lane>,
+): void {
+  if (entry.preloadTimer === null) return;
+  clearTimeout(entry.preloadTimer);
+  entry.preloadTimer = null;
+}
+
+function clearTimers<Owner extends object, Lane>(
+  entry: Entry<Owner, Lane>,
+): void {
+  clearInactiveTimer(entry);
+  clearPreloadTimer(entry);
+}
+
+function snapshotEntry<Owner extends object, Lane>(
+  entry: Entry<Owner, Lane>,
+): DataStoreEntrySnapshot {
+  const hasValue = entryHasValue(entry);
+  return {
+    canonicalKey: entry.canonicalKey,
+    error: entry.status === "rejected" ? entry.error : undefined,
+    hasValue,
+    key: entry.key,
+    pending: entry.pending !== null,
+    refreshError: entry.refreshFailure?.error,
+    stale: entry.stale,
+    status: entry.status,
+    subscriberCount: entry.subscribers.size,
+    value: hasValue ? entry.value : undefined,
+    ...(entry.watchController === null ? {} : { watching: true }),
+  };
+}
+
+function readCurrentValue<
+  TValue,
+  Owner extends object = object,
+  Lane = unknown,
+>(entry: Entry<Owner, Lane>): TValue {
+  if (entryHasValue(entry)) {
+    return entry.value as TValue;
+  }
+
+  if (entry.status === "rejected") {
+    // A load that needs the browser leaves this read's Suspense boundary for
+    // the browser during server rendering. In a browser render, readBrowser
+    // is a no-op and the requirement surfaces as an ordinary error.
+    if (isMissingCapability(entry.error)) readBrowser(entry.error.reason);
+    throwDataResourceError(entry);
+  }
+
+  if (entry.pending === null) {
+    throw new Error(
+      `Data resource "${entry.canonicalKey}" has no pending load.`,
+    );
+  }
+
+  throw entry.pending.promise;
 }
 
 function normalizeKey(key: DataResourceKey): NormalizedKey {
@@ -1814,6 +1742,12 @@ function isHeld<Owner extends object, Lane>(
   entry: Entry<Owner, Lane>,
 ): boolean {
   return entry.subscribers.size > 0 || (entry.retainers?.size ?? 0) > 0;
+}
+
+function isActive<Owner extends object, Lane>(
+  entry: Entry<Owner, Lane>,
+): boolean {
+  return isHeld(entry) || entry.pending !== null || entry.preloadTimer !== null;
 }
 
 // What a snapshot carries for an entry, if anything: a hydrated transfer form
@@ -1848,6 +1782,20 @@ function throwDataResourceError<Owner extends object, Lane>(
 ): never {
   markDataResourceError(entry.error, entry.key);
   throw entry.error;
+}
+
+function isAborted(signal: AbortSignal): boolean {
+  return signal.aborted;
+}
+
+function abortPending<Owner extends object, Lane>(
+  entry: Entry<Owner, Lane>,
+  pending: PendingLoad<unknown> | null,
+  reason: AbortReason,
+): void {
+  if (pending === null) return;
+  pending.resolve(abortedRefreshResult(entry, reason));
+  pending.controller?.abort(reason);
 }
 
 function abortedRefreshResult<T, Owner extends object, Lane>(
@@ -1907,8 +1855,6 @@ function diagnoseEntryDrift<
   key: string,
   fingerprint: string | null,
 ): void {
-  if (!__DEV__) return;
-
   if (entry.resource !== null && entry.resource !== resource) {
     warn(`Data resource key ${key} was read by multiple resource definitions.`);
   }
@@ -2003,15 +1949,6 @@ function encodeValue(value: unknown, path: EncodePath): string {
   }
 }
 
-function isThenable<T>(value: T | PromiseLike<T>): value is PromiseLike<T> {
-  return (
-    (typeof value === "object" || typeof value === "function") &&
-    value !== null &&
-    "then" in value &&
-    typeof value.then === "function"
-  );
-}
-
 // Settles with `promise`, or rejects with the signal's reason as soon as it
 // aborts. The underlying work is not cancelled; only this wait ends.
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -2032,16 +1969,10 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-// Whether the entry's load in flight returned a promise. A loader that threw
-// synchronously also leaves a pending load until its rejection settles.
-function loaderReturnedThenable<Owner extends object, Lane>(
-  entry: Entry<Owner, Lane>,
-): boolean {
-  return entry.pending?.returnedThenable === true;
-}
-
-function createPendingLoad<T>(controller: AbortController): PendingLoad<T> {
-  let resolve: (result: DataRefreshResult<T>) => void = () => undefined;
+function createPendingLoad<T>(
+  controller: AbortController | null,
+): PendingLoad<T> {
+  let resolve!: (result: DataRefreshResult<T>) => void;
   const promise = new Promise<DataRefreshResult<T>>((settle) => {
     resolve = settle;
   });
@@ -2058,14 +1989,4 @@ function scheduleStoreTimer(callback: () => void, delay: number): TimerHandle {
   const unref = (timer as { unref?: () => void }).unref;
   if (unref !== undefined) unref.call(timer);
   return timer;
-}
-
-/** Runs with data store. */
-export function runWithDataStore<T>(store: FigDataStore, callback: () => T): T {
-  return store.run(callback);
-}
-
-/** Current data store. */
-export function currentDataStore(): FigDataStore {
-  return resolveCurrentDataStore();
 }

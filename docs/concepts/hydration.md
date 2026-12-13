@@ -26,7 +26,7 @@ Single-text host children hydrate as text fibers and keep that shape. Fig does n
 
 Clicks, key events, and pointer events targeting a dehydrated boundary are queued and replayed after that boundary hydrates. Capture listeners also let an interaction request hydration at the event's priority. If a native event fires during a commit (including mutation, binding, or layout callbacks), its hydration request is queued until that commit finishes; Fig never re-enters an active commit candidate. Synchronous hydration requests use the post-commit flush and preserve queued click/key/pointer replay. Events fired outside a commit still request synchronous hydration immediately. Deferred view-transition commits retain their existing capture scheduling rules.
 
-Once a root has no dehydrated Suspense boundaries, Fig removes those listeners and clears the selective-hydration callback.
+Once a root has no dehydrated Suspense boundaries, Fig removes those capture listeners while keeping the selective-hydration callback registered on the root. If revealing a dehydrated Activity later exposes new dehydrated Suspense boundaries, Fig reactivates those listeners before binding callbacks and effects run so interactions on the newly revealed content still queue and replay cleanly.
 
 To find the blocked boundary, Fig DOM walks outward from the event target and matches surrounding marker comments. A per-root map resolves a start marker to its live boundary.
 
@@ -43,6 +43,7 @@ Fig handles mismatch types differently:
 - Text mismatches recover by client-rendering the root and report through `onRecoverableError`. Without a root handler, Fig reports the error to the console.
 - Structural mismatches inside a dehydrated Suspense boundary normally recover only that boundary.
 - If that boundary contains a `Document`'s `<html>` element, recovery escalates to the root because a document cannot temporarily contain two document elements.
+- Mismatches inside a dehydrated `<Activity>` boundary recover by removing its stale template and client-rendering only that Activity boundary (preserving already-hydrated root and ancestor DOM) while reporting `recovery: "root"` in `RecoverableErrorInfo`.
 
 `unsafeHTML` is an opaque trusted subtree. Fig validates the client prop but does not compare or rewrite `innerHTML` during hydration because browser serialization is not stable across equivalent HTML.
 

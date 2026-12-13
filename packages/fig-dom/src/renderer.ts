@@ -23,6 +23,7 @@ import { deferBindCallbacks, resumeBind, suspendBind } from "./bind.ts";
 import {
   type Container,
   disableRootHydration,
+  enableRootHydration,
   registerPortalContainer,
   removePortalContainer,
   replayQueuedEvents,
@@ -164,8 +165,7 @@ const hostConfig: HostConfig<Container, Element, TextLike> = {
   getActivityBoundary: activityBoundary,
   getFirstActivityHydratable: (boundary) =>
     nextHydratableNode(
-      (activityTemplateContent(boundary).firstChild ??
-        null) as HydrationNode | null,
+      activityTemplateContent(boundary).firstChild as HydrationNode | null,
     ),
   commitHydratedActivityBoundary: (boundary) => {
     const parent = boundary.parentNode;
@@ -226,6 +226,7 @@ const hostConfig: HostConfig<Container, Element, TextLike> = {
     // boundary hook to re-drain them; root completion is their backstop.
     queueMicrotask(replayQueuedEvents);
   },
+  resumeRootHydration: enableRootHydration,
   preparePortalContainer: registerPortalContainer,
   removePortalContainer,
 };
@@ -249,14 +250,8 @@ function activityBoundary(node: Element | TextLike): Element | null {
     : null;
 }
 
-function isHydratableElement(
-  node: Element | TextLike,
-  type: string,
-  props: Props,
-): boolean {
-  if (!isElementNode(node) || !("setAttribute" in node)) return false;
-  if (elementName(node) !== type.toLowerCase()) return false;
-  return hasMatchingUnsafeHTML(node, props);
+function isHydratableElement(node: Element | TextLike, type: string): boolean {
+  return isElementNode(node) && elementName(node) === type.toLowerCase();
 }
 
 function createDomElement(
@@ -340,7 +335,7 @@ function namespaceFor(type: string, parent: Container | Element): string {
   if (normalizedType === "svg") return svgNamespace;
   if (normalizedType === "math") return mathNamespace;
 
-  return "namespaceURI" in parent && elementName(parent) !== "foreignobject"
+  return isElementNode(parent) && elementName(parent) !== "foreignobject"
     ? (parent.namespaceURI ?? htmlNamespace)
     : htmlNamespace;
 }
@@ -349,9 +344,10 @@ function hydratableFirstChild(
   parent: Container | Element,
   props?: Props,
 ): Element | TextLike | null {
-  if (props !== undefined && unsafeHTMLValue(props) !== null) return null;
+  if (props !== undefined && !isEmptyPropValue(props.unsafeHTML)) return null;
 
   if (
+    isElementNode(parent) &&
     elementName(parent) === "textarea" &&
     props !== undefined &&
     hasManagedTextareaContent(props)
@@ -399,16 +395,6 @@ function isTextSeparator(node: HydrationNode): boolean {
 
 function hasManagedTextareaContent(props: Props): boolean {
   return props.value !== undefined || props.defaultValue !== undefined;
-}
-
-function unsafeHTMLValue(props: Props): unknown {
-  return isEmptyPropValue(props.unsafeHTML) ? null : props.unsafeHTML;
-}
-
-function hasMatchingUnsafeHTML(element: Element, props: Props): boolean {
-  const expected = unsafeHTMLValue(props);
-  if (expected === null) return true;
-  return typeof expected !== "string" || "innerHTML" in element;
 }
 
 function isHydratableText(node: Element | TextLike): boolean {

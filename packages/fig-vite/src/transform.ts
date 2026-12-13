@@ -17,32 +17,26 @@ interface SignatureResult {
 // Babel visitor: find top-level component declarations (PascalCase functions),
 // then inject calls to the Fig refresh runtime + a self-accepting HMR boundary.
 // Emits register/setSignature directly (no react-refresh global protocol).
-function figRefreshBabelPlugin(api: typeof babel): PluginObject {
-  const t = api.types;
-  const template = api.template;
+function figRefreshBabelPlugin(moduleId: string): PluginObject {
+  const t = babel.types;
+  const template = babel.template;
 
   return {
     name: "fig-refresh",
     visitor: {
       Program: {
         exit(path) {
-          const moduleId = (this as { opts?: { moduleId?: string } }).opts
-            ?.moduleId;
-          if (moduleId === undefined) return;
-
           const functions = new Map<string, FunctionRecord>();
 
           for (const statement of path.get("body")) {
-            const exported =
+            const declaration =
               statement.isExportNamedDeclaration() ||
-              statement.isExportDefaultDeclaration();
-            const declaration = exported
-              ? statement.get("declaration")
-              : statement;
+              statement.isExportDefaultDeclaration()
+                ? statement.get("declaration")
+                : statement;
             if (
-              !Array.isArray(declaration) &&
-              (declaration.isFunctionDeclaration() ||
-                declaration.isVariableDeclaration())
+              declaration.isFunctionDeclaration() ||
+              declaration.isVariableDeclaration()
             ) {
               collectFunction(declaration, functions);
             }
@@ -53,14 +47,10 @@ function figRefreshBabelPlugin(api: typeof babel): PluginObject {
           );
           if (components.length === 0) return;
 
-          const canSelfAccept = exportsOnlyComponents(path, functions);
-          for (const component of components) {
-            const result = signatureFor(component, [component.name]);
-            (component as FunctionRecord & SignatureResult).signature =
-              result.signature;
-            (component as FunctionRecord & SignatureResult).forceReset =
-              result.forceReset;
-          }
+          const canSelfAccept = exportsOnlyComponents(path.node, functions);
+          const signatures = components.map((component) =>
+            signatureFor(component, [component.name]),
+          );
 
           path.node.body.unshift(
             template.statement.ast(
@@ -71,13 +61,9 @@ function figRefreshBabelPlugin(api: typeof babel): PluginObject {
           );
 
           const tail = [];
-          for (const component of components) {
-            const signature =
-              (component as FunctionRecord & Partial<SignatureResult>)
-                .signature ?? "";
-            const forceReset =
-              (component as FunctionRecord & Partial<SignatureResult>)
-                .forceReset === true;
+          for (let i = 0; i < components.length; i++) {
+            const component = components[i];
+            const { forceReset, signature } = signatures[i];
             tail.push(
               template.statement.ast(
                 `__figReg(${component.name}, ${JSON.stringify(
@@ -129,26 +115,24 @@ function figRefreshBabelPlugin(api: typeof babel): PluginObject {
               return;
             }
 
-            if (declaration.isVariableDeclaration()) {
-              for (const declarator of declaration.get("declarations")) {
-                const id = declarator.node.id;
-                const init = declarator.node.init;
-                if (
-                  t.isIdentifier(id) &&
-                  init != null &&
-                  (t.isArrowFunctionExpression(init) ||
-                    t.isFunctionExpression(init))
-                ) {
-                  const isComponent = isComponentName(id.name);
-                  const isCustomHook = isCustomHookName(id.name);
-                  if (!isComponent && !isCustomHook) continue;
-                  into.set(id.name, {
-                    fnPath: declarator.get("init") as NodePath,
-                    isComponent,
-                    isCustomHook,
-                    name: id.name,
-                  });
-                }
+            for (const declarator of declaration.get("declarations")) {
+              const id = declarator.node.id;
+              const init = declarator.node.init;
+              if (
+                t.isIdentifier(id) &&
+                init != null &&
+                (t.isArrowFunctionExpression(init) ||
+                  t.isFunctionExpression(init))
+              ) {
+                const isComponent = isComponentName(id.name);
+                const isCustomHook = isCustomHookName(id.name);
+                if (!isComponent && !isCustomHook) continue;
+                into.set(id.name, {
+                  fnPath: declarator.get("init") as NodePath,
+                  isComponent,
+                  isCustomHook,
+                  name: id.name,
+                });
               }
             }
           }
@@ -219,24 +203,26 @@ function figRefreshBabelPlugin(api: typeof babel): PluginObject {
           }
 
           function exportsOnlyComponents(
-            program: NodePath<babel.types.Program>,
+            program: babel.types.Program,
             records: Map<string, FunctionRecord>,
           ): boolean {
-            for (const statement of program.get("body")) {
-              if (statement.isExportNamedDeclaration()) {
-                if (statement.node.exportKind === "type") continue;
-                const declaration = statement.get("declaration");
-                if (!Array.isArray(declaration) && declaration.node != null) {
+            for (const statement of program.body) {
+              if (t.isExportNamedDeclaration(statement)) {
+                if (statement.exportKind === "type") continue;
+                if (statement.declaration != null) {
                   if (
-                    !declarationExportsOnlyComponents(declaration.node, records)
+                    !declarationExportsOnlyComponents(
+                      statement.declaration,
+                      records,
+                    )
                   ) {
                     return false;
                   }
                   continue;
                 }
 
-                if (statement.node.source != null) {
-                  for (const specifier of statement.node.specifiers) {
+                if (statement.source != null) {
+                  for (const specifier of statement.specifiers) {
                     if (
                       "exportKind" in specifier &&
                       specifier.exportKind === "type"
@@ -248,41 +234,33 @@ function figRefreshBabelPlugin(api: typeof babel): PluginObject {
                   continue;
                 }
 
-                for (const specifier of statement.get("specifiers")) {
-                  if (
-                    specifier.isExportSpecifier() &&
-                    specifier.node.exportKind === "type"
-                  ) {
-                    continue;
-                  }
-                  if (!specifier.isExportSpecifier()) return false;
-                  const local = specifier.node.local;
-                  if (!t.isIdentifier(local)) return false;
-                  if (records.get(local.name)?.isComponent !== true) {
+                for (const specifier of statement.specifiers) {
+                  if (!t.isExportSpecifier(specifier)) return false;
+                  if (specifier.exportKind === "type") continue;
+                  if (records.get(specifier.local.name)?.isComponent !== true) {
                     return false;
                   }
                 }
                 continue;
               }
 
-              if (statement.isExportDefaultDeclaration()) {
-                const declaration = statement.get("declaration");
-                if (Array.isArray(declaration)) return false;
-                if (declaration.isFunctionDeclaration()) {
-                  const id = declaration.node.id;
+              if (t.isExportDefaultDeclaration(statement)) {
+                const declaration = statement.declaration;
+                if (t.isFunctionDeclaration(declaration)) {
+                  const id = declaration.id;
                   if (id == null || !isComponentName(id.name)) return false;
                   continue;
                 }
                 if (
-                  declaration.isIdentifier() &&
-                  records.get(declaration.node.name)?.isComponent === true
+                  t.isIdentifier(declaration) &&
+                  records.get(declaration.name)?.isComponent === true
                 ) {
                   continue;
                 }
                 return false;
               }
 
-              if (statement.isExportAllDeclaration()) return false;
+              if (t.isExportAllDeclaration(statement)) return false;
             }
 
             return true;
@@ -344,7 +322,7 @@ function isBuiltinFigHookName(name: string): boolean {
 export async function transformModule(code: string, id: string) {
   const result = await babel.transformAsync(code, {
     ...transformOptions(id),
-    plugins: [[figRefreshBabelPlugin, { moduleId: id }]],
+    plugins: [figRefreshBabelPlugin(id) as babel.PluginItem],
   });
 
   if (result?.code == null || !result.code.includes("virtual:fig-refresh")) {

@@ -9,7 +9,6 @@ export interface HostUpdateOptions {
 }
 
 interface SelectState {
-  appliedDefault: boolean;
   applyDefaultToInsertedOptions: boolean;
   controlled: boolean;
   selectedValues: string | ReadonlySet<string>;
@@ -68,9 +67,7 @@ export function updateSelect(
   // Hydration trusts an uncontrolled selection that the user may already
   // have changed. Controlled selects always reassert their value.
   const hydratingDefault = !controlled && options.hydrating === true;
-  const previous = selectStates.get(element);
   const state: SelectState = {
-    appliedDefault: previous?.appliedDefault === true || !controlled,
     applyDefaultToInsertedOptions:
       !hydratingDefault && !controlled && options.initial === true,
     controlled,
@@ -94,17 +91,14 @@ export function updateParentSelect(
 
   const state = selectStates.get(select);
   if (state === undefined) return;
-  if (!state.controlled && state.appliedDefault && !applyDefault) return;
   if (
     !state.controlled &&
-    applyDefault &&
-    !state.applyDefaultToInsertedOptions
+    (!applyDefault || !state.applyDefaultToInsertedOptions)
   ) {
     return;
   }
 
   applySelectValue(element, state.selectedValues);
-  if (!state.controlled) state.appliedDefault = true;
 }
 
 export function shouldRestoreControlledFormState(
@@ -131,8 +125,6 @@ export function hydratedFormAttributeName(
 }
 
 export function optionMatchesInheritedSelectValue(option: Element): boolean {
-  if (elementName(option) !== "option") return false;
-
   const select = closestParentSelect(option);
   const state = select === null ? undefined : selectStates.get(select);
   return (
@@ -157,8 +149,7 @@ function setDefaultValue(
 }
 
 function setFormValue(element: Element, value: unknown): void {
-  const next = formValue(value);
-  if (next === null) return;
+  const next = String(value);
   if ("value" in element) setLiveValue(element, next);
   else setAttribute(element, "value", next);
 }

@@ -31,9 +31,12 @@ const voidElements = new Set([
 ]);
 
 const attributeNamePattern = /[\s"'<>/=]/;
-const eventPropPattern = /^on[A-Z]/;
 const styleNamePattern = /[A-Z]/g;
 const tagNamePattern = /^[A-Za-z][A-Za-z0-9:._-]*$/;
+const validationCacheLimit = 512;
+const validTagNames = new Set<string>();
+const validAttributeNames = new Set<string>();
+const styleNameCache = new Map<string, string>();
 
 function hyphenateStyleLetter(letter: string): string {
   return `-${letter.toLowerCase()}`;
@@ -88,8 +91,10 @@ function serializeAttributes(
 ): string {
   let attributes = "";
 
-  for (const name of Object.keys(props)) {
+  for (const name in props) {
+    if (!Object.hasOwn(props, name)) continue;
     const value = props[name];
+    if (emptyValue(value)) continue;
     if (reservedProp(name)) continue;
     if (name === "value" && props.defaultValue !== undefined) continue;
     if (name === "checked" && props.defaultChecked !== undefined) continue;
@@ -106,6 +111,7 @@ function serializeAttributes(
   if (
     type === "option" &&
     props.selected === undefined &&
+    selectProps !== null &&
     optionSelected(optionValue(props), selectProps)
   ) {
     attributes += " selected";
@@ -144,8 +150,8 @@ function serializeProp(type: string, name: string, value: unknown): string {
   throw new Error(`Cannot serialize prop "${name}" to HTML.`);
 }
 
-function optionSelected(value: unknown, selectProps: Props | null): boolean {
-  if (selectProps === null) return false;
+function optionSelected(value: string | null, selectProps: Props): boolean {
+  if (value === null) return false;
 
   const selectValue =
     selectProps.value !== undefined
@@ -153,12 +159,9 @@ function optionSelected(value: unknown, selectProps: Props | null): boolean {
       : selectProps.defaultValue;
   if (emptyValue(selectValue)) return false;
 
-  const optionValue = formString(value);
-  if (optionValue === null) return false;
-
-  if (!Array.isArray(selectValue)) return String(selectValue) === optionValue;
+  if (!Array.isArray(selectValue)) return String(selectValue) === value;
   for (const selectedValue of selectValue) {
-    if (String(selectedValue) === optionValue) return true;
+    if (String(selectedValue) === value) return true;
   }
   return false;
 }
@@ -210,13 +213,14 @@ function serializeAttribute(name: string, value: string): string {
 
 function serializeStyle(value: unknown): string {
   if (emptyValue(value)) return "";
-  if (typeof value !== "object" || value === null) {
+  if (typeof value !== "object") {
     throw new Error("The style prop must be an object during server render.");
   }
 
   const styles = value as Record<string, unknown>;
   let serialized = "";
-  for (const name of Object.keys(styles)) {
+  for (const name in styles) {
+    if (!Object.hasOwn(styles, name)) continue;
     const item = styles[name];
     if (emptyValue(item)) continue;
     if (
@@ -234,6 +238,13 @@ function serializeStyle(value: unknown): string {
   return serialized;
 }
 
+function isEventProp(name: string): boolean {
+  if (name.length < 3) return false;
+  if (name.charCodeAt(0) !== 111 || name.charCodeAt(1) !== 110) return false;
+  const third = name.charCodeAt(2);
+  return third >= 65 && third <= 90;
+}
+
 function reservedProp(name: string): boolean {
   return (
     name === "children" ||
@@ -242,23 +253,35 @@ function reservedProp(name: string): boolean {
     name === "bind" ||
     name === "suppressHydrationWarning" ||
     name === "unsafeHTML" ||
-    eventPropPattern.test(name)
+    isEventProp(name)
   );
 }
 
 function styleName(name: string): string {
-  if (name.startsWith("--")) return name;
-  return name.replace(styleNamePattern, hyphenateStyleLetter);
+  if (name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45) return name;
+  const cached = styleNameCache.get(name);
+  if (cached !== undefined) return cached;
+  const converted = name.replace(styleNamePattern, hyphenateStyleLetter);
+  if (styleNameCache.size < validationCacheLimit) {
+    styleNameCache.set(name, converted);
+  }
+  return converted;
 }
 
 function validateTagName(name: string): void {
+  if (validTagNames.has(name)) return;
   if (!tagNamePattern.test(name)) {
     throw new Error(`Invalid HTML tag name "${name}".`);
   }
+  if (validTagNames.size < validationCacheLimit) validTagNames.add(name);
 }
 
 function validateAttributeName(name: string): void {
+  if (validAttributeNames.has(name)) return;
   if (attributeNamePattern.test(name)) {
     throw new Error(`Invalid HTML attribute name "${name}".`);
+  }
+  if (validAttributeNames.size < validationCacheLimit) {
+    validAttributeNames.add(name);
   }
 }

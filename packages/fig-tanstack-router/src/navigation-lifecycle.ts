@@ -11,17 +11,9 @@ type NavigationAttempt = {
   onBlocked: () => void;
 };
 
-type NavigationAttemptHandle = {
-  isBlockerPending: () => boolean;
-};
-
 type NavigationBroker = {
   blockers: Set<RegisteredNavigationBlocker>;
   pendingAttempt?: NavigationAttempt;
-  runAttempt: (
-    onBlocked: () => void,
-    navigate: () => void,
-  ) => NavigationAttemptHandle;
   unregisterHistoryBlocker: () => void;
 };
 
@@ -46,38 +38,13 @@ export function runNavigationAttempt(
   router: AnyRouter,
   onBlocked: () => void,
   navigate: () => void,
-): NavigationAttemptHandle {
+): { isBlockerPending: () => boolean } {
   const broker = navigationBrokers.get(router);
   if (broker === undefined) {
     navigate();
     return settledNavigationAttempt;
   }
-  return broker.runAttempt(onBlocked, navigate);
-}
-
-function createNavigationBroker(router: AnyRouter): NavigationBroker {
-  const broker: NavigationBroker = {
-    blockers: new Set(),
-    runAttempt: (onBlocked, navigate) =>
-      runBrokerAttempt(broker, onBlocked, navigate),
-    unregisterHistoryBlocker: router.history.block({
-      blockerFn: (args: BlockerFnArgs) => runNavigationBlockers(broker, args),
-      enableBeforeUnload: () =>
-        Array.from(broker.blockers).some((blocker) =>
-          blocker.enableBeforeUnload(),
-        ),
-    }),
-  };
-  navigationBrokers.set(router, broker);
-  return broker;
-}
-
-function runBrokerAttempt(
-  broker: NavigationBroker,
-  onBlocked: () => void,
-  navigate: () => void,
-): NavigationAttemptHandle {
-  const attempt = { blockersPending: true, onBlocked };
+  const attempt: NavigationAttempt = { blockersPending: true, onBlocked };
   broker.pendingAttempt = attempt;
   try {
     navigate();
@@ -90,6 +57,27 @@ function runBrokerAttempt(
   return { isBlockerPending: () => attempt.blockersPending };
 }
 
+const settledNavigationAttempt = {
+  isBlockerPending: () => false,
+};
+
+function createNavigationBroker(router: AnyRouter): NavigationBroker {
+  const broker: NavigationBroker = {
+    blockers: new Set(),
+    unregisterHistoryBlocker: router.history.block({
+      blockerFn: (args: BlockerFnArgs) => runNavigationBlockers(broker, args),
+      enableBeforeUnload: () => {
+        for (const blocker of broker.blockers) {
+          if (blocker.enableBeforeUnload()) return true;
+        }
+        return false;
+      },
+    }),
+  };
+  navigationBrokers.set(router, broker);
+  return broker;
+}
+
 async function runNavigationBlockers(
   broker: NavigationBroker,
   args: BlockerFnArgs,
@@ -97,8 +85,7 @@ async function runNavigationBlockers(
   const attempt = broker.pendingAttempt;
   broker.pendingAttempt = undefined;
   try {
-    const blockers = Array.from(broker.blockers);
-    for (const blocker of blockers) {
+    for (const blocker of Array.from(broker.blockers)) {
       if (await blocker.blockerFn(args)) {
         attempt?.onBlocked();
         return true;
@@ -112,7 +99,3 @@ async function runNavigationBlockers(
     if (attempt !== undefined) attempt.blockersPending = false;
   }
 }
-
-const settledNavigationAttempt: NavigationAttemptHandle = {
-  isBlockerPending: () => false,
-};

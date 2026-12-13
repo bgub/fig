@@ -1,5 +1,7 @@
 # Fig
 
+[Documentation](https://fig.bgub.dev/)
+
 Fig is a small TypeScript UI runtime for building apps and metaframeworks.
 
 It's inspired by React (components, Fiber, hydration, state, etc.), but changes some things to better match platform semantics, such as `AbortSignal` and native prop names.
@@ -212,6 +214,8 @@ createRoot(root).render(<App />);
 
 ## Documentation
 
+Run the [documentation site](./apps/docs) locally with `pnpm --filter @bgub/fig-docs dev` after building the workspace.
+
 - [Introduction and API overview](./docs/1-intro-to-fig.md)
 - [Fiber architecture](./docs/2-fiber-architecture.md)
 - [Rendering, commit, effects, and cleanup](./docs/3-lifecycle.md)
@@ -220,6 +224,14 @@ createRoot(root).render(<App />);
 - [Payload](./docs/6-payload.md)
 - [Asset resources](./docs/7-assets.md)
 - [Subsystem contracts and rationale](./docs/concepts/README.md)
+
+### Agent skill
+
+Install the [Fig agent skill](./skills/fig/SKILL.md) for coding agents:
+
+```bash
+npx skills add bgub/fig
+```
 
 ## Packages
 

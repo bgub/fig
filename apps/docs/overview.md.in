@@ -1,0 +1,29 @@
+# What is Fig?
+
+Fig is a smaller, React-inspired UI runtime with the same core programming model and rendering capabilities, including Fiber, concurrent rendering, Suspense, streaming SSR, and hydration. It also includes built-in APIs for data loading, server-rendered UI, and asset management.
+
+In a [minimal interactive example](https://github.com/bgub/fig#bundle-size), Fig’s gzipped client bundle was 51% smaller than React’s.
+
+[Getting started with Fig TanStack Start](./getting-started.md.in)
+
+## Work with the browser
+
+Fig uses native prop names like `class` and `for`. A button with `mix={on("click", save)}` receives a native event that follows the browser’s propagation rules. See [how Fig differs from React](../../docs/concepts/intentional-differences-from-react.md).
+
+Effects, event handlers, and data loaders receive an `AbortSignal`. In this chat component, the signal tells the WebSocket when to close.
+
+```tsx
+{{example}}
+```
+
+When `roomId` changes, Fig aborts the old effect before running the new one. Unmounting the component closes the last one. [Explore effect lifetimes](../../docs/3-lifecycle.md).
+
+## Refresh data and server-rendered UI
+
+[Data resources](../../docs/5-data.md) let components share a request by key. Fig deduplicates loads and carries the result from the server into hydration, so the browser can reuse it.
+
+A [payload component](../../docs/6-payload.md) makes a server-rendered tree a data value. After a profile edit, use the same `refreshData` API to refresh the profile tree. Wrap the refresh in a transition to keep the current profile visible while the update streams in.
+
+## Load assets with their components
+
+A chart can declare its own stylesheet and font as [asset resources](../../docs/7-assets.md). Fig discovers them when it renders the chart, loads shared assets once, and can wait for the stylesheet before showing the chart.

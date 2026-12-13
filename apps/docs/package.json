@@ -1,0 +1,34 @@
+{
+  "name": "@bgub/fig-docs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "dev": "portless",
+    "dev:app": "vite",
+    "serve": "vite preview",
+    "check:docs": "node check-docs.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "portless": {
+    "name": "fig-docs",
+    "script": "dev:app"
+  },
+  "dependencies": {
+    "@bgub/fig": "workspace:*",
+    "@bgub/fig-dom": "workspace:*",
+    "@bgub/fig-tanstack-router": "workspace:*",
+    "@bgub/fig-tanstack-start": "workspace:*",
+    "@tanstack/history": "catalog:",
+    "@tanstack/router-core": "catalog:",
+    "@tanstack/store": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:node24",
+    "esbuild": "0.28.2",
+    "vite": "catalog:",
+    "markdown-it": "^14.1.0",
+    "highlight.js": "^11.11.1",
+    "github-slugger": "^2.0.0"
+  }
+}

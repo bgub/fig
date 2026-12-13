@@ -55,7 +55,7 @@ export function encodePayloadKey(value: unknown): DataResourceKeyInput {
     const prototype = Object.getPrototypeOf(value);
     if (prototype !== Object.prototype && prototype !== null) {
       throw new Error(
-        `Cannot serialize ${prototype?.constructor?.name ?? "object"} into the payload.`,
+        `Cannot serialize ${prototype.constructor?.name ?? "object"} into the payload.`,
       );
     }
     const record = value as Record<string, unknown>;

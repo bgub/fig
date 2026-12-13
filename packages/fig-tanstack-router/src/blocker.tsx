@@ -108,7 +108,6 @@ export function useBlocker<
       const publishDecision = (
         decision: PendingBlockerEvaluation<TRouter>,
       ): void => {
-        if (decision.resolve === undefined) return;
         setResolver({
           action: decision.action,
           current: decision.current,
@@ -141,7 +140,7 @@ export function useBlocker<
         const index = pendingEvaluations.indexOf(decision);
         if (index === -1) return;
         pendingEvaluations.splice(index, 1);
-        decision.resolve?.(shouldBlock);
+        decision.resolve!(shouldBlock);
         if (index === 0) publishNextDecision();
       };
       const unregister = registerNavigationBlocker(router, {
@@ -175,13 +174,12 @@ export function useBlocker<
             return false;
           }
 
-          const resolved = await new Promise<boolean>((resolve) => {
+          return new Promise<boolean>((resolve) => {
             evaluation.resolve = resolve;
             if (pendingEvaluations[0] === evaluation) {
               publishDecision(evaluation);
             }
           });
-          return resolved;
         },
       });
       signal.addEventListener(

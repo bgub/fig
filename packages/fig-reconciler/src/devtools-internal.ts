@@ -28,12 +28,7 @@ export function getFigDevtoolsGlobalHook(): FigDevtoolsGlobalHook | null {
   };
   const hook = globalWithHook.__FIG_DEVTOOLS_GLOBAL_HOOK__;
 
-  if (
-    typeof hook !== "object" ||
-    hook === null ||
-    !("inject" in hook) ||
-    !("onCommitRoot" in hook)
-  ) {
+  if (typeof hook !== "object" || hook === null) {
     return null;
   }
 

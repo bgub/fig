@@ -288,7 +288,8 @@ export function unregisterRoot(container: Container): void {
   const record = containerRecords.get(container);
   if (record === undefined) return;
 
-  disableRootHydration(container);
+  clearHydrationListeners(container, record);
+  record.hydrate = null;
 
   // Slot teardown normally empties this map before unmount finishes; sweep
   // whatever remains so no delegated listener outlives the root.
@@ -313,12 +314,23 @@ export function unregisterRoot(container: Container): void {
   }
 }
 
+export function enableRootHydration(container: Container): void {
+  const record = containerRecords.get(container);
+  if (record === undefined || record.hydrate === null) return;
+  ensureHydrationListeners(container, record);
+}
+
 export function disableRootHydration(container: Container): void {
   const record = containerRecords.get(container);
-  if (record === undefined || record.run === null) return;
+  if (record !== undefined) clearHydrationListeners(container, record);
+}
 
-  record.hydrate = null;
-  for (const [type, listener] of record.hydrationListeners ?? []) {
+function clearHydrationListeners(
+  container: Container,
+  record: ContainerRecord,
+): void {
+  if (record.hydrationListeners === null) return;
+  for (const [type, listener] of record.hydrationListeners) {
     container.removeEventListener(type, listener, true);
   }
   record.hydrationListeners = null;
@@ -381,7 +393,7 @@ export function updateEvents(
         passive,
       );
     } else if (slot.callback !== descriptor.callback) {
-      slot.callback = descriptor.callback as EventCallback;
+      slot.callback = descriptor.callback;
     }
     nextSlots.push(slot);
   }
@@ -413,23 +425,24 @@ interface EventLocation {
   root: Container | null;
 }
 
-function eventLocationFor(
-  node: Element | Text | Comment | Container,
-): EventLocation {
-  const listenerTarget = listenerTargetFor(node);
-  if (listenerTarget === null) return { listenerTarget: null, root: null };
-
-  // listenerTargetFor only returns containers with a live record; fail safe
-  // (no root) if that invariant ever breaks rather than treating the node's
-  // own container as a root.
-  const record = containerRecords.get(listenerTarget);
-  if (record === undefined) return { listenerTarget: null, root: null };
-
-  return {
-    listenerTarget,
-    root:
-      record.portalOwner?.root ?? (record.run !== null ? listenerTarget : null),
-  };
+function eventLocationFor(node: Element): EventLocation {
+  for (
+    let current: Node | null = node;
+    current !== null;
+    current = parentOf(current)
+  ) {
+    const record = containerRecords.get(current as Container);
+    if (
+      record !== undefined &&
+      (record.portalOwner !== null || record.run !== null)
+    ) {
+      return {
+        listenerTarget: current as Container,
+        root: record.portalOwner?.root ?? (current as Container),
+      };
+    }
+  }
+  return { listenerTarget: null, root: null };
 }
 
 export function registerPortalContainer(
@@ -536,7 +549,7 @@ function addEventSlot(
   const slot: EventSlot = {
     attachment: null,
     capture,
-    callback: descriptor.callback as EventCallback,
+    callback: descriptor.callback,
     controller: null,
     passive,
     slot: descriptor.slot,
@@ -567,8 +580,7 @@ function dispatchRootEvent(
   ) {
     if (
       current === root ||
-      (isContainer(current) &&
-        containerRecords.get(current)?.portalOwner?.root === root)
+      containerRecords.get(current as Container)?.portalOwner?.root === root
     ) {
       return;
     }
@@ -608,12 +620,19 @@ function ensureHydrationListeners(
   }
 }
 
+function activeHydrationCallback(root: Container): HydrationCallback | null {
+  const record = containerRecords.get(root);
+  return record !== undefined && record.hydrationListeners !== null
+    ? record.hydrate
+    : null;
+}
+
 function hydrateForEvent(
   root: Container,
   type: string,
   event: Event,
 ): HydrationTargetResult {
-  const hydrate = containerRecords.get(root)?.hydrate ?? null;
+  const hydrate = activeHydrationCallback(root);
   if (hydrate === null) return "none";
 
   let results = eventHydrationResults.get(event);
@@ -655,7 +674,7 @@ function queueReplayableEvent(
 function hydrateQueuedEvent(
   queued: QueuedReplayableEvent,
 ): HydrationTargetResult {
-  const hydrate = containerRecords.get(queued.root)?.hydrate ?? null;
+  const hydrate = activeHydrationCallback(queued.root);
   if (hydrate === null) return "none";
 
   const priority = eventPriority(queued.type);
@@ -713,9 +732,8 @@ function extractDispatches(
     if (slots === undefined) continue;
 
     for (const slot of slots) {
-      const slotRoot = attachedRoot(slot);
       if (
-        slotRoot !== root ||
+        slot.attachment?.root !== root ||
         slot.type !== type ||
         slot.capture !== capture ||
         (passive !== null && slot.passive !== passive)
@@ -726,7 +744,7 @@ function extractDispatches(
       entries.push({
         callback: slot.callback,
         element,
-        root: slotRoot,
+        root,
         slot,
       });
     }
@@ -829,11 +847,8 @@ function attachDirectEventSlot(
   // element refreshes the root without re-adding the DOM listener.
   const attachment = slot.attachment;
   if (attachment !== null) {
-    if ("element" in attachment && attachment.element === element) {
-      if (root !== null) attachment.root = root;
-      return;
-    }
-    detachEventSlot(slot);
+    if (root !== null) attachment.root = root;
+    return;
   }
 
   const listener: EventListener = (event) => {
@@ -842,7 +857,7 @@ function attachDirectEventSlot(
         {
           callback: slot.callback,
           element,
-          root: attachedRoot(slot),
+          root: slot.attachment?.root ?? null,
           slot,
         },
         event,
@@ -896,7 +911,8 @@ function acquireRootListener(
   capture: boolean,
   passive: boolean,
 ): void {
-  const listeners = containerRecord(listenerTarget).listeners;
+  const record = containerRecord(listenerTarget);
+  const listeners = record.listeners;
   const key = `${type}:${capture}:${passive}`;
   let rootListener = listeners.get(key);
 
@@ -918,8 +934,10 @@ function acquireRootListener(
     // A key newly active on a target mirrors onto its portal targets
     // (cascading through nested portals) so portal-inner events dispatch
     // through the logical tree for it.
-    for (const portal of containerRecords.get(listenerTarget)?.portals ?? []) {
-      acquireRootListener(root, portal, type, capture, passive);
+    if (record.portals !== null) {
+      for (const portal of record.portals) {
+        acquireRootListener(root, portal, type, capture, passive);
+      }
     }
   }
 
@@ -927,9 +945,10 @@ function acquireRootListener(
 }
 
 function releaseRootListener(listenerTarget: Container, key: string): void {
-  const listeners = containerRecords.get(listenerTarget)?.listeners;
-  const rootListener = listeners?.get(key);
-  if (listeners === undefined || rootListener === undefined) return;
+  const record = containerRecords.get(listenerTarget);
+  if (record === undefined) return;
+  const rootListener = record.listeners.get(key);
+  if (rootListener === undefined) return;
 
   rootListener.count -= 1;
   if (rootListener.count > 0) return;
@@ -939,11 +958,13 @@ function releaseRootListener(listenerTarget: Container, key: string): void {
     rootListener.listener,
     rootListener.capture,
   );
-  listeners.delete(key);
+  record.listeners.delete(key);
 
   // The key died on this target: drop its mirrors from the portal targets.
-  for (const portal of containerRecords.get(listenerTarget)?.portals ?? []) {
-    releaseRootListener(portal, key);
+  if (record.portals !== null) {
+    for (const portal of record.portals) {
+      releaseRootListener(portal, key);
+    }
   }
 }
 
@@ -964,10 +985,6 @@ function detachEventSlot(slot: EventSlot): void {
       `${slot.type}:${slot.capture}:${slot.passive}`,
     );
   }
-}
-
-function attachedRoot(slot: EventSlot): Container | null {
-  return slot.attachment?.root ?? null;
 }
 
 function eventPath(
@@ -1013,12 +1030,10 @@ function appendLogicalPortalPath(
   while (cursor !== null && cursor !== root) {
     // A portal container in the chain (nested portals): continue from its
     // logical parent; the target element itself is not a logical ancestor.
-    if (isContainer(cursor)) {
-      const hop = containerRecords.get(cursor)?.portalOwner ?? null;
-      if (hop !== null && hop.root === root) {
-        cursor = hop.logicalParent;
-        continue;
-      }
+    const hop = containerRecords.get(cursor as Container)?.portalOwner ?? null;
+    if (hop !== null && hop.root === root) {
+      cursor = hop.logicalParent;
+      continue;
     }
 
     if (isElementNode(cursor)) path.push(cursor);
@@ -1039,18 +1054,18 @@ function targetWithinRoot(
 }
 
 function listenerTargetFor(node: EventTarget | null): Container | null {
-  for (let current: unknown = node; current !== null;) {
-    if (isContainer(current)) {
-      const record = containerRecords.get(current);
-      if (
-        record !== undefined &&
-        (record.portalOwner !== null || record.run !== null)
-      ) {
-        return current;
-      }
+  for (
+    let current: unknown = node;
+    current !== null;
+    current = parentOf(current)
+  ) {
+    const record = containerRecords.get(current as Container);
+    if (
+      record !== undefined &&
+      (record.portalOwner !== null || record.run !== null)
+    ) {
+      return current as Container;
     }
-
-    current = parentOf(current);
   }
 
   return null;
@@ -1067,14 +1082,5 @@ function passiveHydrationEvent(type: string): boolean {
   // events can stay passive alongside the continuous set.
   return (
     continuousEvents.has(type) || type === "touchstart" || type === "touchend"
-  );
-}
-
-function isContainer(node: unknown): node is Container {
-  return (
-    typeof node === "object" &&
-    node !== null &&
-    "addEventListener" in node &&
-    "childNodes" in node
   );
 }

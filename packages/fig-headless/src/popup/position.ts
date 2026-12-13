@@ -55,14 +55,8 @@ export function usePopupPosition(
   useBeforePaint((signal) => {
     const anchor = registry.anchor.node();
     const popup = registry.popup.node();
-    const styles = registry.styles;
-    if (
-      !options.open ||
-      anchor === null ||
-      popup === null ||
-      styles === undefined
-    )
-      return;
+    if (!options.open || anchor === null || popup === null) return;
+    const styles = registry.styles!;
     const window = anchor.ownerDocument.defaultView;
     if (window === null) return;
     let frame = 0;

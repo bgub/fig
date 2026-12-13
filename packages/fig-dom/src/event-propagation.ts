@@ -68,8 +68,7 @@ function patchEventMethod(
   name: "stopImmediatePropagation" | "stopPropagation",
   onCall: () => void,
 ): () => void {
-  const native = Reflect.get(event, name);
-  if (typeof native !== "function") return noop;
+  const native = event[name];
 
   return patchProperty(event, name, {
     value() {

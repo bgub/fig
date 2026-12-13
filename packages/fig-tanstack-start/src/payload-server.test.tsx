@@ -452,6 +452,45 @@ describe("TanStack Start server payload resources", () => {
       expect(cancellationSettled).toBe(true);
     });
   });
+
+  it("streams thousands of post-marker HTML chunks while a payload stays open without stalling", async () => {
+    await runWithStartContext({}, async () => {
+      const payload = controlledStream();
+      const decodeResponse = registerPayloadResponse(
+        ["many-chunks"],
+        textResponse(payload.stream),
+      );
+      const htmlChunks = 5_000;
+      const encoder = new TextEncoder();
+      let sent = 0;
+      const htmlStream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent === 0) {
+            controller.enqueue(
+              encoder.encode(
+                `<html><body><template id="${payloadTransportMarkerId}"></template>`,
+              ),
+            );
+          } else if (sent <= htmlChunks) {
+            controller.enqueue(encoder.encode("<span>x</span>"));
+          } else {
+            controller.enqueue(encoder.encode("</body></html>"));
+            controller.close();
+            payload.push("late-payload");
+            payload.close();
+          }
+          sent += 1;
+        },
+      });
+
+      const html = await readStream(
+        injectPayloadDocument(htmlStream, undefined),
+      );
+      expect(html).toContain("<span>x</span>");
+      expect(html).toContain('"late-payload"');
+      await expect(decodeResponse.text()).resolves.toBe("late-payload");
+    });
+  });
 });
 
 function compiledPayloadComponent<TProps extends object>(options: {

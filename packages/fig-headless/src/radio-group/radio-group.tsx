@@ -11,15 +11,21 @@ import {
   type ChangeDetails,
   createChangeDetails,
 } from "../internal/changes.ts";
-import {
-  createComposite,
-  type Orientation,
-  sameValue,
-} from "../internal/composite.ts";
+import type { Orientation } from "../internal/composite.ts";
 import { useRegistrationReconcile } from "../internal/reconcile.ts";
 import { assertAccessibleName } from "../internal/diagnostics.ts";
 import { createFormReset } from "../internal/form-reset.ts";
-import { radioGroupMixin, radioMixin } from "./parts.ts";
+import { sameValue } from "../internal/parts.ts";
+import { createDomRegistry } from "../internal/registration.ts";
+import {
+  radioGroupMixin,
+  radioMixin,
+  type RadioRegistration,
+} from "./parts.ts";
+
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
 export type RadioGroupOrientation = Orientation;
 
@@ -96,17 +102,19 @@ export function useRadioGroup<Value = unknown>(
   // reconcile when a descendant mounts a radio.
   const registry = useMemo(
     () =>
-      createComposite({
+      createDomRegistry<RadioRegistration>({
         container: '[role="radiogroup"]',
         item: 'input[type="radio"]',
         name: "radio group",
       }),
     [],
   );
-  useBeforePaint(() => {
-    const container = registry.containerNode();
-    if (container !== null) assertAccessibleName(container, "radio group");
-  });
+  if (__DEV__) {
+    useBeforePaint(() => {
+      const container = registry.containerNode();
+      if (container !== null) assertAccessibleName(container, "radio group");
+    });
+  }
 
   const formReset = useMemo(() => createFormReset(selection.reset), []);
   const select = useStableEvent(

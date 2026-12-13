@@ -31,9 +31,6 @@ import {
   ViewTransitionTag,
 } from "./fiber-tags.ts";
 import {
-  BeforeLayoutEffect,
-  BeforePaintEffect,
-  type EffectPhase,
   ExternalStoreHook,
   hookKindNames,
   type HookKind,
@@ -41,11 +38,9 @@ import {
   MemoHook,
 } from "./hook-kinds.ts";
 import {
-  AllTransitionLanes,
   DefaultHydrationLane,
   DefaultLane,
   DeferredLane,
-  GestureLane,
   IdleHydrationLane,
   IdleLane,
   InputContinuousHydrationLane,
@@ -57,7 +52,7 @@ import {
   SelectiveHydrationLane,
   SyncHydrationLane,
   SyncLane,
-  TransitionHydrationLane,
+  TransitionLanes,
 } from "./lanes.ts";
 import { now } from "./scheduler.ts";
 
@@ -221,8 +216,7 @@ function devtoolsWorkLabels(lanes: Lanes): FigDevtoolsWorkLabel[] {
   if (includesSomeLane(lanes, DefaultHydrationLane | DefaultLane)) {
     labels.push("default");
   }
-  if (includesSomeLane(lanes, GestureLane)) labels.push("gesture");
-  if (includesSomeLane(lanes, AllTransitionLanes | TransitionHydrationLane)) {
+  if (includesSomeLane(lanes, TransitionLanes)) {
     labels.push("transition");
   }
   if (includesSomeLane(lanes, RetryLanes)) labels.push("retry");
@@ -321,13 +315,7 @@ function devtoolsFiberId(node: DevtoolsFiber): number {
       ? undefined
       : devtoolsFiberIds.get(node.alternate));
 
-  if (existing !== undefined) {
-    devtoolsFiberIds.set(node, existing);
-    if (node.alternate !== null) devtoolsFiberIds.set(node.alternate, existing);
-    return existing;
-  }
-
-  const id = nextDevtoolsFiberId++;
+  const id = existing ?? nextDevtoolsFiberId++;
   devtoolsFiberIds.set(node, id);
   if (node.alternate !== null) devtoolsFiberIds.set(node.alternate, id);
   return id;
@@ -356,16 +344,15 @@ function devtoolsHooks(
     const kind = hookKindNames[hook.kind];
     if (isEffectHook(hook.kind)) {
       const effect = hook.memoizedState as {
-        controller: AbortController | null;
+        instance: { controller: AbortController | null };
         deps: DependencyList | null;
-        phase: EffectPhase;
       };
       hooks.push({
         id,
         kind,
         deps: effect.deps,
-        phase: devtoolsEffectPhase(effect.phase),
-        active: effect.controller !== null,
+        phase: kind as FigDevtoolsEffectPhase,
+        active: effect.instance.controller !== null,
       });
     } else if (hook.kind === MemoHook) {
       const memo = hook.memoizedState as {
@@ -467,12 +454,6 @@ function devtoolsFiberInfo(node: DevtoolsFiber): {
     case ThenableTag:
       return { kind: "fragment", name: "Promise" };
   }
-}
-
-function devtoolsEffectPhase(phase: EffectPhase): FigDevtoolsEffectPhase {
-  if (phase === BeforePaintEffect) return "before-paint";
-  if (phase === BeforeLayoutEffect) return "before-layout";
-  return "reactive";
 }
 
 function devtoolsTruncate(value: string): string {

@@ -59,7 +59,7 @@ interface BindSlot {
   callback: Bind;
   owner: object | undefined;
   controller: AbortController | null;
-  strictRan: boolean;
+  strictRan?: boolean;
 }
 
 const bindSlots = new WeakMap<Element, Map<string, BindSlot>>();
@@ -120,7 +120,7 @@ export function updateBind(
   value: unknown,
   assetOwner?: AssetResourceOwner,
 ): void {
-  const previous = bindSlots.get(element) ?? new Map<string, BindSlot>();
+  const previous = bindSlots.get(element);
   const descriptors = new Map<
     string,
     { callback: Bind; owner: object | undefined }
@@ -155,18 +155,24 @@ export function updateBind(
   }
   collect(value);
   // Retire removed owners before publishing any replacements.
-  for (const [key, slot] of previous) {
-    const next = descriptors.get(key);
-    if (
-      next === undefined ||
-      next.owner !== slot.owner ||
-      (next.owner === undefined && next.callback !== slot.callback)
-    )
-      removeBindSlot(slot);
+  if (previous !== undefined) {
+    for (const [key, slot] of previous) {
+      const next = descriptors.get(key);
+      if (
+        next === undefined ||
+        next.owner !== slot.owner ||
+        (next.owner === undefined && next.callback !== slot.callback)
+      )
+        removeBindSlot(slot);
+    }
+  }
+  if (descriptors.size === 0) {
+    if (previous !== undefined) bindSlots.delete(element);
+    return;
   }
   const slots = new Map<string, BindSlot>();
   for (const [key, next] of descriptors) {
-    const old = previous.get(key);
+    const old = previous?.get(key);
     const slot =
       old !== undefined && old.owner === next.owner
         ? old
@@ -175,7 +181,6 @@ export function updateBind(
             callback: next.callback,
             owner: next.owner,
             controller: null,
-            strictRan: false,
           };
     slot.assetOwner = assetOwner;
     slot.callback = next.callback;
@@ -186,7 +191,6 @@ export function updateBind(
   bindSlots.set(element, slots);
   for (const [key, slot] of slots)
     scheduleBindSlot(element, key, slot, slot.owner !== undefined);
-  if (slots.size === 0) bindSlots.delete(element);
 }
 
 export function attachElementBind(element: Element): void {
@@ -269,14 +273,6 @@ function removeBindSlot(slot: BindSlot): void {
 
 function isHostBinding(value: unknown): value is HostBindingDescriptor {
   return (
-    typeof value === "object" &&
-    value !== null &&
-    "owner" in value &&
-    (typeof value.owner === "object" || typeof value.owner === "function") &&
-    value.owner !== null &&
-    "slot" in value &&
-    typeof value.slot === "string" &&
-    HostBindingBrand in value &&
-    typeof value[HostBindingBrand] === "function"
+    typeof value === "object" && value !== null && HostBindingBrand in value
   );
 }

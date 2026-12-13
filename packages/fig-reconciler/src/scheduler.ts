@@ -3,6 +3,8 @@
 // Internal to fig-reconciler — the reconciler is its only consumer, so it is
 // deliberately not a published package.
 
+import { isThenable } from "@bgub/fig/internal";
+
 export type PriorityLevel = 1 | 2 | 3 | 4 | 5;
 export type SchedulerCallback = () => SchedulerCallback | undefined;
 
@@ -38,79 +40,59 @@ function compare(a: Task, b: Task): number {
   return a.expirationTime - b.expirationTime || a.id - b.id;
 }
 
-class MinHeap {
-  readonly items: Task[] = [];
+const taskQueue: Task[] = [];
 
-  push(value: Task): void {
-    this.items.push(value);
-    this.siftUp(this.items.length - 1);
-  }
+function pushTask(value: Task): void {
+  let index = taskQueue.length;
+  taskQueue.push(value);
 
-  peek(): Task | null {
-    return this.items[0] ?? null;
-  }
+  while (index > 0) {
+    const parentIndex = (index - 1) >>> 1;
+    const parent = taskQueue[parentIndex];
+    if (compare(parent, value) <= 0) return;
 
-  pop(): Task | null {
-    const first = this.items[0];
-    const last = this.items.pop();
-
-    if (first === undefined || last === undefined) return null;
-
-    if (first !== last) {
-      this.items[0] = last;
-      this.siftDown(0);
-    }
-
-    return first;
-  }
-
-  private siftUp(index: number): void {
-    const value = this.items[index];
-
-    while (index > 0) {
-      const parentIndex = (index - 1) >>> 1;
-      const parent = this.items[parentIndex];
-      if (compare(parent, value) <= 0) return;
-
-      this.items[parentIndex] = value;
-      this.items[index] = parent;
-      index = parentIndex;
-    }
-  }
-
-  private siftDown(index: number): void {
-    const length = this.items.length;
-    const value = this.items[index];
-
-    while (index < length) {
-      const leftIndex = index * 2 + 1;
-      const rightIndex = leftIndex + 1;
-      let smallest = index;
-
-      if (
-        leftIndex < length &&
-        compare(this.items[leftIndex], this.items[smallest]) < 0
-      ) {
-        smallest = leftIndex;
-      }
-
-      if (
-        rightIndex < length &&
-        compare(this.items[rightIndex], this.items[smallest]) < 0
-      ) {
-        smallest = rightIndex;
-      }
-
-      if (smallest === index) return;
-
-      this.items[index] = this.items[smallest];
-      this.items[smallest] = value;
-      index = smallest;
-    }
+    taskQueue[parentIndex] = value;
+    taskQueue[index] = parent;
+    index = parentIndex;
   }
 }
 
-const taskQueue = new MinHeap();
+function popTask(): void {
+  const first = taskQueue[0];
+  const last = taskQueue.pop();
+  if (last === undefined || first === last) return;
+
+  taskQueue[0] = last;
+  const length = taskQueue.length;
+  let index = 0;
+
+  while (index < length) {
+    const leftIndex = index * 2 + 1;
+    const rightIndex = leftIndex + 1;
+    let smallest = index;
+
+    if (
+      leftIndex < length &&
+      compare(taskQueue[leftIndex], taskQueue[smallest]) < 0
+    ) {
+      smallest = leftIndex;
+    }
+
+    if (
+      rightIndex < length &&
+      compare(taskQueue[rightIndex], taskQueue[smallest]) < 0
+    ) {
+      smallest = rightIndex;
+    }
+
+    if (smallest === index) return;
+
+    taskQueue[index] = taskQueue[smallest];
+    taskQueue[smallest] = last;
+    index = smallest;
+  }
+}
+
 let taskId = 1;
 let messageLoopRunning = false;
 let needsPaint = false;
@@ -149,7 +131,7 @@ export function scheduleCallback(
   if (actQueue !== null) {
     actQueue.push(task);
   } else {
-    taskQueue.push(task);
+    pushTask(task);
     requestHostCallback();
   }
 
@@ -222,14 +204,6 @@ async function settleActCallback<T>(
   return value as Awaited<T>;
 }
 
-function isThenable(value: unknown): value is PromiseLike<unknown> {
-  return (
-    value !== null &&
-    (typeof value === "object" || typeof value === "function") &&
-    typeof (value as PromiseLike<unknown>).then === "function"
-  );
-}
-
 async function flushActQueueUntilSettled(queue: Task[]): Promise<void> {
   for (let flushes = 0; flushes < actFlushLimit; flushes += 1) {
     flushActQueue(queue);
@@ -254,17 +228,14 @@ function flushActQueue(queue: Task[]): void {
   try {
     let task = takeNextActTask(queue);
     while (task !== null) {
-      const callback = task.callback;
-
-      if (callback !== null) {
-        task.callback = null;
-        needsPaint = false;
-        startTime = now();
-        const continuation = callback();
-        if (typeof continuation === "function") {
-          task.callback = continuation;
-          queue.push(task);
-        }
+      const callback = task.callback!;
+      task.callback = null;
+      needsPaint = false;
+      startTime = now();
+      const continuation = callback();
+      if (typeof continuation === "function") {
+        task.callback = continuation;
+        queue.push(task);
       }
 
       task = takeNextActTask(queue);
@@ -349,36 +320,36 @@ const scheduleHostCallback: () => void =
       ? () => {
           if (channel === null) {
             channel = new MessageChannel();
-            channel.port1.onmessage = () => performWorkUntilDeadline();
+            channel.port1.onmessage = performWorkUntilDeadline;
           }
           channel.port2.postMessage(null);
         }
       : () => void setTimeout(performWorkUntilDeadline, 0);
 
 function flushWork(currentTime: number): boolean {
-  let task = taskQueue.peek();
-  while (task !== null) {
+  let task = taskQueue[0];
+  while (task !== undefined) {
     if (task.expirationTime > currentTime && shouldYieldToHost()) break;
 
     const callback = task.callback;
     if (callback === null) {
-      taskQueue.pop();
+      popTask();
     } else {
       task.callback = null;
       const continuation = callback();
 
       if (typeof continuation === "function") {
         task.callback = continuation;
-      } else if (task === taskQueue.peek()) {
+      } else if (task === taskQueue[0]) {
         // The callback may have scheduled work that sorts ahead of this task,
         // so only pop when this task is still at the top of the heap; a stale
         // entry is skipped via its null callback when it surfaces later.
-        taskQueue.pop();
+        popTask();
       }
     }
 
-    task = taskQueue.peek();
+    task = taskQueue[0];
   }
 
-  return task !== null;
+  return task !== undefined;
 }

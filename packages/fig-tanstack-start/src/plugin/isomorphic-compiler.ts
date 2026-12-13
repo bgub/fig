@@ -82,9 +82,10 @@ export function rewriteIsomorphicBoundaries(
   for (const localName of byLocalName.keys()) {
     const binding = path.scope.getBinding(localName);
     if (
-      binding?.referenced ||
-      (!binding?.path.isImportSpecifier() &&
-        !binding?.path.isImportDefaultSpecifier())
+      binding === undefined ||
+      binding.referenced ||
+      (!binding.path.isImportSpecifier() &&
+        !binding.path.isImportDefaultSpecifier())
     ) {
       continue;
     }
@@ -110,12 +111,12 @@ function isomorphicComponentAttribute(
   const attribute = path
     .get("attributes")
     .find(
-      (candidate) =>
+      (candidate): candidate is NodePath<babel.types.JSXAttribute> =>
         candidate.isJSXAttribute() &&
         candidate.node.name.type === "JSXIdentifier" &&
         candidate.node.name.name === "component",
     );
-  if (attribute === undefined || !attribute.isJSXAttribute()) {
+  if (attribute === undefined) {
     throw path.buildCodeFrameError(
       "Isomorphic requires a component prop containing a statically imported component.",
     );
@@ -127,7 +128,7 @@ function isomorphicComponentAttribute(
     );
   }
   const expression = value.get("expression");
-  if (Array.isArray(expression) || !expression.isIdentifier()) {
+  if (!expression.isIdentifier()) {
     throw value.buildCodeFrameError(
       "Isomorphic component must be a statically imported component identifier.",
     );

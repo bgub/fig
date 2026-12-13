@@ -5,6 +5,19 @@ import {
 import type { PartReference } from "../internal/part-reference.ts";
 import { createPartCollection } from "../internal/registration.ts";
 
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
+
+type DialogPart =
+  | {
+      readonly kind: "dialog";
+      readonly node: HTMLDialogElement;
+      readonly title: PartReference;
+      readonly description: PartReference;
+    }
+  | { readonly kind: "title" | "description" };
+
 export type DialogRegistry = ReturnType<typeof createDialogRegistry>;
 
 /**
@@ -15,16 +28,9 @@ export type DialogRegistry = ReturnType<typeof createDialogRegistry>;
  * it should be open and keeps its labelling in step with the committed DOM.
  */
 export function createDialogRegistry(registrationChanged: () => void) {
-  const parts = createPartCollection<"description" | "dialog" | "title">(
-    registrationChanged,
-  );
+  const parts = createPartCollection<DialogPart>(registrationChanged);
 
   let backdropPress: boolean | undefined;
-
-  const references = new WeakMap<
-    HTMLElement,
-    { readonly title: PartReference; readonly description: PartReference }
-  >();
 
   function bindDialog(
     node: HTMLElement,
@@ -35,32 +41,26 @@ export function createDialogRegistry(registrationChanged: () => void) {
     },
   ): void {
     if (!(node instanceof HTMLDialogElement)) return;
-    references.set(node, automatic);
-    parts.bind(node, signal, "dialog");
-  }
-
-  function node(): HTMLDialogElement | null {
-    const current = part("dialog");
-    return current instanceof HTMLDialogElement ? current : null;
+    parts.bind(node, signal, { kind: "dialog", node, ...automatic });
   }
 
   /** Reconciles labelling and modality against the committed DOM. */
   function sync(open: boolean): void {
-    const current = node();
-    if (current === null) return;
+    const entry = part("dialog");
+    if (entry === undefined || entry.value.kind !== "dialog") return;
+    const current = entry.value.node;
     if (!open) backdropPress = undefined;
-    const automatic = references.get(current);
-    automatic?.title.sync(current, part("title")?.id);
-    automatic?.description.sync(current, part("description")?.id);
+    entry.value.title.sync(current, part("title")?.node.id);
+    entry.value.description.sync(current, part("description")?.node.id);
     // Closed shells may defer their title and content until opened.
-    if (open) assertAccessibleName(current, "dialog");
+    if (open && __DEV__) assertAccessibleName(current, "dialog");
     if (open && !current.open) current.showModal();
     else if (!open && current.open) current.close();
   }
 
   return {
     bindDescription: (partNode: HTMLElement, signal: AbortSignal) =>
-      parts.bind(partNode, signal, "description"),
+      parts.bind(partNode, signal, { kind: "description" }),
     bindDialog,
     noteBackdropPress: (outside: boolean | undefined) => {
       backdropPress = outside;
@@ -71,14 +71,13 @@ export function createDialogRegistry(registrationChanged: () => void) {
       return outside;
     },
     bindTitle: (partNode: HTMLElement, signal: AbortSignal) =>
-      parts.bind(partNode, signal, "title"),
-    node,
+      parts.bind(partNode, signal, { kind: "title" }),
     sync,
   };
 
-  function part(kind: "description" | "dialog" | "title") {
-    const matches = parts.items().filter((entry) => entry.value === kind);
-    assertSinglePart(matches, `dialog ${kind}`);
-    return matches.at(-1)?.node;
+  function part(kind: DialogPart["kind"]) {
+    const matches = parts.items().filter((entry) => entry.value.kind === kind);
+    if (__DEV__) assertSinglePart(matches, `dialog ${kind}`);
+    return matches.at(-1);
   }
 }

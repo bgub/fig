@@ -1,5 +1,3 @@
-const phrasingContainers = "|a|button|p|";
-
 // HTML parser auto-close rules are scoped: these tags reset the "is there an
 // open <a>/<button>/<p>?" checks, so e.g. <a><table><td><a> and
 // <p><button><div> parse without re-parenting and must not be flagged.
@@ -102,20 +100,16 @@ function validWithParent(child: string, parent: string): boolean {
     case "tfoot":
     case "thead":
     case "tr":
-      return parent === "template";
     case "td":
     case "th":
-      return parent === "tr" || parent === "template";
-    case "option":
-      return parent === "datalist" || parent === "template";
     case "optgroup":
-      return parent === "template";
     case "head":
     case "body":
     case "frameset":
-      return parent === "html" || parent === "template";
     case "frame":
       return parent === "template";
+    case "option":
+      return parent === "datalist" || parent === "template";
     case "html":
       return false;
   }
@@ -146,8 +140,12 @@ function invalidAncestorFor(
   for (const ancestorType of ancestors) {
     const ancestor = normalizedTag(ancestorType);
 
-    if (child === ancestor && tagIn(phrasingContainers, child)) {
-      if (child === "p" ? inButtonScope : inScope) return ancestor;
+    if (
+      inScope &&
+      child === ancestor &&
+      (child === "a" || child === "button")
+    ) {
+      return ancestor;
     }
     if (inButtonScope && ancestor === "p" && tagIn(pAutoClosingTags, child)) {
       return ancestor;

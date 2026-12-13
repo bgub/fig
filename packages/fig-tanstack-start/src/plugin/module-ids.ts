@@ -1,5 +1,5 @@
 import { Buffer } from "node:buffer";
-import { isAbsolute, relative, sep } from "node:path";
+import { isAbsolute, relative } from "node:path";
 
 export const payloadManifestDefinitionQuery = "fig-payload-manifest";
 export const payloadModuleQuery = "fig-payload-module";
@@ -58,5 +58,5 @@ export function toViteFsPath(path: string): string {
 }
 
 function normalizePath(path: string): string {
-  return path.split(sep).join("/").replaceAll("\\", "/");
+  return path.replaceAll("\\", "/");
 }

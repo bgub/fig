@@ -5,10 +5,10 @@ declare const __FIG_DEV__: boolean | undefined;
 const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
 type StyleTarget = Record<string, unknown> & {
-  readonly length?: number;
-  item?: (index: number) => string;
-  removeProperty?: (name: string) => void;
-  setProperty?: (name: string, value: string) => void;
+  readonly length: number;
+  item: (index: number) => string;
+  removeProperty: (name: string) => void;
+  setProperty: (name: string, value: string) => void;
 };
 
 const warnedStyles = new Set<string>();
@@ -65,16 +65,12 @@ export function hydratedStyleNames(element: Element): string[] {
   const style = (element as Element & { style?: StyleTarget }).style;
   if (style === undefined) return [];
 
-  if (typeof style.length === "number" && typeof style.item === "function") {
-    const names: string[] = [];
-    for (let index = 0; index < style.length; index += 1) {
-      const name = style.item(index);
-      if (name !== "") names.push(name);
-    }
-    return names;
+  const names: string[] = [];
+  for (let index = 0; index < style.length; index += 1) {
+    const name = style.item(index);
+    if (name !== "") names.push(name);
   }
-
-  return Object.keys(style).filter((name) => style[name] !== "");
+  return names;
 }
 
 function styleProps(value: unknown): Record<string, unknown> {
@@ -96,7 +92,7 @@ function setStyle(style: StyleTarget, name: string, value: unknown): void {
     return;
   }
 
-  if (name.startsWith("--") && typeof style.setProperty === "function") {
+  if (name.startsWith("--")) {
     style.setProperty(name, String(value));
   } else {
     style[name] = value;
@@ -104,7 +100,7 @@ function setStyle(style: StyleTarget, name: string, value: unknown): void {
 }
 
 function clearStyle(style: StyleTarget, name: string): void {
-  if (name.startsWith("--") && typeof style.removeProperty === "function") {
+  if (name.startsWith("--")) {
     style.removeProperty(name);
   } else {
     style[name] = "";

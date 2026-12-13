@@ -1,6 +1,11 @@
 import type { MixinContext } from "@bgub/fig";
 import { type Binding, hostBinding } from "@bgub/fig-dom";
-import { type Composite, type CompositeItem } from "./composite.ts";
+
+export interface ActivatableItem {
+  readonly disabled: boolean;
+  readonly node: HTMLElement;
+  readonly value: unknown;
+}
 
 /** Composes a widget's element binding after any the caller authored. */
 export function bindPart(
@@ -21,9 +26,9 @@ export function bindPart(
  * container does not own are ignored, a disabled item cancels the default
  * action instead of activating, and only the primary button activates.
  */
-export function activateOnClick(
-  registry: Composite,
-  activate: (item: CompositeItem, event: MouseEvent) => void,
+export function activateOnClick<Item extends ActivatableItem>(
+  registry: { itemAt(target: EventTarget | null): Item | undefined },
+  activate: (item: Item, event: MouseEvent) => void,
 ): (event: MouseEvent) => void {
   return (event) => {
     if (event.defaultPrevented) return;
@@ -64,4 +69,12 @@ export function setIdReference(
 ): void {
   if (id === undefined || id === "") node.removeAttribute(name);
   else node.setAttribute(name, id);
+}
+
+export function sameValue(left: unknown, right: unknown): boolean {
+  return left === right || Object.is(left, right);
+}
+
+export function onAbort(signal: AbortSignal, callback: () => void): void {
+  signal.addEventListener("abort", callback, { once: true });
 }

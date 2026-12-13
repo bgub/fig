@@ -130,9 +130,6 @@ export function createRootDataStore(host: FigDataStoreHost): FigDataStore {
     ): boolean {
       return inner?.commitDataDependencies(owner, previousOwner, reads) ?? true;
     },
-    deleteDataOwner(owner: object): void {
-      inner?.deleteDataOwner(owner);
-    },
     holdDataRead(reads: FigDataReads, canonicalKey: string): void {
       if (inner !== null) inner.holdDataRead(reads, canonicalKey);
       else if (!reads.has(canonicalKey)) reads.set(canonicalKey, undefined);

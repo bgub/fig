@@ -240,7 +240,7 @@ describe("@bgub/fig", () => {
 
     expect(store.readData(labelResource, ["one"], ownerReads)).toBe("ready");
     store.commitDataDependencies(owner, null, ownerReads);
-    store.deleteDataOwner(owner);
+    store.releaseDataOwner(owner);
     await waitForNextMacrotask();
 
     expect(evicted).toEqual(['["label","one"]']);
@@ -1192,7 +1192,7 @@ describe("generation-lifetime loader signals", () => {
 
     expect(store.readData(resource, ["one"], ownerReads)).toBe("loaded");
     store.commitDataDependencies(owner, null, ownerReads);
-    store.deleteDataOwner(owner);
+    store.releaseDataOwner(owner);
     await waitForNextMacrotask();
 
     expect(signals[0]?.aborted).toBe(true);

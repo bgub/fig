@@ -268,7 +268,7 @@ export function payloadCodecIdFromContentType(
   const parts = contentTypeHeader.split(";").slice(1);
   for (const part of parts) {
     const [name, rawValue] = part.split("=");
-    if (name?.trim().toLowerCase() !== "codec") continue;
+    if (name.trim().toLowerCase() !== "codec") continue;
     const value = rawValue?.trim();
     if (value === undefined || value.length === 0) return null;
     return value.replace(/^"|"$/g, "");
@@ -329,10 +329,11 @@ function createPayloadGraphDecodeContext(): PayloadGraphDecodeContext {
         return value;
       },
       read(id) {
-        if (!refs.has(id)) {
+        const existing = refs.get(id);
+        if (existing === undefined) {
           throw new Error(`Payload referenced unknown object id ${id}.`);
         }
-        return refs.get(id);
+        return existing;
       },
     },
   };
@@ -414,13 +415,9 @@ export function encodePayloadValueWithGraph(
     );
   }
 
-  if (typeof value === "object" && value !== null) {
-    return serializePayloadPlainObject(value, graph, (child) =>
-      encodePayloadValueWithGraph(child, graph),
-    );
-  }
-
-  throw new Error(`Cannot serialize ${typeof value} into the payload.`);
+  return serializePayloadPlainObject(value as object, graph, (child) =>
+    encodePayloadValueWithGraph(child, graph),
+  );
 }
 
 /** Serializes payload map. */
@@ -528,7 +525,7 @@ function plainPayloadObject(value: object): Record<string, unknown> {
   const prototype = Object.getPrototypeOf(value);
   if (prototype !== Object.prototype && prototype !== null) {
     throw new Error(
-      `Cannot serialize ${prototype?.constructor?.name ?? "object"} into the payload.`,
+      `Cannot serialize ${prototype.constructor?.name ?? "object"} into the payload.`,
     );
   }
   return value as Record<string, unknown>;
@@ -563,8 +560,7 @@ function decodeModelValue(
   graph: PayloadGraphDecodeContext,
 ): unknown {
   if (model === null) return null;
-  if (Array.isArray(model))
-    return model.map((item) => decodeModelValue(item, graph));
+  if (Array.isArray(model)) return model.map(graph.decodeChild);
   if (typeof model !== "object") return model;
 
   if (isPayloadValueSpecialModel(model)) {
@@ -639,8 +635,11 @@ export function decodePayloadValueTag(
         model.id,
         () => ({}),
         (value) => {
-          for (const [name, child] of Object.entries(model.value)) {
-            definePayloadProperty(value, name, decodeChild(child));
+          const source = model.value;
+          for (const name in source) {
+            if (Object.hasOwn(source, name)) {
+              definePayloadProperty(value, name, decodeChild(source[name]!));
+            }
           }
         },
       );
@@ -667,8 +666,10 @@ export function decodePayloadRecord(
   decodeChild: (model: PayloadModel) => unknown,
 ): Record<string, unknown> {
   const decoded: Record<string, unknown> = {};
-  for (const [name, child] of Object.entries(value)) {
-    definePayloadProperty(decoded, name, decodeChild(child));
+  for (const name in value) {
+    if (Object.hasOwn(value, name)) {
+      definePayloadProperty(decoded, name, decodeChild(value[name]!));
+    }
   }
   return decoded;
 }

@@ -4,9 +4,11 @@ import {
   dataResource,
   type DataResourceWatchContext,
   readData,
+  readPromise,
   Suspense,
   transition,
   useState,
+  useTransition,
 } from "@bgub/fig";
 import { afterEach, expect, it } from "vitest";
 import { act } from "./act.ts";
@@ -505,4 +507,211 @@ it("releases a superseded root-level key when the newer transition commits", asy
   expect(second?.signal.aborted).toBe(false);
   await act(async () => first?.publish("late"));
   expect(test.host.querySelector("output")?.textContent).toBe("second");
+});
+
+it("does not loop when a preserved transition captures an earlier push-only sibling fallback", async () => {
+  const watches: DataResourceWatchContext<string>[] = [];
+  let keyReads = 0;
+  const pushSibling = dataResource<[], string>({
+    key: () => {
+      keyReads += 1;
+      if (keyReads > 40) throw new Error("Preserved transition retry loop");
+      return ["preserved-earlier-push-sibling"];
+    },
+    watch: (context) => {
+      watches.push(context);
+    },
+  });
+
+  let resolveB!: (value: string) => void;
+  const promiseB = new Promise<string>((resolve) => {
+    resolveB = resolve;
+  });
+  let startTransition!: ReturnType<typeof useTransition>[1];
+  let setNext!: (value: boolean) => void;
+
+  function SiblingA() {
+    return <span data-a>{readData(pushSibling)}</span>;
+  }
+
+  function BoundaryB({ suspend }: { suspend: boolean }) {
+    const label = suspend ? readPromise(promiseB) : "initial-B";
+    return <span data-b>{label}</span>;
+  }
+
+  function App() {
+    const [next, set] = useState(false);
+    const [, start] = useTransition();
+    startTransition = start;
+    setNext = set;
+    return (
+      <main>
+        {next && (
+          <Suspense fallback={<span data-a-fb>loading-A</span>}>
+            <SiblingA />
+          </Suspense>
+        )}
+        <Suspense fallback={<span data-b-fb>loading-B</span>}>
+          <BoundaryB suspend={next} />
+        </Suspense>
+      </main>
+    );
+  }
+
+  const host = container();
+  const errors: unknown[] = [];
+  const root = createRoot(host, {
+    onUncaughtError: (error) => errors.push(error),
+  });
+  roots.push(root);
+
+  await act(async () => root.render(<App />));
+  expect(host.textContent).toBe("initial-B");
+
+  await act(async () => {
+    startTransition(() => setNext(true));
+  });
+  // Boundary B preserves the committed screen; Sibling A's push-only watch
+  // must stay held at root scope rather than evicting and spinning.
+  expect(errors).toEqual([]);
+  expect(host.textContent).toBe("initial-B");
+  expect(watches).toHaveLength(1);
+  expect(watches[0]?.signal.aborted).toBe(false);
+
+  await act(async () => {
+    watches[0]!.publish("ready-A");
+    resolveB("ready-B");
+  });
+  expect(errors).toEqual([]);
+  expect(host.textContent).toBe("ready-Aready-B");
+});
+
+it("releases one suspended transition's root-held push watch without waiting on another suspended transition", async () => {
+  const watchesA: DataResourceWatchContext<string>[] = [];
+  const watchesB: DataResourceWatchContext<string>[] = [];
+  const pushA = dataResource<[], string>({
+    key: () => ["independent-transition-hold-a"],
+    watch: (context) => {
+      watchesA.push(context);
+    },
+  });
+  const pushB = dataResource<[], string>({
+    key: () => ["independent-transition-hold-b"],
+    watch: (context) => {
+      watchesB.push(context);
+    },
+  });
+
+  let resolve1!: (value: string) => void;
+  let resolve2!: (value: string) => void;
+  const promise1 = new Promise<string>((resolve) => {
+    resolve1 = resolve;
+  });
+  const promise2 = new Promise<string>((resolve) => {
+    resolve2 = resolve;
+  });
+
+  let start1!: ReturnType<typeof useTransition>[1];
+  let start2!: ReturnType<typeof useTransition>[1];
+  let setStep1!: (value: number) => void;
+  let setStep2!: (value: number) => void;
+
+  function SiblingA() {
+    return <span>{readData(pushA)}</span>;
+  }
+
+  function SiblingB() {
+    return <span>{readData(pushB)}</span>;
+  }
+
+  function Gate({
+    suspend,
+    promise,
+    idle,
+  }: {
+    suspend: boolean;
+    promise: Promise<string>;
+    idle: string;
+  }) {
+    return <span>{suspend ? readPromise(promise) : idle}</span>;
+  }
+
+  function Branch1() {
+    const [step, set] = useState(0);
+    const [, start] = useTransition();
+    start1 = start;
+    setStep1 = set;
+    return (
+      <section>
+        {step === 1 && (
+          <Suspense fallback={<span>load-A</span>}>
+            <SiblingA />
+          </Suspense>
+        )}
+        <Suspense fallback={<span>load-1</span>}>
+          <Gate suspend={step === 1} promise={promise1} idle={`b1:${step}`} />
+        </Suspense>
+      </section>
+    );
+  }
+
+  function Branch2() {
+    const [step, set] = useState(0);
+    const [, start] = useTransition();
+    start2 = start;
+    setStep2 = set;
+    return (
+      <section>
+        {step === 1 && (
+          <Suspense fallback={<span>load-B</span>}>
+            <SiblingB />
+          </Suspense>
+        )}
+        <Suspense fallback={<span>load-2</span>}>
+          <Gate suspend={step === 1} promise={promise2} idle={`b2:${step}`} />
+        </Suspense>
+      </section>
+    );
+  }
+
+  const host = container();
+  const root = createRoot(host);
+  roots.push(root);
+
+  await act(async () =>
+    root.render(
+      <main>
+        <Branch1 />
+        <Branch2 />
+      </main>,
+    ),
+  );
+  expect(host.textContent).toBe("b1:0b2:0");
+
+  await act(async () => {
+    start1(() => setStep1(1));
+  });
+  await act(async () => {
+    start2(() => setStep2(1));
+  });
+  expect(watchesA).toHaveLength(1);
+  expect(watchesB).toHaveLength(1);
+  expect(watchesA[0]?.signal.aborted).toBe(false);
+  expect(watchesB[0]?.signal.aborted).toBe(false);
+
+  // Supersede and complete Branch1's transition so its lane finishes while
+  // Branch2's transition remains suspended.
+  await act(async () => {
+    setStep1(2);
+    resolve1("unused");
+  });
+  expect(host.textContent).toBe("b1:2b2:0");
+  expect(watchesA[0]?.signal.aborted).toBe(true);
+  expect(watchesB[0]?.signal.aborted).toBe(false);
+
+  await act(async () => {
+    watchesB[0]!.publish("ready-B");
+    resolve2("done-2");
+  });
+  expect(host.textContent).toBe("b1:2ready-Bdone-2");
 });

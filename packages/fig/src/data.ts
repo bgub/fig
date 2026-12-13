@@ -195,7 +195,6 @@ export interface FigDataStore extends FigDataStoreHandle {
     previousOwner: object | null,
     reads?: FigDataReads,
   ): boolean;
-  deleteDataOwner(owner: object): void;
   // Adds a key to an attempt's read set without a snapshot, holding the key
   // like a read made through readData. Suspense boundaries use it to take
   // over the reads of the content they suspended.
@@ -342,7 +341,7 @@ export function dataResourceKeysForError(
   if (!isAttributableError(error)) return undefined;
 
   const keys = objectDataErrors.get(error);
-  return keys === undefined || keys.length === 0 ? undefined : [...keys];
+  return keys === undefined ? undefined : [...keys];
 }
 
 function sameDataResourceKey(a: DataResourceKey, b: DataResourceKey): boolean {

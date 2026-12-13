@@ -23,7 +23,6 @@ import {
   requestChanges,
   useControllableValue,
 } from "../internal/controllable-value.ts";
-import { sameValue } from "../internal/composite.ts";
 import {
   assertControlLabel,
   expectHost,
@@ -31,14 +30,23 @@ import {
 } from "../internal/diagnostics.ts";
 import { createFormReset } from "../internal/form-reset.ts";
 import { usePartIds } from "../internal/ids.ts";
-import { createListbox, type ListboxOption } from "../internal/listbox.ts";
+import {
+  createListbox,
+  type ListboxOption,
+  listboxOptionMixin,
+  type ListboxRegistry,
+} from "../internal/listbox.ts";
 import type {
   OpenChangeDetails,
   OpenChangeHandler,
 } from "../internal/open-state.ts";
 import { usePopupState } from "../internal/popup-state.ts";
-import { bindPart, setIdReference } from "../internal/parts.ts";
+import { bindPart, sameValue, setIdReference } from "../internal/parts.ts";
 import { useRegistrationReconcile } from "../internal/reconcile.ts";
+
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
 export type ComboboxOpenChangeDetails = OpenChangeDetails;
 export type ComboboxOpenChangeHandler = OpenChangeHandler;
@@ -98,8 +106,6 @@ export interface ComboboxProps<Value = unknown> extends ComboboxOptions<Value> {
   children: (combobox: ComboboxParts<Value>) => FigNode;
 }
 
-type ComboboxRegistry = ReturnType<typeof createListbox>;
-
 interface ComboboxState {
   readonly inline: boolean;
   readonly labels: WeakMap<HTMLElement, PartReference>;
@@ -117,7 +123,7 @@ interface ComboboxState {
   readonly nativeToggle: (event: Event) => void;
   readonly popupId: string;
   readonly readOnly: boolean;
-  readonly registry: ComboboxRegistry;
+  readonly registry: ListboxRegistry;
   readonly requestOpen: (
     open: boolean,
     event: Event,
@@ -125,19 +131,11 @@ interface ComboboxState {
   ) => boolean;
   readonly select: (option: ListboxOption, event: Event) => void;
   readonly setHighlighted: (value: unknown, scroll: boolean) => void;
-  readonly setOpen: (open: boolean) => void;
-}
-
-interface ComboboxOptionState {
-  readonly disabled: boolean;
-  readonly selected: boolean;
-  readonly textValue: string | undefined;
-  readonly value: unknown;
 }
 
 const comboboxInputMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: ComboboxState) => {
-    expectHost(context, "combobox input", "input");
+    if (__DEV__) expectHost(context, "combobox input", "input");
     const disabled = state.disabled || context.props.disabled === true;
     const readOnly = state.readOnly || context.props.readonly === true;
     return {
@@ -223,7 +221,7 @@ const comboboxInputMixin = /* @__PURE__ */ createMixin(
 
 const comboboxPopupMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: ComboboxState) => {
-    expectPopupId(context, state.popupId, "combobox popup");
+    if (__DEV__) expectPopupId(context, state.popupId, "combobox popup");
     const label = createPartReference(context, "aria-labelledby");
     return {
       ...label.props,
@@ -272,38 +270,9 @@ const comboboxPopupMixin = /* @__PURE__ */ createMixin(
   },
 );
 
-const comboboxOptionMixin = /* @__PURE__ */ createMixin(
-  (context: MixinContext, state: ComboboxState, own: ComboboxOptionState) => {
-    const disabled = own.disabled || context.props.disabled === true;
-    return {
-      "aria-disabled": disabled ? "true" : undefined,
-      "aria-selected": own.selected ? "true" : "false",
-      bind: bindPart(context, state.registry, (node, signal) =>
-        state.registry.bindOption(node, signal, {
-          disabled,
-          textValue: own.textValue,
-          value: own.value,
-        }),
-      ),
-      "data-disabled": disabled ? "" : undefined,
-      "data-highlighted": sameValue(state.highlighted, own.value)
-        ? ""
-        : undefined,
-      "data-selected": own.selected ? "" : undefined,
-      id: context.props.id ?? state.idFor(own.value, "option"),
-      role: "option",
-      type:
-        context.type === "button"
-          ? (context.props.type ?? "button")
-          : undefined,
-      tabindex: -1,
-    };
-  },
-);
-
 const comboboxHiddenInputMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: ComboboxState) => {
-    expectHost(context, "combobox hidden input", "input");
+    if (__DEV__) expectHost(context, "combobox hidden input", "input");
     return {
       bind: bindPart(context, state.registry, state.bindHiddenInput),
       disabled: state.disabled ? true : undefined,
@@ -411,11 +380,14 @@ export function useCombobox<Value = unknown>(
     if (!accepted) return;
     setOpen(false);
   });
-  const reset = useStableEvent(() => {
-    selectedValue.reset();
-    query.reset();
-  });
-  const formReset = useMemo(() => createFormReset(reset), []);
+  const formReset = useMemo(
+    () =>
+      createFormReset(() => {
+        selectedValue.reset();
+        query.reset();
+      }),
+    [],
+  );
 
   useBeforePaint((signal) => {
     if (options.inline) {
@@ -468,7 +440,7 @@ export function useCombobox<Value = unknown>(
     } else trackers.scrollTo = undefined;
     const input = popup.anchor();
     if (input !== undefined) {
-      assertControlLabel(input);
+      if (__DEV__) assertControlLabel(input);
       const popupNode = registry.containerNode();
       if (popupNode !== null) {
         const labelledBy = input.getAttribute("aria-labelledby") ?? undefined;
@@ -523,7 +495,6 @@ export function useCombobox<Value = unknown>(
     nativeToggle,
     select,
     setHighlighted,
-    setOpen,
   };
 
   return {
@@ -532,7 +503,7 @@ export function useCombobox<Value = unknown>(
     inputValue,
     open,
     option: (optionValue, optionOptions = {}) =>
-      comboboxOptionMixin(state, {
+      listboxOptionMixin(state, {
         disabled: optionOptions.disabled === true,
         selected: value !== null && sameValue(value, optionValue),
         textValue: optionOptions.textValue,

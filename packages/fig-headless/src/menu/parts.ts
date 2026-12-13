@@ -113,10 +113,14 @@ const menuBehavior = /* @__PURE__ */ createMixin(
           } else state.registry.focusByTypeahead(event.key);
           return;
         }
-        const moved = state.registry.moveFocus(event, {
-          loop: true,
-          orientation: "vertical",
-        });
+        const moved = state.registry.moveFocus(
+          event,
+          {
+            loop: true,
+            orientation: "vertical",
+          },
+          item,
+        );
         if (
           moved === undefined &&
           !event.altKey &&

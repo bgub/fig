@@ -1,7 +1,11 @@
-import { type Composite, sameValue } from "./composite.ts";
+import { type Composite, type CompositeItem } from "./composite.ts";
 import { assertPanelOwner, assertUniqueValues } from "./diagnostics.ts";
-import { setIdReference } from "./parts.ts";
+import { sameValue, setIdReference } from "./parts.ts";
 import { createPartCollection } from "./registration.ts";
+
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
 /**
  * Pairs composite items with the panels they control.
@@ -22,13 +26,13 @@ export function createRelations(
     value: unknown,
   ): void {
     panels.bind(node, signal, value);
-    assertUniqueValues(panels.items(), "panel");
+    if (__DEV__) assertUniqueValues(panels.items(), "panel");
   }
 
-  function sync(): void {
+  function sync(): readonly CompositeItem[] {
     const items = composite.items();
     const mountedPanels = panels.items();
-    assertUniqueValues(mountedPanels, "panel");
+    if (__DEV__) assertUniqueValues(mountedPanels, "panel");
     for (const item of items) {
       const panel = mountedPanels.find((entry) =>
         sameValue(entry.value, item.value),
@@ -37,9 +41,10 @@ export function createRelations(
     }
     for (const panel of mountedPanels) {
       const owner = items.find((item) => sameValue(item.value, panel.value));
-      assertPanelOwner(owner?.node);
+      if (__DEV__) assertPanelOwner(owner?.node);
       setIdReference(panel.node, "aria-labelledby", owner?.node.id);
     }
+    return items;
   }
 
   return { bindPanel, sync };

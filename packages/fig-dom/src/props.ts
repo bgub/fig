@@ -41,61 +41,35 @@ export function updateElement(
 
   const type = elementName(element);
   const html = isHtmlElement(element);
-  const names = Object.keys(previousProps);
 
-  for (const name in nextProps) {
-    if (Object.hasOwn(nextProps, name) && !Object.hasOwn(previousProps, name)) {
-      names.push(name);
-    }
+  for (const name in previousProps) {
+    if (!Object.hasOwn(previousProps, name)) continue;
+    applyProp(
+      element,
+      type,
+      html,
+      name,
+      previousProps[name],
+      nextProps[name],
+      nextProps,
+      options,
+    );
   }
 
-  for (const name of names) {
-    const previous = previousProps[name];
-    const next = nextProps[name];
-
-    if (name === "mix") continue;
-
-    if (name === "bind") {
+  for (const name in nextProps) {
+    if (!Object.hasOwn(nextProps, name) || Object.hasOwn(previousProps, name)) {
       continue;
     }
-
-    if (name === "unsafeHTML") {
-      if (options.hydrating === true) unsafeHTMLValue(next);
-      else if (previous !== next) setUnsafeHTML(element, next);
-      continue;
-    }
-
-    if (reserved(name)) {
-      if (__DEV__ && event(name)) {
-        warnDroppedProp(name, eventPropWarning(name, type, nextProps));
-      }
-      continue;
-    }
-
-    if (isFormProp(name)) {
-      if (
-        __DEV__ &&
-        (name === "checked" || name === "defaultChecked") &&
-        next !== undefined &&
-        typeof next !== "boolean" &&
-        next !== null
-      ) {
-        warnDroppedProp(
-          `${name}:${typeof next}`,
-          // The value is useful in a development diagnostic; intentional JS
-          // coercion also handles symbols and custom toString implementations.
-          // oxlint-disable-next-line typescript/no-base-to-string
-          `The "${name}" prop received a ${typeof next} (${String(next)}); ` +
-            "Fig treats only `true` as checked, so this renders unchecked.",
-        );
-      }
-      updateFormControl(element, type, name, next, nextProps, options);
-      continue;
-    }
-
-    if (previous === next) continue;
-    if (name === "style") updateStyle(element, previous, next);
-    else setAttribute(element, hostAttributeName(name, html), next);
+    applyProp(
+      element,
+      type,
+      html,
+      name,
+      undefined,
+      nextProps[name],
+      nextProps,
+      options,
+    );
   }
 
   updateSelect(element, type, nextProps, options);
@@ -108,6 +82,57 @@ export function updateElement(
   // after all props are applied, regardless of their authored/mixin order.
   if (previousProps.bind !== nextProps.bind)
     updateBind(element, nextProps.bind, options.assetOwner);
+}
+
+function applyProp(
+  element: Element,
+  type: string,
+  html: boolean,
+  name: string,
+  previous: unknown,
+  next: unknown,
+  nextProps: Props,
+  options: HostUpdateOptions & { assetOwner?: AssetResourceOwner },
+): void {
+  if (name === "mix" || name === "bind") return;
+
+  if (name === "unsafeHTML") {
+    if (options.hydrating === true) unsafeHTMLValue(next);
+    else if (previous !== next) setUnsafeHTML(element, next);
+    return;
+  }
+
+  if (reserved(name)) {
+    if (__DEV__ && event(name)) {
+      warnDroppedProp(name, eventPropWarning(name, type, nextProps));
+    }
+    return;
+  }
+
+  if (isFormProp(name)) {
+    if (
+      __DEV__ &&
+      (name === "checked" || name === "defaultChecked") &&
+      next !== undefined &&
+      typeof next !== "boolean" &&
+      next !== null
+    ) {
+      warnDroppedProp(
+        `${name}:${typeof next}`,
+        // The value is useful in a development diagnostic; intentional JS
+        // coercion also handles symbols and custom toString implementations.
+        // oxlint-disable-next-line typescript/no-base-to-string
+        `The "${name}" prop received a ${typeof next} (${String(next)}); ` +
+          "Fig treats only `true` as checked, so this renders unchecked.",
+      );
+    }
+    updateFormControl(element, type, name, next, nextProps, options);
+    return;
+  }
+
+  if (previous === next) return;
+  if (name === "style") updateStyle(element, previous, next);
+  else setAttribute(element, hostAttributeName(name, html), next);
 }
 
 // Dev-only, deduped by key: silently dropping a prop the author clearly
@@ -295,30 +320,19 @@ function hydratedAttributeName(
 function attributeNames(element: Element): string[] {
   const attributes = element.attributes as
     | (NamedNodeMap & Iterable<Attr>)
-    | Record<string, unknown>
-    | undefined;
+    | Record<string, unknown>;
 
-  if (attributes === undefined) return [];
-
-  if (
-    "length" in attributes &&
-    typeof attributes.length === "number" &&
-    "item" in attributes &&
-    typeof attributes.item === "function"
-  ) {
+  if (typeof attributes.item === "function") {
     const names: string[] = [];
-    for (let index = 0; index < attributes.length; index += 1) {
-      const attribute = attributes.item(index);
+    for (
+      let index = 0;
+      index < (attributes as NamedNodeMap).length;
+      index += 1
+    ) {
+      const attribute = (attributes as NamedNodeMap).item(index);
       if (attribute !== null) names.push(attribute.name);
     }
     return names;
-  }
-
-  if (Symbol.iterator in attributes) {
-    return Array.from(
-      attributes as Iterable<Attr>,
-      (attribute) => attribute.name,
-    );
   }
 
   return Object.keys(attributes);
@@ -326,9 +340,7 @@ function attributeNames(element: Element): string[] {
 
 function setUnsafeHTML(element: Element, value: unknown): void {
   const html = unsafeHTMLValue(value);
-  if (!("innerHTML" in element)) return;
-
-  (element as Element & { innerHTML: string }).innerHTML = html ?? "";
+  element.innerHTML = html ?? "";
 }
 
 function unsafeHTMLValue(value: unknown): string | null {

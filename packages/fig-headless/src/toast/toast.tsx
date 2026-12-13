@@ -17,6 +17,10 @@ import { bindPart, triggerProps } from "../internal/parts.ts";
 import { useRegistrationReconcile } from "../internal/reconcile.ts";
 import { createToastRegistry, type ToastRegistration } from "./registry.ts";
 
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
+
 export type ToastPriority = "assertive" | "polite";
 export type ToastDismissReason = "dismiss" | "timeout";
 
@@ -123,7 +127,7 @@ const toastMixin = /* @__PURE__ */ createMixin(
 
 const toastDismissMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: ToastRegionState, value: unknown) => {
-    expectHost(context, "toast dismiss control", "button");
+    if (__DEV__) expectHost(context, "toast dismiss control", "button");
     return {
       ...triggerProps(context, { disabled: false }),
       mix: on("click", (event) => {
@@ -140,24 +144,20 @@ const toastDismissMixin = /* @__PURE__ */ createMixin(
 export function useToastRegion<Value = unknown>(
   options: ToastRegionOptions<Value>,
 ): ToastRegionParts<Value> {
-  const requestReconcile = useRegistrationReconcile();
-  const emitDismiss = useStableEvent(
-    (value: unknown, details: ToastDismissDetails, signal: AbortSignal) => {
-      options.onDismiss(value as Value, details, signal);
-    },
-  );
+  const requestReconcile = __DEV__ ? useRegistrationReconcile() : undefined;
   const dismiss = useStableEvent(
     (
       value: unknown,
       reason: ToastDismissReason,
       event: Event | null,
       trigger: Element,
+      signal: AbortSignal,
     ) => {
-      const details: ToastDismissDetails = {
-        ...createChangeDetails(event, trigger),
-        reason,
-      };
-      emitDismiss(value, details);
+      options.onDismiss(
+        value as Value,
+        { ...createChangeDetails(event, trigger), reason },
+        signal,
+      );
     },
   );
   const registry = useMemo(
@@ -168,9 +168,11 @@ export function useToastRegion<Value = unknown>(
     [],
   );
 
-  useBeforePaint(() => {
-    registry.validate();
-  });
+  if (__DEV__) {
+    useBeforePaint(() => {
+      registry.validate();
+    });
+  }
 
   const state: ToastRegionState = {
     dismiss,

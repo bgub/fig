@@ -1,5 +1,6 @@
-import { createPartCollection } from "./registration.ts";
-import { createComposite, sameValue } from "./composite.ts";
+import { createMixin, type MixinContext } from "@bgub/fig";
+import { bindPart, onAbort, sameValue } from "./parts.ts";
+import { createDomRegistry } from "./registration.ts";
 
 export interface ListboxOptionConfig {
   readonly disabled: boolean;
@@ -11,29 +12,73 @@ export interface ListboxOption extends ListboxOptionConfig {
   readonly node: HTMLElement;
 }
 
+export type ListboxRegistry = ReturnType<typeof createListbox>;
+
+export interface ListboxOptionMixinState {
+  readonly highlighted: unknown;
+  readonly idFor: (value: unknown, part: string) => string;
+  readonly registry: ListboxRegistry;
+}
+
+export interface ListboxOptionState {
+  readonly disabled: boolean;
+  readonly selected: boolean;
+  readonly textValue: string | undefined;
+  readonly value: unknown;
+}
+
+/** Shared option host semantics for listbox, select, and combobox. */
+export const listboxOptionMixin = /* @__PURE__ */ createMixin(
+  (
+    context: MixinContext,
+    state: ListboxOptionMixinState,
+    own: ListboxOptionState,
+  ) => {
+    const disabled = own.disabled || context.props.disabled === true;
+    return {
+      "aria-disabled": disabled ? "true" : undefined,
+      "aria-selected": own.selected ? "true" : "false",
+      bind: bindPart(context, state.registry, (node, signal) =>
+        state.registry.bindOption(node, signal, {
+          disabled,
+          textValue: own.textValue,
+          value: own.value,
+        }),
+      ),
+      "data-disabled": disabled ? "" : undefined,
+      "data-highlighted": sameValue(state.highlighted, own.value)
+        ? ""
+        : undefined,
+      "data-selected": own.selected ? "" : undefined,
+      id: context.props.id ?? state.idFor(own.value, "option"),
+      role: "option",
+      type:
+        context.type === "button"
+          ? (context.props.type ?? "button")
+          : undefined,
+      tabindex: -1,
+    };
+  },
+);
+
 /** Ordered option registration and active-descendant movement. */
 export function createListbox(name: string, registrationChanged: () => void) {
-  const composite = createComposite({
+  const registry = createDomRegistry<ListboxOption>({
     container: '[role="listbox"]',
     item: '[role="option"]',
     name,
     registrationChanged,
   });
-  const registrations = createPartCollection<ListboxOption>();
   let search = "";
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
   function bindContainer(node: HTMLElement, signal: AbortSignal): void {
-    if (!composite.bindContainer(node, signal)) return;
-    signal.addEventListener(
-      "abort",
-      () => {
-        if (searchTimer !== undefined) clearTimeout(searchTimer);
-        searchTimer = undefined;
-        search = "";
-      },
-      { once: true },
-    );
+    if (!registry.bindContainer(node, signal)) return;
+    onAbort(signal, () => {
+      if (searchTimer !== undefined) clearTimeout(searchTimer);
+      searchTimer = undefined;
+      search = "";
+    });
   }
 
   function bindOption(
@@ -41,28 +86,18 @@ export function createListbox(name: string, registrationChanged: () => void) {
     signal: AbortSignal,
     config: ListboxOptionConfig,
   ): void {
-    const option = { ...config, node };
-    registrations.bind(node, signal, option);
-    composite.bindItem(node, signal, config.value, config.disabled);
+    registry.bindEntry(node, signal, { ...config, node });
   }
 
-  function options(): readonly ListboxOption[] {
-    return composite
-      .items()
-      .flatMap((item) => registrations.get(item.node) ?? []);
-  }
-
-  function option(value: unknown): ListboxOption | undefined {
-    return options().find((entry) => sameValue(entry.value, value));
-  }
-
-  function optionAt(target: EventTarget | null): ListboxOption | undefined {
-    const item = composite.itemAt(target);
-    return item === undefined ? undefined : registrations.get(item.node);
+  function option(
+    value: unknown,
+    mounted: readonly ListboxOption[] = registry.items(),
+  ): ListboxOption | undefined {
+    return mounted.find((entry) => sameValue(entry.value, value));
   }
 
   function move(current: unknown, key: string): ListboxOption | undefined {
-    const enabled = options().filter((entry) => !entry.disabled);
+    const enabled = registry.items().filter((entry) => !entry.disabled);
     if (enabled.length === 0) return undefined;
     if (key === "Home") return enabled[0];
     if (key === "End") return enabled.at(-1);
@@ -86,19 +121,16 @@ export function createListbox(name: string, registrationChanged: () => void) {
     const normalized = key.toLocaleLowerCase();
     const repeated = search.length === 1 && search === normalized;
     search = repeated ? search : search + normalized;
-    const enabled = options().filter((entry) => !entry.disabled);
+    const enabled = registry.items().filter((entry) => !entry.disabled);
     const currentIndex = enabled.findIndex((entry) =>
       sameValue(entry.value, current),
     );
     const start = currentIndex === -1 ? 0 : currentIndex + (repeated ? 1 : 0);
     for (let offset = 0; offset < enabled.length; offset += 1) {
-      const candidate = enabled[(start + offset) % enabled.length];
+      const candidate = enabled[(start + offset) % enabled.length]!;
       const text =
-        candidate?.textValue ?? candidate?.node.textContent?.trim() ?? "";
-      if (
-        candidate !== undefined &&
-        text.toLocaleLowerCase().startsWith(search)
-      ) {
+        candidate.textValue ?? candidate.node.textContent?.trim() ?? "";
+      if (text.toLocaleLowerCase().startsWith(search)) {
         return candidate;
       }
     }
@@ -106,13 +138,13 @@ export function createListbox(name: string, registrationChanged: () => void) {
   }
 
   return {
-    ...composite,
     bindContainer,
     bindOption,
+    containerNode: registry.containerNode,
     move,
     option,
-    optionAt,
-    options,
+    optionAt: registry.itemAt,
+    options: registry.items,
     typeahead,
   };
 }

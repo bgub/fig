@@ -89,7 +89,7 @@ export class AssetResourceRegistry {
     if (this.emittedResources.has(key)) return id;
 
     this.emittedResources.add(key);
-    writeAssetTag(sink, current, id);
+    writeDeliveryTag(sink, current, id);
     return id;
   }
 
@@ -129,12 +129,12 @@ export class AssetResourceRegistry {
     for (const resource of afterMetadata) this.write(resource, sink);
   }
 
-  headHtml(nonce?: string, streamMetadata = false): string {
-    const { preamble, metadata } = this.headMetadataHtml(nonce, streamMetadata);
+  headHtml(): string {
+    const { preamble, metadata } = this.headMetadataHtml();
     return preamble + metadata;
   }
 
-  headMetadataHtml(nonce?: string, streamMetadata = false): HeadMetadataHtml {
+  headMetadataHtml(streamMetadata = false): HeadMetadataHtml {
     const buckets: Record<MetadataPhase, string[]> = {
       charset: [],
       parser: [],
@@ -144,11 +144,7 @@ export class AssetResourceRegistry {
 
     for (const resource of this.visibleMetadata().values()) {
       const bucket = buckets[metadataPhase(resource)];
-      writeAssetTag(
-        { nonce, streamMetadata, write: (chunk) => bucket.push(chunk) },
-        resource,
-        null,
-      );
+      writeMetadataTag(resource, streamMetadata, (chunk) => bucket.push(chunk));
     }
 
     return {
@@ -215,7 +211,7 @@ export class AssetResourceRegistry {
 
   private revealBlockerId(
     key: string,
-    resource: FigAssetResource,
+    resource: DeliveryResource,
   ): string | null {
     if (resource.kind !== "stylesheet") return null;
     if (resource.blocking === "none") return null;
@@ -253,62 +249,64 @@ export class AssetResourceConflictError extends Error {
 
 interface AssetSink {
   nonce?: string;
-  streamMetadata?: boolean;
   write(chunk: string): void;
 }
 
-function writeAssetTag(
+function writeMetadataTag(
+  resource: MetadataResource,
+  streamMetadata: boolean,
+  write: (chunk: string) => void,
+): void {
+  const sink = { write };
+  if (resource.kind === "title") {
+    writeElementStart(
+      "title",
+      {
+        [HYDRATION_SKIP_ATTRIBUTE]: true,
+        [STREAMED_METADATA_ATTRIBUTE]: streamMetadata
+          ? assetResourceKey(resource)
+          : undefined,
+      },
+      sink,
+    );
+    writeText(resource.value, sink);
+    writeElementEnd("title", sink);
+    return;
+  }
+  writeElementStart(
+    "meta",
+    {
+      charset: resource.charset,
+      name: resource.name,
+      property: resource.property,
+      "http-equiv": resource["http-equiv"],
+      content: resource.content,
+      [HYDRATION_SKIP_ATTRIBUTE]: true,
+      [STREAMED_METADATA_ATTRIBUTE]: streamMetadata
+        ? assetResourceKey(resource)
+        : undefined,
+      "data-fig-resource-key": resource.key,
+    },
+    sink,
+  );
+}
+
+function writeDeliveryTag(
   sink: AssetSink,
-  resource: FigAssetResource,
+  resource: DeliveryResource,
   id: string | null,
 ): void {
-  switch (resource.kind) {
-    case "title":
-      writeElementStart(
-        "title",
-        {
-          [HYDRATION_SKIP_ATTRIBUTE]: true,
-          [STREAMED_METADATA_ATTRIBUTE]: sink.streamMetadata
-            ? assetResourceKey(resource)
-            : undefined,
-        },
-        sink,
-      );
-      writeText(resource.value, sink);
-      writeElementEnd("title", sink);
-      return;
-    case "meta":
-      writeElementStart(
-        "meta",
-        {
-          charset: resource.charset,
-          name: resource.name,
-          property: resource.property,
-          "http-equiv": resource["http-equiv"],
-          content: resource.content,
-          [HYDRATION_SKIP_ATTRIBUTE]: true,
-          [STREAMED_METADATA_ATTRIBUTE]: sink.streamMetadata
-            ? assetResourceKey(resource)
-            : undefined,
-          "data-fig-resource-key": resource.key,
-        },
-        sink,
-      );
-      return;
-    default: {
-      // The attribute set is shared with the client's head insertion; only
-      // the server-side reveal-blocker id and nonce are appended here.
-      const props = assetResourceHostProps(resource, {
-        [HYDRATION_SKIP_ATTRIBUTE]: true,
-      });
-      if (resource.kind === "stylesheet" && id !== null) props.id = id;
-      if (sink.nonce !== undefined) props.nonce = sink.nonce;
+  // The attribute set is shared with the client's head insertion; only
+  // the server-side reveal-blocker id and nonce are appended here.
+  const props = assetResourceHostProps(resource, {
+    [HYDRATION_SKIP_ATTRIBUTE]: true,
+  });
+  if (id !== null) props.id = id;
+  if (sink.nonce !== undefined) props.nonce = sink.nonce;
 
-      const tag = resource.kind === "script" ? "script" : "link";
-      writeElementStart(tag, props, sink);
-      if (tag === "script") writeElementEnd("script", sink);
-    }
-  }
+  const tag = resource.kind === "script" ? "script" : "link";
+  writeElementStart(tag, props, sink);
+  if (tag === "script") writeElementEnd("script", sink);
 }
 
 function isMetadataResource(
@@ -351,7 +349,7 @@ function metadataAttributes(
   );
 }
 
-function assetSignature(resource: FigAssetResource): string {
+function assetSignature(resource: DeliveryResource): string {
   switch (resource.kind) {
     case "stylesheet":
       return signature(
@@ -399,20 +397,7 @@ function assetSignature(resource: FigAssetResource): string {
         resource.defer === true,
         resource.crossorigin ?? "",
       );
-    case "title":
-      return signature(resource.kind, resource.value);
-    case "meta":
-      return signature(
-        resource.kind,
-        resource.charset ?? "",
-        resource.name ?? "",
-        resource.property ?? "",
-        resource["http-equiv"] ?? "",
-        resource.content ?? "",
-      );
   }
-
-  return unsupportedAssetResource(resource);
 }
 
 function promoteCompatibleImagePreload(
@@ -441,10 +426,6 @@ function promoteCompatibleImagePreload(
   return currentPriority === "high"
     ? current
     : { ...current, fetchpriority: "high" };
-}
-
-function unsupportedAssetResource(resource: FigAssetResource): never {
-  throw new Error(`Unsupported asset resource kind: ${resource.kind}`);
 }
 
 function signature(...values: Array<string | boolean>): string {

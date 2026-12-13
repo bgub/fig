@@ -23,10 +23,14 @@ export function trackHoverTransit(
   }
   function move(event: PointerEvent): void {
     if (event.pointerType !== "mouse") return;
+    if (!target.isConnected) {
+      stop();
+      intent.schedule(false, close, delay, signal);
+      return;
+    }
     const rect = target.getBoundingClientRect();
     const point = { x: event.clientX, y: event.clientY };
     if (
-      target.isConnected &&
       point.x >= rect.left &&
       point.x <= rect.right &&
       point.y >= rect.top &&
@@ -35,7 +39,7 @@ export function trackHoverTransit(
       stop();
       return;
     }
-    if (!target.isConnected || !inCorridor(start, point, rect)) {
+    if (!inCorridor(start, point, rect)) {
       stop();
       intent.schedule(false, close, delay, signal);
       return;

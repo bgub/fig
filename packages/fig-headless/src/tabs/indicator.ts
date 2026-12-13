@@ -90,16 +90,16 @@ function createTabsIndicatorRegistry(registrationChanged: () => void) {
       observer = null;
       return;
     }
-    updatePosition();
+    const tabs = ownedTabs(listNode);
+    updatePosition(tabs);
 
     if (typeof ResizeObserver === "undefined") return;
     // Resize delivery must only measure; re-observing would schedule another
     // initial notification even when none of the observed sizes changed.
     if (observer === null) {
-      observer = new ResizeObserver(updatePosition);
+      observer = new ResizeObserver(() => updatePosition());
       observed = [];
     }
-    const tabs = ownedTabs(listNode);
     const targets = listNode === null ? tabs : [listNode, ...tabs];
     if (
       targets.length !== observed.length ||
@@ -111,11 +111,11 @@ function createTabsIndicatorRegistry(registrationChanged: () => void) {
     }
   }
 
-  function updatePosition(): void {
+  function updatePosition(tabs?: HTMLElement[]): void {
     const indicatorNode = indicator.node();
     if (indicatorNode === null) return;
     const listNode = list.node();
-    const active = ownedTabs(listNode).find(
+    const active = (tabs ?? ownedTabs(listNode)).find(
       (tab) => tab.getAttribute("aria-selected") === "true",
     );
     positionTabsIndicator(indicatorNode, listNode, active ?? null);

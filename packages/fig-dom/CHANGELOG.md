@@ -1,3 +1,28 @@
+## @bgub/fig-dom@2.2.3
+
+### Trim defensive guards and simplify package internals
+
+- Remove unreachable runtime guards, duplicate bookkeeping, dead branches, and hot-path throwaway allocations across core, reconciler, DOM, server, router/start, refresh, vite, and headless packages.
+- Gate `@bgub/fig-headless` development diagnostic call sites behind `__FIG_DEV__` so production builds strip diagnostics completely, and consolidate DOM registration and listbox option behavior across widgets.
+
+## @bgub/fig-dom@2.2.2
+
+### Fix ancestor-portal event deduplication and delegated handler error isolation
+
+- DOM events are no longer dispatched twice when a portal target contains its own Fig root.
+- Delegated event handler errors now report globally via `reportError` (matching native listener semantics) without interrupting remaining listeners or aborting event replay.
+
+### Preserve async context across Suspense retries
+
+Keep HTML and Payload retries in their originating request context when custom
+thenables settle inside a different request. Client root pings and committed
+boundary retries also preserve the context where their listeners were attached,
+so scheduling retains the originating interaction attribution.
+
+Retry notifications now pass through a native promise reaction, including for
+synchronously notifying thenables. Fulfillment and rejection each wake a listener
+at most once without adopting the settlement value.
+
 ## @bgub/fig-dom@2.2.0
 
 ### Stream transfer dependencies after the reveal

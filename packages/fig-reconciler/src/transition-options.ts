@@ -23,7 +23,7 @@ export interface RootTransitionOptions {
   types: string[];
 }
 
-const activeTransitions: Array<ActiveTransitionOptions | null> = [];
+const activeTransitions: Array<ActiveTransitionOptions | undefined> = [];
 const rootTransitionOptions = new WeakMap<
   object,
   Map<Lane, RecordedTransitionOptions>
@@ -33,9 +33,7 @@ export function getCurrentTransitionTypes(
   lane: Lane,
 ): ReadonlySet<string> | null {
   const transition = activeTransitions[laneToIndex(lane)];
-  return transition === undefined ||
-    transition === null ||
-    transition.types.size === 0
+  return transition === undefined || transition.types.size === 0
     ? null
     : transition.types;
 }
@@ -68,10 +66,17 @@ export function getRootTransitionOptions(
 function retainTransitionOptions(
   lane: Lane,
   options: TransitionOptions | undefined,
-): () => void {
+): (() => void) | undefined {
   const index = laneToIndex(lane);
   let transition = activeTransitions[index];
-  if (transition === undefined || transition === null) {
+  if (
+    transition === undefined &&
+    options?.types === undefined &&
+    options?.viewTransition !== "interrupt"
+  ) {
+    return undefined;
+  }
+  if (transition === undefined) {
     transition = {
       interrupt: false,
       scopes: 0,
@@ -90,17 +95,13 @@ function retainTransitionOptions(
 
   return () => {
     transition.scopes -= 1;
-    if (transition.scopes === 0) activeTransitions[index] = null;
+    if (transition.scopes === 0) activeTransitions[index] = undefined;
   };
 }
 
 function recordRootTransitionOptions(root: object, lane: Lane): void {
   const active = activeTransitions[laneToIndex(lane)];
-  if (
-    active === undefined ||
-    active === null ||
-    (active.types.size === 0 && !active.interrupt)
-  ) {
+  if (active === undefined || (active.types.size === 0 && !active.interrupt)) {
     return;
   }
 

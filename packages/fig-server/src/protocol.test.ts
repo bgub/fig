@@ -118,7 +118,6 @@ describe("server streaming protocol", () => {
     let html = "";
 
     writeRuntime({
-      identifierPrefix: "",
       nonce: "nonce-1",
       runtimeName: "__figSSR",
       runtimeWritten: false,

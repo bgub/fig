@@ -450,23 +450,19 @@ export function assetResourceFromHostValues(
   children?: FigNode,
   requireAsyncScript = false,
 ): FigAssetResource | null {
-  const withKey = (
-    resource: FigAssetResource | null,
-  ): FigAssetResource | null => {
-    if (resource === null) return null;
-    const key = readProp(prop, "data-fig-resource-key");
-    return key === undefined ? resource : { ...resource, key };
-  };
-
+  let resource: FigAssetResource | null;
   switch (type.toLowerCase()) {
     case "title":
       if (readProp(prop, "itemprop") !== undefined) return null;
-      return withKey({ kind: "title", value: textResourceValue(children) });
+      resource = { kind: "title", value: textResourceValue(children) };
+      break;
     case "meta":
       if (readProp(prop, "itemprop") !== undefined) return null;
-      return withKey(metaResourceFromHost(prop));
+      resource = metaResourceFromHost(prop);
+      break;
     case "link":
-      return withKey(linkResourceFromHost(prop));
+      resource = linkResourceFromHost(prop);
+      break;
     case "script": {
       const src = readProp(prop, "src");
       // A raw script keeps native placement and execution semantics unless the
@@ -474,18 +470,23 @@ export function assetResourceFromHostValues(
       // the opt-in path for hoisted defer, module, or synchronous scripts.
       const async = hasBooleanAttribute(prop("async"));
       if (src === undefined || (requireAsyncScript && !async)) return null;
-      return withKey({
+      resource = {
         async,
         crossorigin: readCrossorigin(prop),
         defer: hasBooleanAttribute(prop("defer")),
         kind: "script",
         module: prop("type") === "module",
         src,
-      });
+      };
+      break;
     }
     default:
       return null;
   }
+
+  if (resource === null) return null;
+  const key = readProp(prop, "data-fig-resource-key");
+  return key === undefined ? resource : { ...resource, key };
 }
 
 function metaResourceFromHost(
@@ -495,11 +496,15 @@ function metaResourceFromHost(
   const httpEquiv = readProp(prop, "http-equiv");
   const name = readProp(prop, "name");
   const property = readProp(prop, "property");
-  const identities = [charset, httpEquiv, name, property].filter(
-    (value) => value !== undefined,
-  );
-
-  if (identities.length !== 1) return null;
+  if (
+    Number(charset !== undefined) +
+      Number(httpEquiv !== undefined) +
+      Number(name !== undefined) +
+      Number(property !== undefined) !==
+    1
+  ) {
+    return null;
+  }
   if (charset !== undefined) return { charset, kind: "meta" };
 
   const content = readProp(prop, "content");
@@ -508,8 +513,7 @@ function metaResourceFromHost(
     return { content, "http-equiv": httpEquiv, kind: "meta" };
   }
   if (name !== undefined) return { content, kind: "meta", name };
-  if (property !== undefined) return { content, kind: "meta", property };
-  return null;
+  return { content, kind: "meta", property: property! };
 }
 
 function hasBooleanAttribute(value: unknown): boolean {

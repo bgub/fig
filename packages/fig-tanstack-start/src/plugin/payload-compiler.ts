@@ -254,15 +254,15 @@ function rewritePayloadComponentImports(
   });
 
   let count = 0;
-  for (const statement of path.get("body")) {
-    if (!statement.isImportDeclaration()) continue;
-    const source = statement.node.source.value;
+  for (const statement of path.node.body) {
+    if (statement.type !== "ImportDeclaration") continue;
+    const source = statement.source.value;
     if (
-      statement.node.importKind === "type" ||
+      statement.importKind === "type" ||
       isStylesheetSpecifier(source) ||
       isFigRuntimeSpecifier(source) ||
       hasModuleQuery(source, payloadModuleQuery) ||
-      !statement.node.specifiers.some(
+      !statement.specifiers.some(
         (specifier) =>
           !("importKind" in specifier && specifier.importKind === "type") &&
           componentBindings.has(specifier.local.name),
@@ -270,11 +270,7 @@ function rewritePayloadComponentImports(
     ) {
       continue;
     }
-    statement.node.source.value = withModuleQuery(
-      source,
-      payloadModuleQuery,
-      "1",
-    );
+    statement.source.value = withModuleQuery(source, payloadModuleQuery, "1");
     count += 1;
   }
   return count;
@@ -291,7 +287,5 @@ function rootJsxIdentifier(
 ): string | undefined {
   let current: typeof name = name;
   while (current.type === "JSXMemberExpression") current = current.object;
-  return current.type === "JSXIdentifier" && isComponentName(current.name)
-    ? current.name
-    : undefined;
+  return isComponentName(current.name) ? current.name : undefined;
 }

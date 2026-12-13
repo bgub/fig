@@ -47,11 +47,19 @@ export function transition<T>(
   return transitionHandler(callback, options);
 }
 
+/** Settlement callback for renderer-owned transition/action hooks. */
+export type TransitionSettlement = (
+  value: unknown,
+  failed: boolean,
+  asynchronous: boolean,
+) => void;
+
 /** Internal lifetime protocol shared by renderer and renderer-free scopes. */
 export function runTransitionScope<T>(
   callback: TransitionCallback<T>,
   enter: <Result>(run: () => Result) => Result,
   controller: AbortController = new AbortController(),
+  onSettle?: TransitionSettlement,
 ): T {
   const signal = controller.signal;
   const store = getCurrentDataStore();
@@ -76,16 +84,35 @@ export function runTransitionScope<T>(
       throw new Error("Transition update callbacks must be synchronous.");
     }
   };
-  const finish = () => controller.abort();
+  let settled = false;
+  const finish = (
+    value: unknown,
+    failed: boolean,
+    asynchronous: boolean,
+  ): void => {
+    if (settled) return;
+    settled = true;
+    controller.abort();
+    onSettle?.(value, failed, asynchronous);
+  };
+  let result: T;
   try {
-    const result = runInScope(() => callback(signal, update));
-    if (isThenable(result)) result.then(finish, finish);
-    else finish();
-    return result;
+    result = runInScope(() => callback(signal, update));
+    if (isThenable(result)) {
+      result.then(
+        (value) => finish(value, false, true),
+        (error: unknown) => finish(error, true, true),
+      );
+      return result;
+    }
   } catch (error) {
-    finish();
-    throw error;
+    if (settled) throw error;
+    finish(error, true, false);
+    if (onSettle === undefined) throw error;
+    return undefined as T;
   }
+  finish(result, false, false);
+  return result;
 }
 
 /** Sets transition handler. */

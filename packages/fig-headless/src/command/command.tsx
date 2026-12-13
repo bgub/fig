@@ -15,6 +15,10 @@ import {
 } from "../internal/changes.ts";
 import { assertUniqueValues } from "../internal/diagnostics.ts";
 
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
+
 /** Values must be unique and non-null. Keep the items array stable between edits. */
 export interface CommandItem<Value = string> {
   readonly value: Value;
@@ -104,7 +108,7 @@ export function useCommand<Value = string>(
   });
   const inputValue = combobox.inputValue;
   const indexed = useMemo(() => {
-    assertUniqueValues(options.items, "command item");
+    if (__DEV__) assertUniqueValues(options.items, "command item");
     return options.filter === undefined
       ? options.items.map((item) => ({
           item,

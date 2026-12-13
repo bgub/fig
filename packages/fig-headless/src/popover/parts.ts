@@ -4,6 +4,10 @@ import { expectHost, expectPopupId } from "../internal/diagnostics.ts";
 import { bindPart, triggerProps } from "../internal/parts.ts";
 import type { PopoverRegistry } from "./registry.ts";
 
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
+
 /** Widget-level state every part reads. Built once per root render. */
 export interface PopoverPartState {
   readonly nativeToggle: (event: Event) => void;
@@ -19,7 +23,7 @@ export interface PopoverPartState {
 
 export const popoverTriggerMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: PopoverPartState) => {
-    expectHost(context, "popover trigger", "button");
+    if (__DEV__) expectHost(context, "popover trigger", "button");
     return {
       ...triggerProps(context, { disabled: false }),
       "aria-controls": state.popoverId,
@@ -44,7 +48,7 @@ export const popoverTriggerMixin = /* @__PURE__ */ createMixin(
 
 export const popoverMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: PopoverPartState) => {
-    expectPopupId(context, state.popoverId);
+    if (__DEV__) expectPopupId(context, state.popoverId);
     return {
       bind: bindPart(context, state.registry, state.registry.bindPopup),
       "data-open": state.open ? "" : undefined,

@@ -38,11 +38,9 @@ interface TabsPanelOwnState {
 // handlers still run first, in the target phase.
 export const listMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: TabsPartState, own: TabsListOwnState) => ({
-    ...partProps(state),
     "aria-orientation": state.orientation,
-    bind: bindPart(context, state.registry, (node, signal) =>
-      state.registry.bindContainer(node, signal),
-    ),
+    bind: bindPart(context, state.registry, state.registry.bindContainer),
+    "data-orientation": state.orientation,
     mix: [
       on(
         "click",
@@ -64,10 +62,14 @@ export const listMixin = /* @__PURE__ */ createMixin(
           state.select(tab.value, event, tab.node);
           return;
         }
-        state.registry.moveFocus(event, {
-          loop: own.loopFocus,
-          orientation: state.orientation,
-        });
+        state.registry.moveFocus(
+          event,
+          {
+            loop: own.loopFocus,
+            orientation: state.orientation,
+          },
+          tab,
+        );
       }),
       on("focusin", (event) => {
         const tab = state.registry.itemAt(event.target);
@@ -104,11 +106,11 @@ export const tabMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: TabsPartState, own: TabsTabOwnState) => {
     const disabled = own.disabled || context.props.disabled === true;
     return {
-      ...partProps(state),
       ...triggerProps(context, { disabled, id: own.tabId }),
       "aria-controls": own.panelId,
       "aria-selected": own.selected ? "true" : "false",
       "data-active": own.selected ? "" : undefined,
+      "data-orientation": state.orientation,
       bind: bindPart(context, state.registry, (node, signal) =>
         state.registry.bindItem(node, signal, own.value, disabled),
       ),
@@ -120,9 +122,9 @@ export const tabMixin = /* @__PURE__ */ createMixin(
 
 export const panelMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: TabsPartState, own: TabsPanelOwnState) => ({
-    ...partProps(state),
     "aria-labelledby": own.tabId,
     "data-hidden": own.active ? undefined : "",
+    "data-orientation": state.orientation,
     bind: bindPart(context, state.registry, (node, signal) =>
       state.registry.bindPanel(node, signal, own.value),
     ),
@@ -133,9 +135,3 @@ export const panelMixin = /* @__PURE__ */ createMixin(
     tabindex: own.active ? (context.props.tabindex ?? 0) : -1,
   }),
 );
-
-function partProps(state: TabsPartState) {
-  return {
-    "data-orientation": state.orientation,
-  };
-}

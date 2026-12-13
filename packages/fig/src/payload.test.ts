@@ -1082,6 +1082,55 @@ describe("decodePayloadStream", () => {
       name: "PayloadDecodeAbortedError",
     });
   });
+
+  it("strips wire-level props.key on unshared object props and falls back to it when model.key is null", async () => {
+    const withWireKey = (await decodeRows([
+      model(0, element("div", { id: "a", key: "from-props" }, null)),
+    ])) as FigElement;
+    expect(withWireKey.key).toBe("from-props");
+    expect(withWireKey.props).toEqual({ id: "a" });
+    expect("key" in withWireKey.props).toBe(false);
+
+    const explicitKey = (await decodeRows([
+      model(0, element("div", { id: "b", key: "from-props" }, "explicit")),
+    ])) as FigElement;
+    expect(explicitKey.key).toBe("explicit");
+    expect(explicitKey.props).toEqual({ id: "b" });
+    expect("key" in explicitKey.props).toBe(false);
+
+    // Shared prop records referenced via $fig: "ref" must remain isolated across elements.
+    const shared = (await decodeRows([
+      model(0, [
+        {
+          $fig: "element",
+          key: "first",
+          props: {
+            $fig: "object",
+            id: 1,
+            value: { id: "shared", key: "wire" },
+          },
+          type: "div",
+        },
+        {
+          $fig: "element",
+          key: "second",
+          props: { $fig: "ref", id: 1 },
+          type: "span",
+        },
+      ]),
+    ])) as [FigElement, FigElement];
+    expect(shared[0].props).toEqual({ id: "shared" });
+    expect(shared[1].props).toEqual({ id: "shared" });
+    expect(shared[0].props).not.toBe(shared[1].props);
+
+    // Hand-authored wire element models with null props decode as {}.
+    const nullProps = (await decodeRows([
+      model(0, { $fig: "element", key: null, props: null, type: "div" }),
+    ])) as FigElement;
+    expect(nullProps.type).toBe("div");
+    expect(nullProps.key).toBeNull();
+    expect(nullProps.props).toEqual({});
+  });
 });
 
 describe("payload codec negotiation", () => {

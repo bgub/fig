@@ -22,6 +22,10 @@ import { bindPart } from "../internal/parts.ts";
 import { createPartCollection } from "../internal/registration.ts";
 import { useRegistrationReconcile } from "../internal/reconcile.ts";
 
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
+
 export type SliderValueChangeDetails = ChangeDetails;
 export type SliderValueCommitDetails = Pick<ChangeDetails, "event" | "trigger">;
 export type SliderValueChangeHandler = (
@@ -91,7 +95,7 @@ const mutatingKeys = new Set([
 
 const sliderControl = /* @__PURE__ */ createMixin(
   (context, state: SliderState) => {
-    expectHost(context, "slider control", "input");
+    if (__DEV__) expectHost(context, "slider control", "input");
     const readOnly = state.readOnly || context.props.readonly === true;
     return {
       bind: bindPart(context, state.owner, state.bind),
@@ -163,13 +167,16 @@ export function useSlider(options: SliderOptions = {}): SliderParts {
     reconcile: requestReconcile,
   });
   const value = sanitize(stateValue.value, min, max, step);
-  const currentValue = useStableEvent(() =>
-    sanitize(stateValue.current(), min, max, step),
-  );
-  const inputs = useMemo(
-    () => createPartCollection<undefined>(requestReconcile),
-    [],
-  );
+  const currentValue = () => sanitize(stateValue.current(), min, max, step);
+  const requestValue = (
+    next: number,
+    event: Event | null,
+    node?: HTMLInputElement,
+  ): boolean =>
+    stateValue.request(() => next, createChangeDetails(event, node));
+  const inputs = __DEV__
+    ? useMemo(() => createPartCollection<undefined>(requestReconcile), [])
+    : null;
   const tracker = useMemo(
     () => ({ pending: undefined as number | undefined }),
     [],
@@ -177,11 +184,6 @@ export function useSlider(options: SliderOptions = {}): SliderParts {
   const emitCommit = useStableEvent(
     (next: number, details: SliderValueCommitDetails, signal: AbortSignal) => {
       options.onValueCommit?.(next, details, signal);
-    },
-  );
-  const requestValue = useStableEvent(
-    (next: number, event: Event | null, node?: HTMLInputElement): boolean => {
-      return stateValue.request(() => next, createChangeDetails(event, node));
     },
   );
   const input = useStableEvent(
@@ -210,27 +212,30 @@ export function useSlider(options: SliderOptions = {}): SliderParts {
       // event following input in the same batch.
       if (!accepted || controlled) requestReconcile();
       if (commit) {
-        if (accepted && tracker.pending === next) {
-          tracker.pending = undefined;
-          emitCommit(next, { event, trigger: node });
-        } else tracker.pending = undefined;
+        const shouldCommit = accepted && tracker.pending === next;
+        tracker.pending = undefined;
+        if (shouldCommit) emitCommit(next, { event, trigger: node });
       }
     },
   );
-  const reset = useStableEvent(() => {
-    tracker.pending = undefined;
-    stateValue.reset();
-    requestReconcile();
-  });
-  const formReset = useMemo(() => createFormReset(reset), []);
-  useBeforePaint(() => {
-    const controls = inputs.items();
-    assertSinglePart(controls, "slider control");
-    for (const { node } of controls) assertControlLabel(node);
-  });
+  const formReset = useMemo(
+    () =>
+      createFormReset(() => {
+        tracker.pending = undefined;
+        stateValue.reset();
+      }),
+    [],
+  );
+  if (__DEV__) {
+    useBeforePaint(() => {
+      const controls = inputs!.items();
+      assertSinglePart(controls, "slider control");
+      for (const { node } of controls) assertControlLabel(node);
+    });
+  }
 
   const state: SliderState = {
-    owner: inputs,
+    owner: tracker,
     value,
     min,
     max,
@@ -239,7 +244,7 @@ export function useSlider(options: SliderOptions = {}): SliderParts {
     readOnly: options.readOnly === true,
     name: options.name,
     bind: (node, signal) => {
-      inputs.bind(node, signal, undefined);
+      if (__DEV__) inputs!.bind(node, signal, undefined);
       formReset.bind(node, signal);
     },
     input,

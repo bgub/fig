@@ -15,11 +15,12 @@ import {
   exactPathTest,
   isDangerousProtocol,
   type LinkOptions,
+  type ParsedLocation,
   type RegisteredRouter,
   removeTrailingSlash,
 } from "@tanstack/router-core";
-import { useRouter } from "./hooks.tsx";
 import { isServer } from "@tanstack/router-core/isServer";
+import { useRouter } from "./hooks.tsx";
 import { runNavigationAttempt } from "./navigation-lifecycle.ts";
 import { useReadableStore } from "./store.ts";
 
@@ -46,7 +47,7 @@ export type LinkProps<
     preloadIntentProximity?: never;
   };
 
-type LinkImplementationProps<
+type ClientLinkProps<
   TFrom extends string,
   TTo extends string | undefined,
   TMaskFrom extends string,
@@ -61,6 +62,20 @@ type ClientLinkLifecycle = {
   preloadTimeout?: ReturnType<typeof setTimeout>;
 };
 
+type ResolvedLinkTarget = {
+  dangerous: boolean;
+  external: boolean;
+  href: string | undefined;
+  isActive: boolean;
+  toHref: string | undefined;
+};
+
+const linkOnlyProps = new Set(
+  "__proto__ _fromLocation activeOptions activeProps bind children disabled from hash hashScrollIntoView href ignoreBlocker inactiveProps mask mix params preload preloadDelay reloadDocument replace resetScroll search startTransition state to unsafeRelative viewTransition".split(
+    " ",
+  ),
+);
+
 export function Link<
   const TFrom extends string = string,
   const TTo extends string | undefined = undefined,
@@ -68,12 +83,52 @@ export function Link<
   const TMaskTo extends string = "",
 >(props: LinkProps<TFrom, TTo, TMaskFrom, TMaskTo>): FigNode {
   const router = useRouter<RegisteredRouter>();
-  return (isServer ?? router.isServer) ? (
-    <ServerLink linkProps={props} router={router} />
-  ) : (
-    <ClientLink linkProps={props} router={router} />
+  // Keep one component wrapper on both SSR and client so nested useId() paths match.
+  return createElement(
+    (isServer ?? router.isServer) ? ServerLink : ClientLink,
+    { linkProps: props, router } as never,
   );
 }
+
+const ServerLink =
+  (isServer ?? true)
+    ? function ServerLink<
+        TFrom extends string,
+        TTo extends string | undefined,
+        TMaskFrom extends string,
+        TMaskTo extends string,
+      >({
+        linkProps: props,
+        router,
+      }: ClientLinkProps<TFrom, TTo, TMaskFrom, TMaskTo>): FigNode {
+        const target = resolveLinkTarget(
+          router,
+          router.stores.resolvedLocation.get() ?? router.stores.location.get(),
+          props,
+        );
+        const { anchorProps, stateBind, stateMix } = buildAnchorProps(
+          props,
+          target,
+        );
+        const merge = <T,>(a: T, b: T): T => (a ? (b ? [a, b] : a) : b) as T;
+        const serverBind = merge(props.bind, stateBind);
+        if (serverBind !== undefined) anchorProps.bind = serverBind;
+        const serverMix = merge(props.mix, stateMix);
+        if (serverMix !== undefined) anchorProps.mix = serverMix;
+        const element = createElement(
+          "a",
+          anchorProps,
+          typeof props.children === "function"
+            ? props.children({
+                isActive: target.isActive,
+                isTransitioning: false,
+              })
+            : props.children,
+        );
+        markClientOnlyHostProps(element.props, "on()");
+        return element;
+      }
+    : (undefined as never);
 
 function ClientLink<
   TFrom extends string,
@@ -83,9 +138,21 @@ function ClientLink<
 >({
   linkProps: props,
   router,
-}: LinkImplementationProps<TFrom, TTo, TMaskFrom, TMaskTo>): FigNode {
-  const resolvedLocation = useReadableStore(router.stores.resolvedLocation);
-  const currentLocation = resolvedLocation ?? router.stores.location.get();
+}: ClientLinkProps<TFrom, TTo, TMaskFrom, TMaskTo>): FigNode {
+  const selectTarget = useCallback(
+    (resolvedLocation: ParsedLocation | undefined) =>
+      resolveLinkTarget(
+        router,
+        resolvedLocation ?? router.stores.location.get(),
+        props,
+      ),
+    [props, router],
+  );
+  const target = useReadableStore(
+    router.stores.resolvedLocation,
+    selectTarget,
+    equalLinkTarget,
+  );
   const [isTransitioning, setIsTransitioning] = useState(false);
   const lifecycle = useMemo<ClientLinkLifecycle>(() => ({}), []);
   useBeforePaint(
@@ -102,28 +169,24 @@ function ClientLink<
     },
     [lifecycle, router],
   );
-  const {
-    anchorProps,
-    children,
-    dangerous,
-    disabled,
-    external,
-    isActive,
-    mix,
-    stateMix,
-    toHref,
-  } = resolveLinkState(router, currentLocation, props);
+
+  const { anchorProps, stateBind, stateMix } = buildAnchorProps(props, target);
+  const { disabled } = props;
   const preload =
-    props.reloadDocument || external || dangerous || props.href !== undefined
+    props.reloadDocument ||
+    target.external ||
+    target.dangerous ||
+    props.href !== undefined
       ? false
       : (props.preload ?? router.options.defaultPreload);
   const preloadDelay =
     props.preloadDelay ?? router.options.defaultPreloadDelay ?? 0;
   const intentPreload = preload === "intent";
+  const activeIntentPreload = intentPreload && !disabled;
   const renderedChildren =
-    typeof children === "function"
-      ? children({ isActive, isTransitioning })
-      : children;
+    typeof props.children === "function"
+      ? props.children({ isActive: target.isActive, isTransitioning })
+      : props.children;
 
   const preloadRoute = useStableEvent(() => {
     void router
@@ -132,13 +195,18 @@ function ClientLink<
         console.warn("Error preloading route", error);
       });
   });
+
+  useBeforePaint(() => {
+    if (disabled || !intentPreload) cancelPendingPreload(lifecycle);
+    return undefined;
+  }, [disabled, intentPreload, lifecycle]);
+
   useReactive(() => {
     if (!disabled && preload === "render") preloadRoute();
-  }, [disabled, preload, preloadRoute, router, toHref]);
+  }, [disabled, preload, preloadRoute, router, target.toHref]);
 
   const viewportBind = useCallback(
     (element: HTMLAnchorElement, signal: AbortSignal): undefined => {
-      if (disabled || preload !== "viewport") return undefined;
       const observer = new IntersectionObserver((entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
           observer.disconnect();
@@ -151,174 +219,99 @@ function ClientLink<
       });
       return undefined;
     },
-    [disabled, preload, preloadRoute],
+    [preloadRoute],
   );
 
-  const beginIntentPreload = () => {
-    if (disabled || !intentPreload) return;
-    if (preloadDelay === 0) {
-      preloadRoute();
-    } else if (lifecycle.preloadTimeout === undefined) {
-      lifecycle.preloadTimeout = setTimeout(() => {
-        lifecycle.preloadTimeout = undefined;
-        preloadRoute();
-      }, preloadDelay);
+  const handleClick = useStableEvent((event: MouseEvent) => {
+    const effectiveTarget =
+      anchorProps.target ??
+      (event.currentTarget instanceof Element
+        ? event.currentTarget.getAttribute("target")
+        : null);
+    if (
+      disabled ||
+      target.dangerous ||
+      target.external ||
+      props.reloadDocument ||
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      (effectiveTarget !== null &&
+        effectiveTarget !== "" &&
+        effectiveTarget !== "_self") ||
+      anchorProps.download !== undefined
+    ) {
+      return;
     }
-  };
-  const cancelIntentPreload = () => {
-    cancelPendingPreload(lifecycle);
-  };
-  useBeforePaint(() => {
-    if (disabled || !intentPreload) cancelPendingPreload(lifecycle);
-    return undefined;
-  }, [disabled, intentPreload, lifecycle]);
+    event.preventDefault();
+    lifecycle.finishNavigation?.();
+    setIsTransitioning(true);
+    let navigationAttempt: ReturnType<typeof runNavigationAttempt> | undefined;
+    const unsubscribe = router.subscribe("onResolved", () => {
+      if (navigationAttempt?.isBlockerPending() !== true) cancelNavigation();
+    });
+    const cancelNavigation = () => {
+      unsubscribe();
+      if (lifecycle.finishNavigation !== cancelNavigation) return;
+      lifecycle.finishNavigation = undefined;
+      setIsTransitioning(false);
+    };
+    lifecycle.finishNavigation = cancelNavigation;
+    navigationAttempt = runNavigationAttempt(router, cancelNavigation, () =>
+      router.navigate<RegisteredRouter, TTo, TFrom, TMaskFrom, TMaskTo>(props),
+    );
+  });
 
-  return createElement(
-    "a",
-    {
-      ...anchorProps,
-      "data-transitioning": isTransitioning ? "transitioning" : undefined,
-      bind:
-        preload === "viewport"
-          ? [anchorProps.bind, viewportBind]
-          : anchorProps.bind,
-      mix: [
-        mix,
-        stateMix,
-        on("click", (event) => {
-          const elementTarget =
-            event.currentTarget instanceof Element
-              ? event.currentTarget.getAttribute("target")
-              : null;
-          const effectiveTarget = anchorProps.target ?? elementTarget;
-          if (
-            disabled ||
-            dangerous ||
-            external ||
-            props.reloadDocument ||
-            event.defaultPrevented ||
-            event.button !== 0 ||
-            event.metaKey ||
-            event.altKey ||
-            event.ctrlKey ||
-            event.shiftKey ||
-            (effectiveTarget !== null &&
-              effectiveTarget !== "" &&
-              effectiveTarget !== "_self") ||
-            anchorProps.download !== undefined
-          ) {
-            return;
-          }
-          event.preventDefault();
-          lifecycle.finishNavigation?.();
-          setIsTransitioning(true);
-          let navigationAttempt:
-            | ReturnType<typeof runNavigationAttempt>
-            | undefined;
-          let cancelNavigation!: () => void;
-          const unsubscribe = router.subscribe("onResolved", () => {
-            if (navigationAttempt?.isBlockerPending() !== true) {
-              cancelNavigation();
-            }
-          });
-          cancelNavigation = () => {
-            unsubscribe();
-            if (lifecycle.finishNavigation !== cancelNavigation) return;
-            lifecycle.finishNavigation = undefined;
-            setIsTransitioning(false);
-          };
-          lifecycle.finishNavigation = cancelNavigation;
-          navigationAttempt = runNavigationAttempt(
-            router,
-            cancelNavigation,
-            () =>
-              router.navigate<RegisteredRouter, TTo, TFrom, TMaskFrom, TMaskTo>(
-                props,
-              ),
-          );
-        }),
-        intentPreload && on("mouseenter", beginIntentPreload),
-        intentPreload && on("mouseleave", cancelIntentPreload),
-        intentPreload && on("focus", beginIntentPreload),
-        intentPreload && on("blur", cancelIntentPreload),
-        intentPreload &&
-          on("touchstart", () => {
-            if (!disabled) preloadRoute();
-          }),
-      ],
-    },
-    renderedChildren,
-  );
+  const clickMixin = useMemo(() => on("click", handleClick), [handleClick]);
+  const intentMixins = useMemo(() => {
+    if (!activeIntentPreload) return undefined;
+    const begin = () => {
+      if (preloadDelay === 0) preloadRoute();
+      else if (lifecycle.preloadTimeout === undefined) {
+        lifecycle.preloadTimeout = setTimeout(() => {
+          lifecycle.preloadTimeout = undefined;
+          preloadRoute();
+        }, preloadDelay);
+      }
+    };
+    const cancel = () => cancelPendingPreload(lifecycle);
+    return [
+      on("mouseenter", begin),
+      on("mouseleave", cancel),
+      on("focus", begin),
+      on("blur", cancel),
+      on("touchstart", preloadRoute),
+    ];
+  }, [activeIntentPreload, lifecycle, preloadDelay, preloadRoute]);
+  const activeViewportBind =
+    !disabled && preload === "viewport" ? viewportBind : false;
+
+  if (isTransitioning) anchorProps["data-transitioning"] = "transitioning";
+  if (activeViewportBind || props.bind || stateBind) {
+    anchorProps.bind = [activeViewportBind, props.bind, stateBind];
+  }
+  anchorProps.mix =
+    props.mix || stateMix || intentMixins
+      ? [props.mix, stateMix, clickMixin, intentMixins]
+      : clickMixin;
+
+  return createElement("a", anchorProps, renderedChildren);
 }
 
-function ServerLink<
-  TFrom extends string,
-  TTo extends string | undefined,
-  TMaskFrom extends string,
-  TMaskTo extends string,
->({
-  linkProps: props,
-  router,
-}: LinkImplementationProps<TFrom, TTo, TMaskFrom, TMaskTo>): FigNode {
-  const currentLocation =
-    router.stores.resolvedLocation.get() ?? router.stores.location.get();
-  const { anchorProps, children, isActive, mix, stateMix } = resolveLinkState(
-    router,
-    currentLocation,
-    props,
-  );
-  const renderedChildren =
-    typeof children === "function"
-      ? children({ isActive, isTransitioning: false })
-      : children;
-
-  const serverMix = combineServerLinkMixins(mix, stateMix);
-  if (serverMix !== undefined) anchorProps.mix = serverMix;
-
-  const element = createElement("a", anchorProps, renderedChildren);
-  markClientOnlyHostProps(element.props, "on()");
-  return element;
-}
-
-function resolveLinkState<
+function resolveLinkTarget<
   TFrom extends string,
   TTo extends string | undefined,
   TMaskFrom extends string,
   TMaskTo extends string,
 >(
   router: RegisteredRouter,
-  currentLocation: ReturnType<RegisteredRouter["stores"]["location"]["get"]>,
+  currentLocation: ParsedLocation,
   props: LinkProps<TFrom, TTo, TMaskFrom, TMaskTo>,
-) {
-  const {
-    _fromLocation,
-    activeOptions,
-    activeProps,
-    children,
-    disabled,
-    from: _from,
-    hash: _hash,
-    hashScrollIntoView: _hashScrollIntoView,
-    href: explicitHref,
-    ignoreBlocker: _ignoreBlocker,
-    inactiveProps,
-    mask: _mask,
-    mix,
-    params: _params,
-    preload: _preload,
-    preloadDelay: _preloadDelay,
-    reloadDocument: _reloadDocument,
-    replace: _replace,
-    resetScroll: _resetScroll,
-    search: _search,
-    startTransition: _startTransition,
-    state: _state,
-    target,
-    to,
-    unsafeRelative: _unsafeRelative,
-    viewTransition: _viewTransition,
-    ...anchorProps
-  } = props;
+): ResolvedLinkTarget {
+  const { activeOptions, disabled, href: explicitHref, to } = props;
   const absolute = isAbsoluteLinkTarget(to, router.origin);
   const next = !absolute
     ? router.buildLocation<RegisteredRouter, TTo, TFrom, TMaskFrom, TMaskTo>({
@@ -330,10 +323,9 @@ function resolveLinkState<
   const href = disabled
     ? undefined
     : (explicitHref ??
-      (absolute ? to : undefined) ??
-      (displayedLocation === undefined
-        ? undefined
-        : router.history.createHref(displayedLocation.publicHref) || "/"));
+      (absolute
+        ? to
+        : router.history.createHref(displayedLocation!.publicHref) || "/"));
   const external =
     absolute ||
     displayedLocation?.external === true ||
@@ -343,12 +335,7 @@ function resolveLinkState<
     href !== undefined && (external || explicitHref !== undefined)
       ? isDangerousProtocol(href, router.protocolAllowlist)
       : false;
-  const {
-    exact = false,
-    includeSearch = true,
-    explicitUndefined = false,
-    includeHash = false,
-  } = activeOptions ?? {};
+  const exact = activeOptions?.exact ?? false;
   const isActive =
     next !== undefined &&
     !external &&
@@ -358,96 +345,126 @@ function resolveLinkState<
       router.basepath,
       exact,
     ) &&
-    (!includeSearch ||
+    (activeOptions?.includeSearch === false ||
       deepEqual(
         currentLocation.search,
         next.search,
         !exact,
-        explicitUndefined,
+        activeOptions?.explicitUndefined ?? false,
       )) &&
-    (!includeHash || currentLocation.hash === next.hash);
-  const selectedStateProps = isActive ? activeProps : inactiveProps;
+    (!activeOptions?.includeHash || currentLocation.hash === next.hash);
+
+  return {
+    dangerous,
+    external,
+    href,
+    isActive,
+    toHref: next?.href,
+  };
+}
+
+function equalLinkTarget(
+  a: ResolvedLinkTarget,
+  b: ResolvedLinkTarget,
+): boolean {
+  return (
+    a.isActive === b.isActive &&
+    a.href === b.href &&
+    a.external === b.external &&
+    a.dangerous === b.dangerous &&
+    a.toHref === b.toHref
+  );
+}
+
+function buildAnchorProps<
+  TFrom extends string,
+  TTo extends string | undefined,
+  TMaskFrom extends string,
+  TMaskTo extends string,
+>(
+  props: LinkProps<TFrom, TTo, TMaskFrom, TMaskTo>,
+  target: ResolvedLinkTarget,
+) {
+  const anchorRecord: Record<string, unknown> = {};
+  const sourceProps = props as unknown as Record<string, unknown>;
+  for (const key in sourceProps) {
+    if (!linkOnlyProps.has(key) && Object.hasOwn(sourceProps, key)) {
+      anchorRecord[key] = sourceProps[key];
+    }
+  }
+  const anchorProps = anchorRecord as unknown as AnchorProps;
+
+  const selectedStateProps = target.isActive
+    ? props.activeProps
+    : props.inactiveProps;
   const stateProps =
     typeof selectedStateProps === "function"
       ? selectedStateProps()
       : selectedStateProps;
-  let bind: LinkStateProps["bind"];
-  let stateAnchorProps: LinkStateProps | undefined;
-  let stateClass: LinkStateProps["class"];
+
+  let stateBind: LinkStateProps["bind"];
   let stateMix: LinkStateProps["mix"];
-  let stateStyle: LinkStateProps["style"];
   if (stateProps !== undefined) {
     const {
       bind: nextBind,
       class: nextClass,
       mix: nextMix,
       style: nextStyle,
-      ...nextAnchorProps
+      ...restState
     } = stateProps;
-    bind = nextBind;
-    stateAnchorProps = nextAnchorProps;
-    stateClass = nextClass;
+    stateBind = nextBind;
     stateMix = nextMix;
-    stateStyle = nextStyle;
+    Object.assign(anchorProps, restState);
+    if (nextClass != null) {
+      anchorProps.class =
+        typeof anchorProps.class === "string" && typeof nextClass === "string"
+          ? `${anchorProps.class} ${nextClass}`
+          : nextClass;
+    }
+    if (nextStyle != null) {
+      anchorProps.style =
+        typeof anchorProps.style === "object" &&
+        anchorProps.style !== null &&
+        typeof nextStyle === "object" &&
+        nextStyle !== null
+          ? { ...anchorProps.style, ...nextStyle }
+          : nextStyle;
+    }
   }
-  const linkClass =
-    typeof anchorProps.class === "string" && typeof stateClass === "string"
-      ? `${anchorProps.class} ${stateClass}`
-      : (stateClass ?? anchorProps.class);
-  const linkStyle =
-    typeof anchorProps.style === "object" &&
-    anchorProps.style !== null &&
-    typeof stateStyle === "object" &&
-    stateStyle !== null
-      ? { ...anchorProps.style, ...stateStyle }
-      : (stateStyle ?? anchorProps.style);
-  const resolvedAnchorProps: AnchorProps = anchorProps;
-  if (stateAnchorProps !== undefined) {
-    Object.assign(resolvedAnchorProps, stateAnchorProps);
+
+  if (target.isActive) {
+    anchorProps["aria-current"] = "page";
+    anchorProps["data-status"] = "active";
+  } else {
+    if ("aria-current" in anchorProps) anchorProps["aria-current"] = undefined;
+    if ("data-status" in anchorProps) anchorProps["data-status"] = undefined;
   }
-  resolvedAnchorProps["aria-current"] = isActive ? "page" : undefined;
-  resolvedAnchorProps["aria-disabled"] = disabled ? true : undefined;
-  resolvedAnchorProps["data-status"] = isActive ? "active" : undefined;
-  resolvedAnchorProps.bind = combineLinkBinds(anchorProps.bind, bind);
-  resolvedAnchorProps.class = linkClass;
-  resolvedAnchorProps.href = dangerous ? undefined : href;
-  resolvedAnchorProps.role = disabled ? "link" : resolvedAnchorProps.role;
-  resolvedAnchorProps.style = linkStyle;
-  resolvedAnchorProps.target = target;
+  if ("data-transitioning" in anchorProps) {
+    anchorProps["data-transitioning"] = undefined;
+  }
+  if (props.disabled) {
+    anchorProps["aria-disabled"] = true;
+    anchorProps.role = "link";
+  } else if ("aria-disabled" in anchorProps) {
+    anchorProps["aria-disabled"] = undefined;
+  }
+  if (!target.dangerous && target.href !== undefined) {
+    anchorProps.href = target.href;
+  } else if ("href" in anchorProps) {
+    anchorProps.href = undefined;
+  }
+  if (props.target !== undefined) {
+    anchorProps.target = props.target;
+  } else if ("target" in anchorProps) {
+    anchorProps.target = undefined;
+  }
 
-  return {
-    anchorProps: resolvedAnchorProps,
-    children,
-    dangerous,
-    disabled,
-    external,
-    isActive,
-    mix,
-    stateMix,
-    toHref: next?.href,
-  };
-}
-
-function combineServerLinkMixins(
-  first: LinkStateProps["mix"],
-  second: LinkStateProps["mix"],
-): LinkStateProps["mix"] {
-  if (first) return second ? [first, second] : first;
-  return second;
+  return { anchorProps, stateBind, stateMix };
 }
 
 function cancelPendingPreload(lifecycle: ClientLinkLifecycle): void {
-  if (lifecycle.preloadTimeout === undefined) return;
   clearTimeout(lifecycle.preloadTimeout);
   lifecycle.preloadTimeout = undefined;
-}
-
-function combineLinkBinds(
-  first: LinkStateProps["bind"],
-  second: LinkStateProps["bind"],
-): LinkStateProps["bind"] {
-  if (first) return second ? [first, second] : first;
-  return second;
 }
 
 function linkPathIsActive(

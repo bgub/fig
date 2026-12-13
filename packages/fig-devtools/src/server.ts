@@ -13,7 +13,11 @@ import type {
 } from "@bgub/fig-reconciler/devtools";
 import type { RenderTreeCollector, RenderTreeNode } from "@bgub/fig-server";
 import type { FigDevtoolsHook } from "./hook.ts";
-import { devtoolsSnapshotScriptId, snapshotDevtoolsHook } from "./snapshot.ts";
+import {
+  devtoolsSnapshotScriptId,
+  readonlyHookBase,
+  snapshotDevtoolsHook,
+} from "./snapshot.ts";
 
 export { devtoolsSnapshotScriptId } from "./snapshot.ts";
 
@@ -34,6 +38,7 @@ export function prerenderedDevtools(
 
   return {
     hook: {
+      ...readonlyHookBase,
       get renderers() {
         return materialize().renderers;
       },
@@ -43,15 +48,6 @@ export function prerenderedDevtools(
       get commits() {
         return materialize().commits;
       },
-      get revision() {
-        return 1;
-      },
-      inject: () => 1,
-      onCommitRoot: () => undefined,
-      subscribe: () => () => undefined,
-      clear: () => undefined,
-      inspectElement: () => null,
-      elementForFiber: () => null,
     },
     snapshot,
   };

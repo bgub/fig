@@ -10,6 +10,16 @@ import type { FigDevtoolsHook } from "./hook.ts";
 // this id so the client can hydrate the panel against identical data.
 export const devtoolsSnapshotScriptId = "fig-devtools-snapshot";
 
+export const readonlyHookBase = {
+  revision: 1,
+  inject: () => 1,
+  onCommitRoot: () => undefined,
+  subscribe: () => () => undefined,
+  clear: () => undefined,
+  inspectElement: () => null,
+  elementForFiber: () => null,
+} satisfies Omit<FigDevtoolsHook, "commits" | "renderers" | "roots">;
+
 // Read-only hook over a single prerendered commit. Both halves render the
 // panel through this wrapper — the server from the collector's tree, the
 // client from the inlined JSON — so hydration sees identical data.
@@ -17,6 +27,7 @@ export function snapshotDevtoolsHook(
   root: FigDevtoolsRootSnapshot,
 ): FigDevtoolsHook {
   return {
+    ...readonlyHookBase,
     commits: [
       {
         id: 1,
@@ -31,12 +42,5 @@ export function snapshotDevtoolsHook(
       [1, { name: "Fig", packageName: "@bgub/fig-reconciler" }],
     ]),
     roots: new Map([[1, root]]),
-    revision: 1,
-    inject: () => 1,
-    onCommitRoot: () => undefined,
-    subscribe: () => () => undefined,
-    clear: () => undefined,
-    inspectElement: () => null,
-    elementForFiber: () => null,
   };
 }

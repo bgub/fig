@@ -87,15 +87,12 @@ export interface Deferred<T> {
 }
 
 export function deferred<T>(): Deferred<T> {
-  let resolve: Deferred<T>["resolve"] | null = null;
-  let reject: Deferred<T>["reject"] | null = null;
+  let resolve!: Deferred<T>["resolve"];
+  let reject!: Deferred<T>["reject"];
   const promise = new Promise<T>((innerResolve, innerReject) => {
     resolve = innerResolve;
     reject = innerReject;
   });
-  if (resolve === null || reject === null) {
-    throw new Error("Promise executor did not initialize its deferred.");
-  }
   return { promise, reject, resolve };
 }
 
@@ -123,10 +120,9 @@ export function streamHighWaterMark(option: number | undefined): number {
 // desiredSize is null on an errored stream — never blocked, because fatal
 // paths close the request before any further writes.
 export function streamFlowBlocked(
-  controller: ReadableStreamDefaultController<Uint8Array> | null,
+  controller: ReadableStreamDefaultController<Uint8Array>,
 ): boolean {
-  const desiredSize = controller?.desiredSize;
-  return typeof desiredSize === "number" && desiredSize <= 0;
+  return controller.desiredSize !== null && controller.desiredSize <= 0;
 }
 
 export function createStaticDispatcher(

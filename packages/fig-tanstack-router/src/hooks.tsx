@@ -92,10 +92,22 @@ export function readRouterContext(): RouterContextValue {
   return value;
 }
 
+function applyStructuralSharing<TSelected>(
+  previous: { value: TSelected | typeof noSelection },
+  next: TSelected,
+  structuralSharing: boolean,
+): TSelected {
+  if (structuralSharing && previous.value !== noSelection) {
+    next = replaceEqualDeep(previous.value, next);
+  }
+  previous.value = next;
+  return next;
+}
+
 function useStoreSelector<TValue, TSelected = TValue>(
   router: AnyRouter,
   options?: SelectRouteValue<TValue, TSelected>,
-): (value: TValue) => TSelected {
+): ((value: TValue) => TSelected) | undefined {
   const previous = useMemo<{
     value: TSelected | typeof noSelection;
   }>(() => ({ value: noSelection }), []);
@@ -104,19 +116,16 @@ function useStoreSelector<TValue, TSelected = TValue>(
     options?.structuralSharing ??
     router.options.defaultStructuralSharing ??
     false;
-  return useCallback(
-    (value: TValue) => {
-      let selected = (
-        select === undefined ? value : select(value)
-      ) as TSelected;
-      if (structuralSharing && previous.value !== noSelection) {
-        selected = replaceEqualDeep(previous.value, selected);
-      }
-      previous.value = selected;
-      return selected;
-    },
+  const selector = useCallback(
+    (value: TValue) =>
+      applyStructuralSharing(
+        previous,
+        (select === undefined ? value : select(value)) as TSelected,
+        structuralSharing,
+      ),
     [previous, select, structuralSharing],
   );
+  return select === undefined && !structuralSharing ? undefined : selector;
 }
 
 export function useRouterState<
@@ -206,42 +215,39 @@ export function useMatchValue<TValue>(
   const nearestMatch = readContext(MatchContext);
   const useNearestMatch =
     from === undefined || nearestMatch?.match.routeId === from;
-  const store = useNearestMatch
-    ? nearestMatch?.store
-    : router.stores.getMatchStore(from);
+  const store =
+    (useNearestMatch
+      ? nearestMatch?.store
+      : router.stores.getMatchStore(from)) ?? missingMatchStore;
+  const fallbackMatch = useNearestMatch ? nearestMatch?.match : undefined;
   const select = options?.select;
-  const selectValue = useCallback(
-    (match: AnyRouteMatch) => {
-      const value = (key === null ? match : match[key]) as TValue;
-      return select === undefined ? value : select(value);
-    },
-    [key, select],
+  const structuralSharing =
+    options?.structuralSharing ??
+    router.options.defaultStructuralSharing ??
+    false;
+  const previous = useMemo<{ value: unknown }>(
+    () => ({ value: noSelection }),
+    [],
   );
-  const selectMatch = useStoreSelector(router, {
-    select: selectValue,
-    structuralSharing: options?.structuralSharing,
-  });
-
   const selectPresentMatch = useCallback(
     (match: AnyRouteMatch | undefined) => {
-      const presentMatch =
-        match ?? (useNearestMatch ? nearestMatch?.match : undefined);
-      return presentMatch === undefined
-        ? missingMatch
-        : selectMatch(presentMatch);
+      const presentMatch = match ?? fallbackMatch;
+      if (presentMatch === undefined) return missingMatch;
+      const raw = (key === null ? presentMatch : presentMatch[key]) as TValue;
+      return applyStructuralSharing(
+        previous,
+        select === undefined ? raw : select(raw),
+        structuralSharing,
+      );
     },
-    [nearestMatch, selectMatch, useNearestMatch],
+    [fallbackMatch, key, previous, select, structuralSharing],
   );
-  const selected = useReadableStore(
-    store ?? missingMatchStore,
-    selectPresentMatch,
-  );
+  const selected = useReadableStore(store, selectPresentMatch);
   if (selected === missingMatch) {
     if (shouldThrow) {
-      const target = from
-        ? `route ${JSON.stringify(from)}`
-        : "the nearest route";
-      throw new Error(`Could not find an active match for ${target}.`);
+      throw new Error(
+        `Could not find an active match for ${from ? `route ${JSON.stringify(from)}` : "the nearest route"}.`,
+      );
     }
     return undefined;
   }
@@ -446,15 +452,18 @@ export type MatchRouteFn<TRouter extends AnyRouter = RegisteredRouter> = <
   options: UseMatchRouteOptions<TRouter, TFrom, TTo, TMaskFrom, TMaskTo>,
 ) => false | Expand<ResolveRoute<TRouter, TFrom, TTo>["types"]["allParams"]>;
 
+function selectLocationHref(
+  location: { href: string } | undefined,
+): string | undefined {
+  return location?.href;
+}
+
 export function useMatchRoute<
   TRouter extends AnyRouter = RegisteredRouter,
 >(): MatchRouteFn<TRouter> {
   const router = useRouter<TRouter>();
-  useReadableStore(router.stores.location, (location) => location.href);
-  useReadableStore(
-    router.stores.resolvedLocation,
-    (location) => location?.href,
-  );
+  useReadableStore(router.stores.location, selectLocationHref);
+  useReadableStore(router.stores.resolvedLocation, selectLocationHref);
   useReadableStore(router.stores.status);
   return useCallback(
     (options: UseMatchRouteOptions<TRouter>) => {

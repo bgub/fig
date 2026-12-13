@@ -5,6 +5,10 @@ import type { Composite, Orientation } from "../internal/composite.ts";
 import { expectHost } from "../internal/diagnostics.ts";
 import type { createRelations } from "../internal/relations.ts";
 
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
+
 /** Widget-level state every part reads. Built once per root render. */
 export interface AccordionPartState {
   readonly disabled: boolean;
@@ -34,9 +38,7 @@ interface AccordionPanelOwnState {
 // a roving tab stop.
 export const accordionMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: AccordionPartState) => ({
-    bind: bindPart(context, state.registry, (node, signal) =>
-      state.registry.bindContainer(node, signal),
-    ),
+    bind: bindPart(context, state.registry, state.registry.bindContainer),
     "data-disabled": state.disabled ? "" : undefined,
     "data-fig-accordion": "",
     "data-orientation": state.orientation,
@@ -48,7 +50,6 @@ export const accordionMixin = /* @__PURE__ */ createMixin(
         ),
       ),
       on("keydown", (event) => {
-        if (state.registry.itemAt(event.target) === undefined) return;
         // Enter and Space already reach a native button as a click. Arrow,
         // Home, and End movement is the optional part of the pattern, and it
         // lands on disabled headers so a locked section stays discoverable.
@@ -67,7 +68,7 @@ export const accordionTriggerMixin = /* @__PURE__ */ createMixin(
     state: AccordionPartState,
     own: AccordionTriggerOwnState,
   ) => {
-    expectHost(context, "accordion trigger", "button");
+    if (__DEV__) expectHost(context, "accordion trigger", "button");
     const disabled = own.disabled || context.props.disabled === true;
     return {
       ...triggerProps(context, { disabled, id: own.triggerId }),
