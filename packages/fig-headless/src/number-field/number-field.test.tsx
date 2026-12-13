@@ -96,7 +96,9 @@ it("accepts empty input, restores canceled edits and resets the submitted value"
     await edit("");
     expect(host.querySelector("output")!.textContent).toBe("empty");
     await edit("4");
-    expect(host.querySelector("button")!.disabled).toBe(true);
+    const inc = host.querySelector("button")!;
+    expect(inc.disabled).toBe(false);
+    expect(inc.getAttribute("aria-disabled")).toBe("true");
     expect(new FormData(form).get("count")).toBe("4");
     await act(() => form.reset());
     expect(input.value).toBe("2");
@@ -189,9 +191,17 @@ it("steps empty, controlled, canceled, and step=any inputs safely", async () => 
   expect(changes).toEqual([1, 2]);
 
   cancelNext = false;
+  dec.focus();
   await act(() => dec.click());
   expect(input.value).toBe("0");
-  expect(dec.disabled).toBe(true);
+  // At min bound, decrement uses aria-disabled so focus stays on the button.
+  expect(dec.disabled).toBe(false);
+  expect(dec.getAttribute("aria-disabled")).toBe("true");
+  expect(document.activeElement).toBe(dec);
+  // Clicking again while at min bound is ignored.
+  await act(() => dec.click());
+  expect(input.value).toBe("0");
+  expect(changes).toEqual([1, 2, 0]);
 
   const controlledChanges: (number | null)[] = [];
   const controlled = await mount(
@@ -281,9 +291,11 @@ it("reflects Field, host, and fieldset constraints on step buttons", async () =>
   expect(dec.disabled).toBe(true);
 
   await act(() => setFieldDisabled(false));
-  // Host max={4} still disables increment at 4, while decrement enables.
-  expect(inc.disabled).toBe(true);
+  // Host max={4} marks increment aria-disabled at 4, while decrement enables.
+  expect(inc.disabled).toBe(false);
+  expect(inc.getAttribute("aria-disabled")).toBe("true");
   expect(dec.disabled).toBe(false);
+  expect(dec.hasAttribute("aria-disabled")).toBe(false);
 
   await act(() => setHostReadOnly(true));
   expect(dec.disabled).toBe(true);
@@ -409,4 +421,70 @@ it("preserves decimal/negative typing while focused, canonicalizes on blur, and 
   expect(clearBad.isBad()).toBe(false);
   expect(clearInput.value).toBe("");
   expect(form).toBeInstanceOf(HTMLFormElement);
+});
+
+it("prefers host name, min, max, and step props consistently over root options", async () => {
+  const { host } = await mount(
+    <form>
+      <NumberField
+        name="opt-name"
+        min={0}
+        max={100}
+        step="any"
+        defaultValue={10}
+      >
+        {(field) => (
+          <>
+            <input
+              aria-label="Quantity"
+              name="host-name"
+              min={8}
+              max={12}
+              step={2}
+              mix={field.input()}
+            />
+            <button data-inc="" mix={field.increment()}>
+              More
+            </button>
+            <button data-dec="" mix={field.decrement()}>
+              Less
+            </button>
+          </>
+        )}
+      </NumberField>
+    </form>,
+  );
+  const form = host.querySelector("form")!;
+  const input = host.querySelector("input")!;
+  const inc = host.querySelector<HTMLButtonElement>("[data-inc]")!;
+  const dec = host.querySelector<HTMLButtonElement>("[data-dec]")!;
+
+  expect(input.name).toBe("host-name");
+  expect(input.min).toBe("8");
+  expect(input.max).toBe("12");
+  expect(input.step).toBe("2");
+  expect(new FormData(form).get("host-name")).toBe("10");
+
+  // Host step={2} overrides options.step="any", so step buttons are enabled.
+  expect(inc.disabled).toBe(false);
+  expect(dec.disabled).toBe(false);
+
+  // Stepping uses host step={2} and host max={12} bound.
+  inc.focus();
+  await act(() => inc.click());
+  expect(input.value).toBe("12");
+  expect(inc.disabled).toBe(false);
+  expect(inc.getAttribute("aria-disabled")).toBe("true");
+  expect(document.activeElement).toBe(inc);
+
+  // Stepping down uses host step={2} and host min={8} bound.
+  dec.focus();
+  await act(() => dec.click());
+  expect(input.value).toBe("10");
+  expect(inc.hasAttribute("aria-disabled")).toBe(false);
+  await act(() => dec.click());
+  expect(input.value).toBe("8");
+  expect(dec.disabled).toBe(false);
+  expect(dec.getAttribute("aria-disabled")).toBe("true");
+  expect(document.activeElement).toBe(dec);
 });

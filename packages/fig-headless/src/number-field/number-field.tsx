@@ -66,13 +66,6 @@ interface HostConstraints {
   readonly max: number | undefined;
 }
 
-const emptyConstraints: HostConstraints = {
-  locked: false,
-  anyStep: false,
-  min: undefined,
-  max: undefined,
-};
-
 const numberInput = /* @__PURE__ */ createMixin(
   (context, state: InputState) => {
     if (__DEV__) expectHost(context, "number field input", "input");
@@ -81,9 +74,9 @@ const numberInput = /* @__PURE__ */ createMixin(
       bind: bindPart(context, state.bind, state.bind),
       type: "number",
       name: context.props.name ?? options.name,
-      min: options.min ?? context.props.min,
-      max: options.max ?? context.props.max,
-      step: options.step ?? context.props.step ?? 1,
+      min: context.props.min ?? options.min,
+      max: context.props.max ?? options.max,
+      step: context.props.step ?? options.step ?? 1,
       required: options.required ? true : context.props.required,
       readonly: options.readOnly ? true : context.props.readonly,
       disabled: options.disabled ? true : context.props.disabled,
@@ -93,14 +86,31 @@ const numberInput = /* @__PURE__ */ createMixin(
   },
 );
 
+interface StepButtonOptions {
+  readonly disabled: boolean;
+  readonly atBound: boolean;
+  readonly step: () => void;
+}
+
 const stepButton = /* @__PURE__ */ createMixin(
-  (context, disabled: boolean, step: () => void) => {
+  (context, options: StepButtonOptions) => {
     if (__DEV__) expectHost(context, "number field step button", "button");
+    const nativeDisabled = options.disabled || context.props.disabled === true;
+    const blocked = nativeDisabled || options.atBound;
     return {
       type: "button",
-      disabled: disabled || context.props.disabled,
+      disabled: nativeDisabled ? true : context.props.disabled,
+      "aria-disabled":
+        !nativeDisabled && options.atBound
+          ? "true"
+          : context.props["aria-disabled"],
+      "data-disabled": blocked ? "" : undefined,
       mix: on("click", (event) => {
-        if (!event.defaultPrevented) step();
+        if (blocked) {
+          event.preventDefault();
+          return;
+        }
+        if (!event.defaultPrevented) options.step();
       }),
     };
   },
@@ -112,6 +122,10 @@ function finite(value: number | null | undefined) {
       ? 0
       : value
     : null;
+}
+
+function finiteBound(value: number | undefined): number | undefined {
+  return value !== undefined && Number.isFinite(value) ? value : undefined;
 }
 
 function parseBound(raw: string): number | undefined {
@@ -136,8 +150,7 @@ function domMatches(node: HTMLInputElement, value: number | null): boolean {
   );
 }
 
-function readHostConstraints(node: HTMLInputElement | null): HostConstraints {
-  if (!node) return emptyConstraints;
+function readHostConstraints(node: HTMLInputElement): HostConstraints {
   return {
     locked: node.readOnly || node.matches(":disabled"),
     anyStep: isAnyStep(node.step),
@@ -158,7 +171,15 @@ export function useNumberField(
   });
   const value = owner.value;
   const initialValue = useMemo(() => value, []);
-  const [host, setHost] = useState<HostConstraints>(emptyConstraints);
+  const [host, setHost] = useState<HostConstraints | null>(null);
+  const locked =
+    options.disabled === true ||
+    options.readOnly === true ||
+    (host?.locked ?? false);
+  const anyStep = host !== null ? host.anyStep : isAnyStep(options.step);
+  const min = host !== null ? host.min : finiteBound(options.min);
+  const max = host !== null ? host.max : finiteBound(options.max);
+  const stepDisabled = locked || anyStep;
   const tracker = useMemo(
     () => ({
       forceSync: false,
@@ -206,17 +227,19 @@ export function useNumberField(
       tracker.value = value;
       tracker.forceSync = false;
       tracker.lastEdited = undefined;
+      const nextHost = readHostConstraints(node);
+      if (
+        nextHost.locked !== locked ||
+        nextHost.anyStep !== anyStep ||
+        nextHost.min !== min ||
+        nextHost.max !== max
+      ) {
+        setHost(nextHost);
+      }
+    } else if (host !== null) {
+      setHost(null);
     }
     tracker.node = node;
-    const nextHost = readHostConstraints(node);
-    if (
-      nextHost.locked !== host.locked ||
-      nextHost.anyStep !== host.anyStep ||
-      nextHost.min !== host.min ||
-      nextHost.max !== host.max
-    ) {
-      setHost(nextHost);
-    }
   });
   const edit = useStableEvent((event: Event) => {
     const node = event.currentTarget;
@@ -249,7 +272,8 @@ export function useNumberField(
       return;
     const previous = node.value;
     // Native stepping handles decimal precision, step base and range limits.
-    node.stepUp(direction);
+    if (direction < 0) node.stepDown(-direction);
+    else node.stepUp(direction);
     if (node.value !== previous)
       node.dispatchEvent(new Event("input", { bubbles: true }));
   });
@@ -266,26 +290,22 @@ export function useNumberField(
       tracker.forceSync = true;
     }
   });
-  const locked =
-    options.disabled === true || options.readOnly === true || host.locked;
-  const anyStep = isAnyStep(options.step) || host.anyStep;
-  const min = options.min ?? host.min;
-  const max = options.max ?? host.max;
-  const stepDisabled = locked || anyStep;
   return {
     value,
     setValue,
     input: () => numberInput({ options, initialValue, bind, edit, blur }),
     increment: () =>
-      stepButton(
-        stepDisabled || (value !== null && max !== undefined && value >= max),
-        () => step(1),
-      ),
+      stepButton({
+        disabled: stepDisabled,
+        atBound: value !== null && max !== undefined && value >= max,
+        step: () => step(1),
+      }),
     decrement: () =>
-      stepButton(
-        stepDisabled || (value !== null && min !== undefined && value <= min),
-        () => step(-1),
-      ),
+      stepButton({
+        disabled: stepDisabled,
+        atBound: value !== null && min !== undefined && value <= min,
+        step: () => step(-1),
+      }),
   };
 }
 

@@ -535,3 +535,247 @@ it("evaluates Field input handling after composed NumberField cancels or refuses
   });
   expect(container.querySelector("[data-err-submit]")).toBeNull();
 });
+
+it("resolves superseded submit validation against a newer blur check without stealing focus", async () => {
+  const save = vi.fn();
+  const resolvers: ((message: string | null) => void)[] = [];
+  const signals: AbortSignal[] = [];
+  function Example(): FigNode {
+    const field = useField({
+      validationMode: "onBlur",
+      validate: (_, __, signal) => {
+        signals.push(signal);
+        return new Promise<string | null>((resolve) => {
+          resolvers.push(resolve);
+        });
+      },
+    });
+    const form = useForm({ fields: [field], onSubmit: save });
+    return (
+      <div>
+        <form mix={form.root()}>
+          <label mix={field.label()}>Name</label>
+          <input data-name="" name="name" mix={field.control()} />
+          {field.invalid && (
+            <p data-err="" mix={field.error()}>
+              {field.validationMessage}
+            </p>
+          )}
+          <button type="submit">Save</button>
+        </form>
+        <button type="button" data-outside="">
+          Outside
+        </button>
+      </div>
+    );
+  }
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const form = container.querySelector("form")!;
+  const input = container.querySelector<HTMLInputElement>("[data-name]")!;
+  const outside = container.querySelector<HTMLButtonElement>("[data-outside]")!;
+
+  // Start submit validation while focused on input.
+  await act(() => {
+    input.value = "alice";
+    input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    input.focus();
+  });
+  await act(() =>
+    form.dispatchEvent(
+      new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+    ),
+  );
+  expect(resolvers).toHaveLength(1);
+  expect(signals[0]!.aborted).toBe(false);
+
+  // User moves focus away (blurs input) while submit validation is in flight.
+  await act(() => {
+    outside.focus();
+  });
+  expect(signals[0]!.aborted).toBe(true);
+  expect(resolvers).toHaveLength(2);
+  expect(document.activeElement).toBe(outside);
+  expect(save).not.toHaveBeenCalled();
+
+  // Even without resolving the aborted first promise, resolving the newer blur check
+  // as valid completes submission without stealing focus back to the input.
+  await act(() => resolvers[1]!(null));
+  expect(save).toHaveBeenCalledOnce();
+  expect(save.mock.calls[0]?.[0].get("name")).toBe("alice");
+  expect(document.activeElement).toBe(outside);
+
+  // Repeat when the newer blur check fails: focus moves to input and onSubmit does not run.
+  await act(() => {
+    input.focus();
+  });
+  await act(() =>
+    form.dispatchEvent(
+      new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+    ),
+  );
+  await act(() => {
+    outside.focus();
+  });
+  expect(resolvers).toHaveLength(4);
+  await act(() => resolvers[3]!("Already taken"));
+  expect(save).toHaveBeenCalledOnce();
+  expect(document.activeElement).toBe(input);
+  expect(container.querySelector("[data-err]")!.textContent).toBe(
+    "Already taken",
+  );
+});
+
+it("does not abort an in-flight onSubmit on descendant input events", async () => {
+  let finishSubmit!: () => void;
+  let failSubmit!: (error: Error) => void;
+  let submitSignal!: AbortSignal;
+  const save = vi.fn((_data: FormData, signal: AbortSignal) => {
+    submitSignal = signal;
+    return new Promise<void>((resolve, reject) => {
+      finishSubmit = resolve;
+      failSubmit = reject;
+    });
+  });
+
+  const view = await setup({}, { onSubmit: save });
+  await view.edit("hello");
+  await view.submit();
+
+  expect(save).toHaveBeenCalledOnce();
+  expect(submitSignal.aborted).toBe(false);
+  expect(view.form.querySelector("button")!.disabled).toBe(true);
+
+  // Typing in an input while onSubmit is pending must NOT abort signal or clear submitting.
+  await view.edit("typing next message");
+  expect(submitSignal.aborted).toBe(false);
+  expect(view.form.querySelector("button")!.disabled).toBe(true);
+
+  // Normal completion still clears submitting.
+  await act(() => finishSubmit());
+  expect(view.form.querySelector("button")!.disabled).toBe(false);
+
+  // Error handling still runs after typing during an in-flight onSubmit.
+  await view.submit();
+  expect(submitSignal.aborted).toBe(false);
+  expect(view.form.querySelector("button")!.disabled).toBe(true);
+  await view.edit("drafting again");
+  expect(submitSignal.aborted).toBe(false);
+  expect(view.form.querySelector("button")!.disabled).toBe(true);
+  await act(() => failSubmit(new Error("Network error")));
+  expect(view.form.querySelector("output")!.textContent).toBe("Network error");
+  expect(view.form.querySelector("button")!.disabled).toBe(false);
+
+  // A new submit aborts an in-flight onSubmit.
+  await view.submit();
+  const supersededSubmit = submitSignal;
+  expect(supersededSubmit.aborted).toBe(false);
+  await view.submit();
+  expect(supersededSubmit.aborted).toBe(true);
+  expect(submitSignal.aborted).toBe(false);
+
+  // Form reset still aborts an in-flight onSubmit.
+  const resetTarget = submitSignal;
+  await act(() => view.form.reset());
+  expect(resetTarget.aborted).toBe(true);
+  expect(view.form.querySelector("button")!.disabled).toBe(false);
+});
+
+it("keeps existing error and aria-describedby visible while an async re-check is in flight", async () => {
+  let resolve!: (message: string | null) => void;
+  let mode: "async" | "sync" = "async";
+  let fieldApi!: ReturnType<typeof useField>;
+  function Example(): FigNode {
+    const field = useField({
+      validationMode: "onBlur",
+      validate: () => {
+        if (mode === "sync") return null;
+        return new Promise<string | null>((done) => {
+          resolve = done;
+        });
+      },
+    });
+    fieldApi = field;
+    return (
+      <form>
+        <label mix={field.label()}>Username</label>
+        <input mix={field.control()} />
+        <span data-validating="">{String(field.validating)}</span>
+        {field.invalid && (
+          <p data-error="" mix={field.error()}>
+            {field.validationMessage}
+          </p>
+        )}
+      </form>
+    );
+  }
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+  const input = container.querySelector("input")!;
+
+  // Initial failing async validation sets the error.
+  await act(() => {
+    input.dispatchEvent(new FocusEvent("blur"));
+  });
+  await act(() => resolve("Taken"));
+  const errorEl = container.querySelector("[data-error]")!;
+  expect(errorEl.textContent).toBe("Taken");
+  expect(input.getAttribute("aria-describedby")).toBe(errorEl.id);
+
+  // Starting an async re-check must NOT flicker/clear the prior error or aria-describedby.
+  await act(() => {
+    input.dispatchEvent(new FocusEvent("blur"));
+  });
+  expect(container.querySelector("[data-validating]")!.textContent).toBe(
+    "true",
+  );
+  expect(container.querySelector("[data-error]")?.textContent).toBe("Taken");
+  expect(input.getAttribute("aria-describedby")).toBe(errorEl.id);
+
+  // Once settled as valid, the error clears.
+  await act(() => resolve(null));
+  expect(container.querySelector("[data-validating]")!.textContent).toBe(
+    "false",
+  );
+  expect(container.querySelector("[data-error]")).toBeNull();
+  expect(input.hasAttribute("aria-describedby")).toBe(false);
+
+  // Re-establish an error, then confirm sync passing check clears immediately.
+  await act(() => {
+    input.dispatchEvent(new FocusEvent("blur"));
+  });
+  await act(() => resolve("Still taken"));
+  expect(container.querySelector("[data-error]")?.textContent).toBe(
+    "Still taken",
+  );
+  mode = "sync";
+  await act(() => {
+    input.dispatchEvent(new FocusEvent("blur"));
+  });
+  expect(container.querySelector("[data-error]")).toBeNull();
+
+  // Confirm clearValidation() also clears immediately.
+  mode = "async";
+  await act(() => {
+    input.dispatchEvent(new FocusEvent("blur"));
+  });
+  await act(() => resolve("Error again"));
+  expect(container.querySelector("[data-error]")?.textContent).toBe(
+    "Error again",
+  );
+  await act(() => fieldApi.clearValidation());
+  expect(container.querySelector("[data-error]")).toBeNull();
+});

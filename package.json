@@ -74,7 +74,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "2.5 kB"
+      "limit": "2.8 kB"
     },
     {
       "path": "packages/fig-headless/dist/form.js",

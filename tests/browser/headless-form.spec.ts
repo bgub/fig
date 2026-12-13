@@ -44,10 +44,24 @@ test("decimal steps, native constraints and async field errors", async ({
   const errors = collectBrowserErrors(page);
   const count = page.getByRole("spinbutton", { name: "Count" });
   const save = page.getByRole("button", { name: "Save" });
+  const less = page.getByRole("button", { name: "Less" });
   await page.getByRole("button", { name: "More" }).click();
   await expect(count).toHaveValue("0.3");
-  await page.getByRole("button", { name: "Less" }).click();
+  await less.click();
   await expect(count).toHaveValue("0.2");
+  // Stepping to min bound sets aria-disabled="true" and preserves focus on the button.
+  await less.focus();
+  await less.press("Enter");
+  await expect(count).toHaveValue("0.1");
+  await less.press("Enter");
+  await expect(count).toHaveValue("0");
+  await expect(less).toHaveAttribute("aria-disabled", "true");
+  expect(await less.evaluate((el: HTMLButtonElement) => el.disabled)).toBe(
+    false,
+  );
+  await expect(less).toBeFocused();
+  await less.press("Enter");
+  await expect(count).toHaveValue("0");
   await count.fill("");
   await save.click();
   await expect(count).toBeFocused();

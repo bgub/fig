@@ -61,13 +61,20 @@ const formRoot = /* @__PURE__ */ createMixin(
 export function useForm(options: FormOptions): FormParts {
   const [submitting, setSubmitting] = useState(false);
   const [validationMessage, setMessage] = useState<string | null>(null);
-  const tracker = useMemo(() => ({ sequence: 0 }), []);
+  const tracker = useMemo(
+    () => ({
+      phase: "idle" as "idle" | "validating" | "submitting",
+      sequence: 0,
+    }),
+    [],
+  );
   const run = useStableEvent(
     async (event: SubmitEvent | null, signal: AbortSignal) => {
       if (signal.aborted) return;
       setMessage(null);
       const form = event?.currentTarget;
       if (!(form instanceof HTMLFormElement)) {
+        tracker.phase = "idle";
         setSubmitting(false);
         return;
       }
@@ -81,6 +88,7 @@ export function useForm(options: FormOptions): FormParts {
             submitter instanceof HTMLInputElement) &&
           submitter.formNoValidate;
         if (!skipValidation) {
+          tracker.phase = "validating";
           const fields = options.fields ?? [];
           const valid = await Promise.all(
             fields.map((field) => field.validate(signal)),
@@ -99,6 +107,7 @@ export function useForm(options: FormOptions): FormParts {
             return;
           }
         }
+        tracker.phase = "submitting";
         await options.onSubmit(data, signal);
       } catch (error) {
         if (!signal.aborted)
@@ -108,20 +117,28 @@ export function useForm(options: FormOptions): FormParts {
               : "Submission failed",
           );
       } finally {
-        if (!signal.aborted) setSubmitting(false);
+        if (!signal.aborted) {
+          tracker.phase = "idle";
+          setSubmitting(false);
+        }
       }
     },
   );
   const bind = useMemo(() => {
     const signals = new WeakSet<AbortSignal>();
-    const cancel = () => {
-      tracker.sequence++;
-      void run(null);
+    const onInput = () => {
+      if (tracker.phase === "submitting") return;
+      if (tracker.phase === "validating") {
+        tracker.sequence++;
+        void run(null);
+        return;
+      }
+      setMessage(null);
     };
     return (node: HTMLElement, signal: AbortSignal) => {
       if (signals.has(signal)) return;
       signals.add(signal);
-      node.addEventListener("input", cancel, { capture: true, signal });
+      node.addEventListener("input", onInput, { capture: true, signal });
     };
   }, []);
   const handlers: FormHandlers = {

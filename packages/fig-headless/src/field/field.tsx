@@ -103,6 +103,7 @@ interface FieldMessageOwnState {
 
 const defaultDescription = Symbol("fig-headless.field.description");
 const defaultError = Symbol("fig-headless.field.error");
+const abortedCheck = Symbol();
 
 const fieldLabelMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: FieldState) => {
@@ -188,6 +189,9 @@ export function useField(options: FieldOptions = {}): FieldParts {
     parts.items().find((part) => part.value.kind === "control")?.node;
   const tracker = useMemo(
     () => ({
+      latest: undefined as
+        | { readonly promise: Promise<boolean>; readonly token: number }
+        | undefined,
       pending: undefined as
         | {
             readonly event: Event;
@@ -202,20 +206,33 @@ export function useField(options: FieldOptions = {}): FieldParts {
     [],
   );
   const check = useStableEvent(
-    async (
+    (
       validate: boolean,
       externalSignal: AbortSignal | undefined,
       ownSignal: AbortSignal,
-    ) => {
-      tracker.token++;
+    ): Promise<boolean> => {
+      const token = ++tracker.token;
       tracker.pending = undefined;
       const node = control();
       tracker.snapshot = controlSnapshot(node);
-      if (ownSignal.aborted || externalSignal?.aborted) return false;
-      setValidating(false);
-      setMessage(null);
-      if (!validate || !node || node.matches(":disabled")) return true;
-      if (options.invalid) return false;
+      if (ownSignal.aborted || externalSignal?.aborted) {
+        return Promise.resolve(false);
+      }
+      if (!validate) {
+        tracker.latest = undefined;
+        setValidating(false);
+        setMessage(null);
+        return Promise.resolve(true);
+      }
+      const finish = (valid: boolean, message: string | null) => {
+        setValidating(false);
+        setMessage(message);
+        const promise = Promise.resolve(valid);
+        if (tracker.token === token) tracker.latest = { token, promise };
+        return promise;
+      };
+      if (!node || node.matches(":disabled")) return finish(true, null);
+      if (options.invalid) return finish(false, null);
       if (
         !(
           node instanceof HTMLInputElement ||
@@ -223,47 +240,97 @@ export function useField(options: FieldOptions = {}): FieldParts {
           node instanceof HTMLTextAreaElement
         ) ||
         !node.willValidate
-      )
-        return true;
-      if (!node.validity.valid) {
-        setMessage(node.validationMessage || "Invalid value");
-        return false;
+      ) {
+        return finish(true, null);
       }
-      if (!options.validate) return true;
+      if (!node.validity.valid) {
+        return finish(false, node.validationMessage || "Invalid value");
+      }
+      if (!options.validate) return finish(true, null);
+
       const value = node.value;
       const controller = externalSignal ? new AbortController() : undefined;
+      const onOwnAbort = () => controller?.abort();
       const onExternalAbort = () => {
         controller!.abort();
         if (!ownSignal.aborted) setValidating(false);
       };
+      const release = () => {
+        if (!controller) return;
+        ownSignal.removeEventListener("abort", onOwnAbort);
+        externalSignal!.removeEventListener("abort", onExternalAbort);
+      };
       if (controller) {
-        ownSignal.addEventListener("abort", () => controller.abort(), {
-          once: true,
-        });
+        ownSignal.addEventListener("abort", onOwnAbort, { once: true });
         externalSignal!.addEventListener("abort", onExternalAbort, {
           once: true,
         });
       }
       const activeSignal = controller?.signal ?? ownSignal;
-      setValidating(true);
+      const onAborted = async (): Promise<boolean> => {
+        if (externalSignal?.aborted) return false;
+        // Let a superseding check() publish tracker.latest before inspecting it.
+        await Promise.resolve();
+        if (externalSignal?.aborted) return false;
+        const latest = tracker.latest;
+        return latest !== undefined && latest.token > token
+          ? abortable(latest.promise, externalSignal, false)
+          : false;
+      };
+
+      let result: string | null | Promise<string | null>;
       try {
-        const message = await options.validate(value, node, activeSignal);
-        if (activeSignal.aborted || node !== control() || node.value !== value)
-          return false;
-        setMessage(message || null);
-        return !message;
+        result = options.validate(value, node, activeSignal);
       } catch (error) {
-        if (!activeSignal.aborted)
-          setMessage(
-            error instanceof Error
-              ? error.message || "Validation failed"
-              : "Validation failed",
-          );
-        return false;
-      } finally {
-        externalSignal?.removeEventListener("abort", onExternalAbort);
-        if (!ownSignal.aborted) setValidating(false);
+        release();
+        return activeSignal.aborted
+          ? onAborted()
+          : finish(false, validationError(error));
       }
+
+      if (typeof result === "string" || result === null) {
+        release();
+        if (activeSignal.aborted) return onAborted();
+        if (node !== control() || node.value !== value) {
+          return Promise.resolve(false);
+        }
+        return finish(!result, result || null);
+      }
+
+      if (activeSignal.aborted) {
+        release();
+        Promise.resolve(result).catch(() => {});
+        return onAborted();
+      }
+
+      // Keep the prior error visible while an async check is in flight.
+      setValidating(true);
+
+      const promise = (async () => {
+        try {
+          const message = await abortable<string | null | typeof abortedCheck>(
+            result,
+            activeSignal,
+            abortedCheck,
+          );
+          if (message === abortedCheck || activeSignal.aborted) {
+            return await onAborted();
+          }
+          if (node !== control() || node.value !== value) return false;
+          setMessage(message || null);
+          return !message;
+        } catch (error) {
+          if (activeSignal.aborted) return await onAborted();
+          setMessage(validationError(error));
+          return false;
+        } finally {
+          release();
+          if (!ownSignal.aborted) setValidating(false);
+        }
+      })();
+
+      if (tracker.token === token) tracker.latest = { token, promise };
+      return promise;
     },
   );
   const onInput = useStableEvent((event: Event) => {
@@ -406,6 +473,38 @@ export function useField(options: FieldOptions = {}): FieldParts {
       fieldMessageMixin(state, { id: idFor(key, "error"), kind: "error" }),
     label: () => fieldLabelMixin(state),
   };
+}
+
+function validationError(error: unknown): string {
+  return (error instanceof Error && error.message) || "Validation failed";
+}
+
+function abortable<T>(
+  promise: PromiseLike<T>,
+  signal: AbortSignal | undefined,
+  onAbort: T,
+): Promise<T> {
+  const settled = Promise.resolve(promise);
+  if (!signal) return settled;
+  if (signal.aborted) {
+    settled.catch(() => {});
+    return Promise.resolve(onAbort);
+  }
+  return new Promise((resolve, reject) => {
+    const stop = () => resolve(onAbort);
+    signal.addEventListener("abort", stop, { once: true });
+    settled.then(
+      (value) => {
+        signal.removeEventListener("abort", stop);
+        resolve(signal.aborted ? onAbort : value);
+      },
+      (error) => {
+        signal.removeEventListener("abort", stop);
+        if (signal.aborted) resolve(onAbort);
+        else reject(error);
+      },
+    );
+  });
 }
 
 function controlSnapshot(node: HTMLElement | undefined): string | null {

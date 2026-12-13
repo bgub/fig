@@ -616,9 +616,17 @@ const form = useForm({ fields: [field], onSubmit: save });
 </form>;
 ```
 
-Both Field and Form validators can return a promise. Form calls
-`save(data, signal)` after the fields, native constraints, and optional
-form-wide validator pass. Pass the signal to async work such as `fetch`.
+Both Field and Form validators can return a promise. `Field.validate` runs on
+native controls (`input`, `textarea`, `select`); validate custom controls such
+as multi-Select through Form-wide `validate(data, signal)` or caller-supplied
+`invalid`. Form calls `save(data, signal)` after the fields, native constraints,
+and optional form-wide validator pass. Pass the signal to async work such as
+`fetch`; descendant input cancels validation before `onSubmit` starts, while
+only a new submit, form reset, or unmount aborts an in-flight `onSubmit`.
+
+`NumberField` builds directly on native `<input type="number">` for parsing,
+stepping, and constraint validation, and does not add hold-to-repeat stepping or
+clamp-on-blur.
 
 ## Inline lists, commands, context menus, and sliders
 
