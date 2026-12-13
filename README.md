@@ -1,5 +1,7 @@
 # Fig
 
+[Documentation](https://fig.bgub.dev/)
+
 Fig is a small TypeScript UI runtime for building apps and metaframeworks.
 
 It's inspired by React (components, Fiber, hydration, state, etc.), but changes some things to better match platform semantics, such as `AbortSignal` and native prop names.
