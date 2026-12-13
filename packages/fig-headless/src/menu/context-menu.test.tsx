@@ -1080,3 +1080,188 @@ it("does not prevent default when trigger is not bound to an HTMLElement", async
   await act(() => trigger.dispatchEvent(keyEvent));
   expect(keyEvent.defaultPrevented).toBe(false);
 });
+
+it("cancels a pending context press on a subsequent pointerdown so a later click cannot open the menu", async () => {
+  useDeferredTimers();
+  const changed = vi.fn();
+  const host = await render(
+    <>
+      <Example onOpenChange={changed} />
+      <button data-other="" type="button">
+        Other
+      </button>
+    </>,
+  );
+  const trigger = get(host, "[data-trigger]");
+  const other = get(host, "[data-other]");
+
+  // Right-click fires contextmenu, then its pointerup is intercepted / missed.
+  await act(() =>
+    trigger.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        button: 2,
+        buttons: 2,
+        pointerId: 1,
+        pointerType: "mouse",
+        bubbles: true,
+      }),
+    ),
+  );
+  await act(() =>
+    trigger.dispatchEvent(
+      new PointerEvent("contextmenu", {
+        button: 2,
+        buttons: 2,
+        pointerId: 1,
+        pointerType: "mouse",
+        clientX: 40,
+        clientY: 50,
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+
+  // A later left-click on another button must cancel the stale press instead
+  // of completing it on pointerup and stealing focus.
+  await act(() => {
+    other.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        button: 0,
+        buttons: 1,
+        pointerId: 1,
+        pointerType: "mouse",
+        bubbles: true,
+      }),
+    );
+    other.focus();
+    other.dispatchEvent(
+      new PointerEvent("pointerup", {
+        button: 0,
+        buttons: 0,
+        pointerId: 1,
+        pointerType: "mouse",
+        bubbles: true,
+      }),
+    );
+  });
+  await macrotask();
+  expect(changed).not.toHaveBeenCalled();
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(other);
+});
+
+it("cancels pending presses and deferred openings when setOpen(false) is called", async () => {
+  useDeferredTimers();
+  const changed = vi.fn();
+  let closeOnPointerUp = true;
+  let setOpen: ((open: boolean) => void) | undefined;
+  function ControlledByHandler(): FigNode {
+    const menu = useContextMenu({ onOpenChange: changed });
+    setOpen = menu.setOpen;
+    return (
+      <>
+        <div
+          data-trigger=""
+          mix={[
+            menu.trigger(),
+            on("pointerup", () => {
+              if (closeOnPointerUp) menu.setOpen(false);
+            }),
+          ]}
+        >
+          File
+        </div>
+        <div data-popup="" mix={menu.menu()}>
+          <button mix={menu.item("edit")}>Edit</button>
+        </div>
+      </>
+    );
+  }
+  const host = await render(<ControlledByHandler />);
+  const trigger = get(host, "[data-trigger]");
+
+  // Calling menu.setOpen(false) during trigger pointerup cancels the deferred open.
+  await act(() =>
+    trigger.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        button: 2,
+        buttons: 2,
+        pointerId: 1,
+        pointerType: "mouse",
+        bubbles: true,
+      }),
+    ),
+  );
+  await act(() =>
+    trigger.dispatchEvent(
+      new PointerEvent("contextmenu", {
+        button: 2,
+        buttons: 2,
+        pointerId: 1,
+        pointerType: "mouse",
+        clientX: 60,
+        clientY: 70,
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  await act(() =>
+    trigger.dispatchEvent(
+      new PointerEvent("pointerup", {
+        button: 2,
+        buttons: 0,
+        pointerId: 1,
+        pointerType: "mouse",
+        bubbles: true,
+      }),
+    ),
+  );
+  await macrotask();
+  expect(changed).not.toHaveBeenCalled();
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+  // Calling menu.setOpen(false) before pointerup cancels the pending press.
+  closeOnPointerUp = false;
+  await act(() =>
+    trigger.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        button: 2,
+        buttons: 2,
+        pointerId: 1,
+        pointerType: "mouse",
+        bubbles: true,
+      }),
+    ),
+  );
+  await act(() =>
+    trigger.dispatchEvent(
+      new PointerEvent("contextmenu", {
+        button: 2,
+        buttons: 2,
+        pointerId: 1,
+        pointerType: "mouse",
+        clientX: 60,
+        clientY: 70,
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  await act(() => setOpen!(false));
+  await act(() =>
+    trigger.dispatchEvent(
+      new PointerEvent("pointerup", {
+        button: 2,
+        buttons: 0,
+        pointerId: 1,
+        pointerType: "mouse",
+        bubbles: true,
+      }),
+    ),
+  );
+  await macrotask();
+  expect(changed).not.toHaveBeenCalled();
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+});

@@ -167,6 +167,16 @@ export function useContextMenu<Value = unknown>(
     }
   });
 
+  function cancelPending() {
+    tracker.press?.controller.abort();
+    tracker.deferred?.abort();
+  }
+
+  const setOpen = useStableEvent((next: boolean) => {
+    cancelPending();
+    menu.setOpen(next);
+  });
+
   function scheduleOpen(
     event: MouseEvent,
     owner: Document,
@@ -196,8 +206,7 @@ export function useContextMenu<Value = unknown>(
   // that opened it; wait for the macrotask after pointerup so native light
   // dismiss settles before opening.
   function startPress(event: PointerEvent, lifetime: AbortSignal) {
-    tracker.press?.controller.abort();
-    tracker.deferred?.abort();
+    cancelPending();
     const doc = controller.triggerNode()?.ownerDocument;
     if (!doc) return;
     const press: ContextPress = {
@@ -219,6 +228,13 @@ export function useContextMenu<Value = unknown>(
       cancel();
       if (contextEvent) scheduleOpen(contextEvent, doc, lifetime);
     };
+    doc.addEventListener(
+      "pointerdown",
+      (next) => {
+        if (next !== event) cancel();
+      },
+      { capture: true, signal },
+    );
     doc.addEventListener("pointerup", finish, { capture: true, signal });
     doc.addEventListener("pointercancel", finish, { capture: true, signal });
     doc.defaultView?.addEventListener("blur", cancel, { signal });
@@ -232,16 +248,14 @@ export function useContextMenu<Value = unknown>(
       tracker.press.event = event;
       return;
     }
-    tracker.press?.controller.abort();
-    tracker.deferred?.abort();
+    cancelPending();
     openAt(event);
   }
 
   useBeforePaint((signal) => {
     onAbort(signal, () => {
       positioner.stop();
-      tracker.press?.controller.abort();
-      tracker.deferred?.abort();
+      cancelPending();
     });
   }, []);
   useBeforePaint(() => {
@@ -254,6 +268,7 @@ export function useContextMenu<Value = unknown>(
 
   const parts: MenuParts<Value> = {
     ...menu,
+    setOpen,
     trigger: (): MixinDescriptor =>
       contextTriggerMixin({
         bind: controller.bindTrigger,
