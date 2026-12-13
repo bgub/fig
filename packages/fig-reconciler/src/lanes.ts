@@ -2,6 +2,7 @@ import {
   runTransitionScope,
   type TransitionCallback,
   type TransitionOptions,
+  type TransitionSettlement,
 } from "@bgub/fig/internal";
 import {
   IdlePriority,
@@ -379,6 +380,7 @@ export function runWithTransitionLane<T>(
   callback: TransitionCallback<T>,
   options?: TransitionOptions,
   controller = new AbortController(),
+  onSettle?: TransitionSettlement,
 ): T {
   if (!controller.signal.aborted) {
     const release = transitionOptionsHooks.retain?.(lane, options);
@@ -390,6 +392,7 @@ export function runWithTransitionLane<T>(
     callback,
     (run) => runWithPriority(lane, run),
     controller,
+    onSettle,
   );
 }
 

@@ -4,9 +4,11 @@ import {
   dataResource,
   type DataResourceWatchContext,
   readData,
+  readPromise,
   Suspense,
   transition,
   useState,
+  useTransition,
 } from "@bgub/fig";
 import { afterEach, expect, it } from "vitest";
 import { act } from "./act.ts";
@@ -505,4 +507,81 @@ it("releases a superseded root-level key when the newer transition commits", asy
   expect(second?.signal.aborted).toBe(false);
   await act(async () => first?.publish("late"));
   expect(test.host.querySelector("output")?.textContent).toBe("second");
+});
+
+it("does not loop when a preserved transition captures an earlier push-only sibling fallback", async () => {
+  const watches: DataResourceWatchContext<string>[] = [];
+  let keyReads = 0;
+  const pushSibling = dataResource<[], string>({
+    key: () => {
+      keyReads += 1;
+      if (keyReads > 40) throw new Error("Preserved transition retry loop");
+      return ["preserved-earlier-push-sibling"];
+    },
+    watch: (context) => {
+      watches.push(context);
+    },
+  });
+
+  let resolveB!: (value: string) => void;
+  const promiseB = new Promise<string>((resolve) => {
+    resolveB = resolve;
+  });
+  let startTransition!: ReturnType<typeof useTransition>[1];
+  let setNext!: (value: boolean) => void;
+
+  function SiblingA() {
+    return <span data-a>{readData(pushSibling)}</span>;
+  }
+
+  function BoundaryB({ suspend }: { suspend: boolean }) {
+    const label = suspend ? readPromise(promiseB) : "initial-B";
+    return <span data-b>{label}</span>;
+  }
+
+  function App() {
+    const [next, set] = useState(false);
+    const [, start] = useTransition();
+    startTransition = start;
+    setNext = set;
+    return (
+      <main>
+        {next && (
+          <Suspense fallback={<span data-a-fb>loading-A</span>}>
+            <SiblingA />
+          </Suspense>
+        )}
+        <Suspense fallback={<span data-b-fb>loading-B</span>}>
+          <BoundaryB suspend={next} />
+        </Suspense>
+      </main>
+    );
+  }
+
+  const host = container();
+  const errors: unknown[] = [];
+  const root = createRoot(host, {
+    onUncaughtError: (error) => errors.push(error),
+  });
+  roots.push(root);
+
+  await act(async () => root.render(<App />));
+  expect(host.textContent).toBe("initial-B");
+
+  await act(async () => {
+    startTransition(() => setNext(true));
+  });
+  // Boundary B preserves the committed screen; Sibling A's push-only watch
+  // must stay held at root scope rather than evicting and spinning.
+  expect(errors).toEqual([]);
+  expect(host.textContent).toBe("initial-B");
+  expect(watches).toHaveLength(1);
+  expect(watches[0]?.signal.aborted).toBe(false);
+
+  await act(async () => {
+    watches[0]!.publish("ready-A");
+    resolveB("ready-B");
+  });
+  expect(errors).toEqual([]);
+  expect(host.textContent).toBe("ready-Aready-B");
 });

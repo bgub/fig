@@ -289,6 +289,7 @@ export function unregisterRoot(container: Container): void {
   if (record === undefined) return;
 
   clearHydrationListeners(container, record);
+  record.hydrate = null;
 
   // Slot teardown normally empties this map before unmount finishes; sweep
   // whatever remains so no delegated listener outlives the root.
@@ -313,6 +314,12 @@ export function unregisterRoot(container: Container): void {
   }
 }
 
+export function enableRootHydration(container: Container): void {
+  const record = containerRecords.get(container);
+  if (record === undefined || record.hydrate === null) return;
+  ensureHydrationListeners(container, record);
+}
+
 export function disableRootHydration(container: Container): void {
   const record = containerRecords.get(container);
   if (record !== undefined) clearHydrationListeners(container, record);
@@ -322,7 +329,6 @@ function clearHydrationListeners(
   container: Container,
   record: ContainerRecord,
 ): void {
-  record.hydrate = null;
   if (record.hydrationListeners === null) return;
   for (const [type, listener] of record.hydrationListeners) {
     container.removeEventListener(type, listener, true);
@@ -619,8 +625,15 @@ function hydrateForEvent(
   type: string,
   event: Event,
 ): HydrationTargetResult {
-  const hydrate = containerRecords.get(root)?.hydrate ?? null;
-  if (hydrate === null) return "none";
+  const record = containerRecords.get(root);
+  if (
+    record === undefined ||
+    record.hydrate === null ||
+    record.hydrationListeners === null
+  ) {
+    return "none";
+  }
+  const hydrate = record.hydrate;
 
   let results = eventHydrationResults.get(event);
   const previousResult = results?.get(root);
@@ -661,8 +674,15 @@ function queueReplayableEvent(
 function hydrateQueuedEvent(
   queued: QueuedReplayableEvent,
 ): HydrationTargetResult {
-  const hydrate = containerRecords.get(queued.root)?.hydrate ?? null;
-  if (hydrate === null) return "none";
+  const record = containerRecords.get(queued.root);
+  if (
+    record === undefined ||
+    record.hydrate === null ||
+    record.hydrationListeners === null
+  ) {
+    return "none";
+  }
+  const hydrate = record.hydrate;
 
   const priority = eventPriority(queued.type);
   return runWithEventPriority(priority, () =>

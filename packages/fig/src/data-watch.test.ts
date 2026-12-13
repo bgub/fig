@@ -1236,3 +1236,202 @@ it("keeps an in-flight refresh active across watch failure and records undefined
     store.dispose();
   }
 });
+
+it("aborts dependent ensureData if reentrant key or onEntryChange retires the signal on miss or hit", async () => {
+  const store = clientStore();
+  let loads = 0;
+  let onKey: (() => void) | null = null;
+  const dependency = dataResource<[string], string>({
+    key: (id) => {
+      onKey?.();
+      return ["reentrant-abort-dep", id];
+    },
+    load: (id) => {
+      loads += 1;
+      return `dep:${id}`;
+    },
+  });
+  let parentLoadCount = 0;
+  let pendingEnsure: Promise<string> | undefined;
+  const parent = dataResource<[string], string>({
+    key: (target) => ["reentrant-abort-parent", target],
+    load: (target, { data }) => {
+      parentLoadCount += 1;
+      if (parentLoadCount === 1) {
+        onKey = () => {
+          onKey = null;
+          // Synchronously supersede parent while its dependent key() runs.
+          store.hydrate([
+            { key: ["reentrant-abort-parent", target], value: "hydrated" },
+          ]);
+        };
+        pendingEnsure = data.ensureData(dependency, target);
+      }
+      return `parent:${parentLoadCount}`;
+    },
+  });
+
+  try {
+    // 1) Cache miss: reentrant abort inside key() rejects without starting load
+    // or leaving an empty pending entry behind.
+    await store.ensureData(parent, "miss");
+    await expect(pendingEnsure!).rejects.toBe("superseded");
+    expect(loads).toBe(0);
+    expect(
+      store
+        .inspectDataEntries()
+        .find((entry) => entry.canonicalKey.includes("reentrant-abort-dep")),
+    ).toBeUndefined();
+
+    // 2) Cache hit: reentrant abort inside key() rejects instead of returning
+    // the cached value.
+    expect(await store.ensureData(dependency, "hit")).toBe("dep:hit");
+    expect(loads).toBe(1);
+    parentLoadCount = 0;
+    await store.refreshData(parent, "hit");
+    await expect(pendingEnsure!).rejects.toBe("superseded");
+    expect(loads).toBe(1);
+  } finally {
+    store.dispose();
+  }
+});
+
+it("aborts dependent ensureData if onEntryChange synchronously retires the signal on creation", async () => {
+  let onEntry: (() => void) | null = null;
+  const store = createRendererDataStore<object, null>({
+    getLane: () => null,
+    onEntryChange: () => {
+      onEntry?.();
+    },
+    schedule: vi.fn(),
+    watchSources: true,
+  });
+  let loads = 0;
+  const dependency = dataResource<[], string>({
+    key: () => ["on-entry-abort-dep"],
+    load: () => {
+      loads += 1;
+      return "dep";
+    },
+  });
+  let runs = 0;
+  let pendingEnsure: Promise<string> | undefined;
+  const parent = dataResource<[], string>({
+    key: () => ["on-entry-abort-parent"],
+    load: ({ data }) => {
+      runs += 1;
+      if (runs === 1) {
+        onEntry = () => {
+          onEntry = null;
+          store.hydrate([
+            { key: ["on-entry-abort-parent"], value: "hydrated" },
+          ]);
+        };
+        pendingEnsure = data.ensureData(dependency);
+      }
+      return `parent:${runs}`;
+    },
+  });
+
+  try {
+    await store.ensureData(parent);
+    await expect(pendingEnsure!).rejects.toBe("superseded");
+    expect(loads).toBe(0);
+    expect(
+      store
+        .inspectDataEntries()
+        .find((entry) => entry.canonicalKey.includes("on-entry-abort-dep")),
+    ).toBeUndefined();
+  } finally {
+    store.dispose();
+  }
+});
+
+it("does not let a reentrant custom equals strand a newer refresh or publish over a stopped watch", async () => {
+  const store = clientStore();
+  let resolveFirst!: (value: { v: number }) => void;
+  let resolveSecond!: (value: { v: number }) => void;
+  let loadCount = 0;
+  let secondRefresh: Promise<unknown> | undefined;
+  let watchContext: DataResourceWatchContext<{ v: number }> | undefined;
+  let triggerRefreshInEquals = false;
+  let stopWatchInEquals = false;
+
+  const resource = dataResource<[], { v: number }>({
+    key: () => ["reentrant-equals"],
+    load: () => {
+      loadCount += 1;
+      if (loadCount === 1) return { v: 1 };
+      if (loadCount === 2) {
+        return new Promise((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      return new Promise((resolve) => {
+        resolveSecond = resolve;
+      });
+    },
+    equals: (previous, next) => {
+      if (triggerRefreshInEquals) {
+        triggerRefreshInEquals = false;
+        secondRefresh = store.refreshData(resource);
+      }
+      if (stopWatchInEquals) {
+        stopWatchInEquals = false;
+        store.releaseDataOwner(owner);
+      }
+      return previous.v === next.v;
+    },
+    watch: (context) => {
+      watchContext = context;
+    },
+  });
+
+  const owner = {};
+  try {
+    expect(read(store, owner, resource, [])).toEqual({ v: 1 });
+    await flushMicrotasks();
+
+    // Load refresh whose custom equals starts a newer refresh and returns true.
+    const firstRefresh = store.refreshData(resource);
+    triggerRefreshInEquals = true;
+    resolveFirst({ v: 1 });
+    expect(await firstRefresh).toEqual({
+      status: "aborted",
+      reason: "superseded",
+      staleValue: { v: 1 },
+    });
+    expect(secondRefresh).toBeDefined();
+    expect(store.inspectDataEntries()[0]).toMatchObject({
+      status: "refreshing",
+      pending: true,
+    });
+    resolveSecond({ v: 2 });
+    expect(await secondRefresh!).toEqual({
+      status: "fulfilled",
+      value: { v: 2 },
+    });
+
+    // Watch publish whose custom equals starts a newer refresh and returns true
+    // must leave the newer refresh alive instead of settling over it.
+    loadCount = 1; // next load hits branch 2 -> resolveFirst
+    triggerRefreshInEquals = true;
+    watchContext!.publish({ v: 2 });
+    expect(store.inspectDataEntries()[0]).toMatchObject({
+      status: "refreshing",
+      pending: true,
+    });
+    resolveFirst({ v: 3 });
+    expect(await secondRefresh!).toEqual({
+      status: "fulfilled",
+      value: { v: 3 },
+    });
+
+    // Watch publish whose custom equals releases the owner must still honor live().
+    stopWatchInEquals = true;
+    watchContext!.publish({ v: 3 });
+    expect(store.inspectDataEntries()[0]?.value).toEqual({ v: 3 });
+  } finally {
+    store.dispose();
+  }
+});

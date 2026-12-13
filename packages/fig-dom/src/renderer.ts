@@ -23,6 +23,7 @@ import { deferBindCallbacks, resumeBind, suspendBind } from "./bind.ts";
 import {
   type Container,
   disableRootHydration,
+  enableRootHydration,
   registerPortalContainer,
   removePortalContainer,
   replayQueuedEvents,
@@ -224,6 +225,9 @@ const hostConfig: HostConfig<Container, Element, TextLike> = {
     // Non-discrete early events blocked on the pre-commit shell have no
     // boundary hook to re-drain them; root completion is their backstop.
     queueMicrotask(replayQueuedEvents);
+  },
+  resumeRootHydration: (container) => {
+    enableRootHydration(container);
   },
   preparePortalContainer: registerPortalContainer,
   removePortalContainer,

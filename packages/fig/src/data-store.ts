@@ -335,7 +335,7 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       reads !== undefined && reads.size > 0 ? new Set(reads.keys()) : null;
     const ownerKeys = this.ownerKeys.get(owner) ?? null;
     const previousOwnerKeys =
-      previousOwner === null
+      previousOwner === null || previousOwner === owner
         ? null
         : (this.ownerKeys.get(previousOwner) ?? null);
 
@@ -343,47 +343,65 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       return true;
     }
 
-    // Capture the entries this fiber's generations subscribed to before the
-    // delete, then abort any that end up with no retainer once the new owner has
-    // re-subscribed. Keys the owner still reads keep at least one subscriber, so
-    // only genuinely dropped keys are orphaned.
-    let orphanCandidates: Set<Entry<Owner, Lane>> | null = null;
-    orphanCandidates = this.collectSubscribedEntries(
-      ownerKeys,
-      orphanCandidates,
-    );
-    orphanCandidates = this.collectSubscribedEntries(
-      previousOwnerKeys,
-      orphanCandidates,
-    );
+    if (previousOwnerKeys !== null) this.ownerKeys.delete(previousOwner!);
+    if (nextKeys !== null) this.ownerKeys.set(owner, nextKeys);
+    else if (ownerKeys !== null) this.ownerKeys.delete(owner);
 
-    this.deleteDataOwner(owner, nextKeys);
-    if (previousOwner !== null) this.deleteDataOwner(previousOwner, nextKeys);
-
+    // Install additions and transfer retained keys before releasing drops so
+    // retained entries never dip to zero subscribers and reentrant cleanup
+    // sees the new subscriptions already live.
     if (nextKeys !== null) {
-      this.ownerKeys.set(owner, nextKeys);
-
       for (const key of nextKeys) {
         const entry = this.entries.get(key);
-        if (entry !== undefined) {
-          this.clearInactiveTimer(entry);
-          entry.subscribers.add(owner);
-          // The committed subscription replaces the uncommitted hold.
-          entry.retainers?.delete(reads!);
+        if (entry === undefined) continue;
+        const hadOwner = ownerKeys?.has(key) === true;
+        const hadPrevious = previousOwnerKeys?.has(key) === true;
+        this.clearInactiveTimer(entry);
+        if (!hadOwner) entry.subscribers.add(owner);
+        if (hadPrevious) entry.subscribers.delete(previousOwner as Owner);
+        // The committed subscription replaces the uncommitted hold.
+        entry.retainers?.delete(reads!);
+        if (hadOwner === hadPrevious) {
           this.notifyEntryChange(entry);
+          this.scheduleWatchReconcile(entry);
+        } else if (entry.watchController === null) {
+          this.scheduleWatchReconcile(entry);
         }
       }
     }
 
-    if (orphanCandidates !== null) {
-      for (const entry of orphanCandidates) this.abortOrphanedLoad(entry);
-    }
-    if (nextKeys !== null) {
-      for (const key of nextKeys) {
+    let dropped: Set<Entry<Owner, Lane>> | null = null;
+    const dropKeys = (
+      keys: ReadonlySet<string> | null,
+      subscriber: Owner,
+      into: Set<Entry<Owner, Lane>> | null,
+    ): Set<Entry<Owner, Lane>> | null => {
+      if (keys === null) return into;
+      for (const key of keys) {
+        if (nextKeys?.has(key) === true) continue;
         const entry = this.entries.get(key);
-        if (entry !== undefined) this.scheduleWatchReconcile(entry);
+        if (entry === undefined) continue;
+        if (entry.subscribers.delete(subscriber)) {
+          into ??= new Set();
+          into.add(entry);
+        }
       }
+      return into;
+    };
+    dropped = dropKeys(ownerKeys, owner, dropped);
+    if (previousOwnerKeys !== null) {
+      dropped = dropKeys(previousOwnerKeys, previousOwner as Owner, dropped);
     }
+
+    if (dropped !== null) {
+      for (const entry of dropped) {
+        this.notifyEntryChange(entry);
+        this.scheduleInactiveCleanup(entry);
+        this.scheduleWatchReconcile(entry);
+      }
+      for (const entry of dropped) this.abortOrphanedLoad(entry);
+    }
+
     // Cleanup and subscription callbacks can change an entry before this owner
     // subscribes. Check after installing every subscription so no notification
     // can fall between the catch-up check and subscription establishment.
@@ -394,55 +412,35 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
   }
 
   releaseDataOwner(owner: object): void {
-    // The genuine-deletion path (fiber unmount). Unlike deleteDataOwner, which
-    // is also used for transient commit churn, this aborts in-flight loads left
-    // with no retainer so an unmounted subtree does not keep fetching.
-    const orphanCandidates = this.collectSubscribedEntries(
-      this.ownerKeys.get(owner) ?? null,
-      null,
-    );
-    this.deleteDataOwner(owner);
-    if (orphanCandidates !== null) {
-      for (const entry of orphanCandidates) this.abortOrphanedLoad(entry);
-    }
+    // The genuine-deletion path (fiber unmount). Unlike deleteDataOwner, this
+    // aborts in-flight loads left with no retainer so an unmounted subtree
+    // does not keep fetching.
+    this.dropOwner(owner, true);
   }
 
-  deleteDataOwner(
-    owner: object,
-    retainedKeys: ReadonlySet<string> | null = null,
-  ): void {
+  deleteDataOwner(owner: object): void {
+    this.dropOwner(owner, false);
+  }
+
+  private dropOwner(owner: object, abortOrphans: boolean): void {
     const keys = this.ownerKeys.get(owner);
     if (keys === undefined) return;
 
     this.ownerKeys.delete(owner);
+    let dropped: Entry<Owner, Lane>[] | null = null;
     for (const key of keys) {
       const entry = this.entries.get(key);
       if (entry === undefined) continue;
 
       entry.subscribers.delete(owner as Owner);
       this.notifyEntryChange(entry);
-      if (retainedKeys?.has(key) !== true) {
-        this.scheduleInactiveCleanup(entry);
-        this.scheduleWatchReconcile(entry);
-      }
+      this.scheduleInactiveCleanup(entry);
+      this.scheduleWatchReconcile(entry);
+      if (abortOrphans) (dropped ??= []).push(entry);
     }
-  }
-
-  private collectSubscribedEntries(
-    keys: ReadonlySet<string> | null,
-    into: Set<Entry<Owner, Lane>> | null,
-  ): Set<Entry<Owner, Lane>> | null {
-    if (keys === null) return into;
-
-    for (const key of keys) {
-      const entry = this.entries.get(key);
-      if (entry !== undefined) {
-        into ??= new Set();
-        into.add(entry);
-      }
+    if (dropped !== null) {
+      for (const entry of dropped) this.abortOrphanedLoad(entry);
     }
-
-    return into;
   }
 
   private abortOrphanedLoad(entry: Entry<Owner, Lane>): void {
@@ -726,6 +724,25 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       }
 
       const entry = this.entryFor(resource, args, true);
+      // Reentrant key() or onEntryChange callbacks inside entryFor may have
+      // synchronously retired `until` or disposed the store.
+      if (until !== undefined) {
+        try {
+          until.throwIfAborted();
+        } catch (reason) {
+          if (
+            this.entries.get(entry.canonicalKey) === entry &&
+            entry.status === "pending" &&
+            entry.pending === null &&
+            !isHeld(entry) &&
+            entry.preloadTimer === null
+          ) {
+            this.evictEntry(entry, "evicted");
+          }
+          throw reason;
+        }
+      }
+      if (this.disposed) continue;
       this.clearInactiveTimer(entry);
       this.retainPreload(entry);
       if (until !== undefined) {
@@ -1213,21 +1230,33 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
         // values can still participate in equality without being loaded.
         const hasTransferForm =
           entry.transferred && typeof source.resource.transfer === "function";
+        const previousPending = entry.pending;
+        const previousValue = entry.value;
         if (
           !hasTransferForm &&
           entryHasValue(entry) &&
-          equals(entry.value, value)
+          equals(previousValue, value)
         ) {
+          // Revalidate after custom `equals`: it may synchronously stop the
+          // watch, dispose the store, hydrate another value, or start a refresh.
+          if (
+            !live() ||
+            entry.pending !== previousPending ||
+            !entryHasValue(entry) ||
+            !Object.is(entry.value, previousValue)
+          ) {
+            return;
+          }
           // Like any publish, this supersedes an in-flight refresh, but the
           // visible generation stays authoritative.
-          const pending = entry.pending;
           entry.invalidationVersion = 0;
           entry.lane = null;
           this.keepEqualValue(entry, false);
-          pending?.resolve(abortedRefreshResult(entry, "superseded"));
-          pending?.controller?.abort("superseded");
+          previousPending?.resolve(abortedRefreshResult(entry, "superseded"));
+          previousPending?.controller?.abort("superseded");
           return;
         }
+        if (!live()) return;
         this.hydrateEntry(entry, entry.key, value, false);
         this.scheduleWatchReconcile(entry);
       },
@@ -1360,6 +1389,9 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
         reject(error);
         return;
       }
+      // Custom `equals` may synchronously start a superseding refresh, hydrate
+      // over this entry, evict it, or dispose the store.
+      if (entry.pending !== pending) return;
       if (equal) {
         // An equal reload keeps the visible value, its identity, and the
         // generation that produced it; readers have nothing to re-render. The

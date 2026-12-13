@@ -106,6 +106,18 @@ export class RenderAttempt<Owner extends WorkOwner, Retry> {
     return keys;
   }
 
+  // Keys read before the checkpoint (earlier siblings or speculative captures
+  // in the same attempt) so a preserved transition can hold them at root scope
+  // while keeping the preserving boundary's own reads boundary-owned.
+  readKeysBefore(checkpoint: RenderCheckpoint): string[] {
+    const keys: string[] = [];
+    for (let i = 0; i < checkpoint.readers; i += 1) {
+      const data = this.observations.get(this.readers[i])!.data;
+      if (data !== undefined) keys.push(...data.keys());
+    }
+    return keys;
+  }
+
   rollback(checkpoint: RenderCheckpoint): void {
     for (let i = checkpoint.readers; i < this.readers.length; i += 1) {
       const owner = this.readers[i];

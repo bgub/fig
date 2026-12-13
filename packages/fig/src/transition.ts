@@ -47,11 +47,19 @@ export function transition<T>(
   return transitionHandler(callback, options);
 }
 
+/** Settlement callback for renderer-owned transition/action hooks. */
+export type TransitionSettlement = (
+  value: unknown,
+  failed: boolean,
+  asynchronous: boolean,
+) => void;
+
 /** Internal lifetime protocol shared by renderer and renderer-free scopes. */
 export function runTransitionScope<T>(
   callback: TransitionCallback<T>,
   enter: <Result>(run: () => Result) => Result,
   controller: AbortController = new AbortController(),
+  onSettle?: TransitionSettlement,
 ): T {
   const signal = controller.signal;
   const store = getCurrentDataStore();
@@ -76,16 +84,47 @@ export function runTransitionScope<T>(
       throw new Error("Transition update callbacks must be synchronous.");
     }
   };
-  const finish = () => controller.abort();
+  const finish = (
+    value: unknown,
+    failed: boolean,
+    asynchronous: boolean,
+  ): void => {
+    controller.abort();
+    onSettle?.(value, failed, asynchronous);
+  };
+  let result: T;
   try {
-    const result = runInScope(() => callback(signal, update));
-    if (isThenable(result)) result.then(finish, finish);
-    else finish();
-    return result;
+    result = runInScope(() => callback(signal, update));
   } catch (error) {
-    finish();
-    throw error;
+    finish(error, true, false);
+    if (onSettle === undefined) throw error;
+    return undefined as T;
   }
+  if (isThenable(result)) {
+    let settled = false;
+    const settleOnce = (value: unknown, failed: boolean): void => {
+      if (settled) return;
+      settled = true;
+      finish(value, failed, true);
+    };
+    try {
+      result.then(
+        (value) => settleOnce(value, false),
+        (error: unknown) => settleOnce(error, true),
+      );
+    } catch (error) {
+      if (!settled) {
+        settled = true;
+        finish(error, true, false);
+        if (onSettle === undefined) throw error;
+        return undefined as T;
+      }
+      throw error;
+    }
+  } else {
+    finish(result, false, false);
+  }
+  return result;
 }
 
 /** Sets transition handler. */
