@@ -1122,6 +1122,14 @@ describe("decodePayloadStream", () => {
     expect(shared[0].props).toEqual({ id: "shared" });
     expect(shared[1].props).toEqual({ id: "shared" });
     expect(shared[0].props).not.toBe(shared[1].props);
+
+    // Hand-authored wire element models with null props decode as {}.
+    const nullProps = (await decodeRows([
+      model(0, { $fig: "element", key: null, props: null, type: "div" }),
+    ])) as FigElement;
+    expect(nullProps.type).toBe("div");
+    expect(nullProps.key).toBeNull();
+    expect(nullProps.props).toEqual({});
   });
 });
 

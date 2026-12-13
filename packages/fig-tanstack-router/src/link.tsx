@@ -415,13 +415,13 @@ function buildAnchorProps<
     stateBind = nextBind;
     stateMix = nextMix;
     Object.assign(anchorProps, restState);
-    if (nextClass !== undefined) {
+    if (nextClass != null) {
       anchorProps.class =
         typeof anchorProps.class === "string" && typeof nextClass === "string"
           ? `${anchorProps.class} ${nextClass}`
           : nextClass;
     }
-    if (nextStyle !== undefined) {
+    if (nextStyle != null) {
       anchorProps.style =
         typeof anchorProps.style === "object" &&
         anchorProps.style !== null &&
@@ -438,6 +438,9 @@ function buildAnchorProps<
   } else {
     if ("aria-current" in anchorProps) anchorProps["aria-current"] = undefined;
     if ("data-status" in anchorProps) anchorProps["data-status"] = undefined;
+  }
+  if ("data-transitioning" in anchorProps) {
+    anchorProps["data-transitioning"] = undefined;
   }
   if (props.disabled) {
     anchorProps["aria-disabled"] = true;

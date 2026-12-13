@@ -529,9 +529,10 @@ class PayloadDecoder {
           );
         }
         const type = this.decodeElementType(model.type);
-        const decodedProps = this.decodeModel(model.props) as Props & {
-          key?: Key | null;
-        };
+        const decodedProps = this.decodeModel(model.props) as
+          | (Props & { key?: Key | null })
+          | null
+          | undefined;
         // Only shared/referenced prop objects need cloning so delivery gates
         // key each element's own props object; ordinary `$fig: "object"`
         // records without an `id` are already freshly owned by this element.
@@ -543,7 +544,11 @@ class PayloadDecoder {
             (model.props.$fig === "object" && model.props.id !== undefined));
         let key = model.key;
         let props: Props;
-        if (Object.prototype.propertyIsEnumerable.call(decodedProps, "key")) {
+        if (decodedProps == null) {
+          props = {};
+        } else if (
+          Object.prototype.propertyIsEnumerable.call(decodedProps, "key")
+        ) {
           const { key: propsKey, ...rest } = decodedProps;
           if (key === null && propsKey !== undefined) key = propsKey;
           props = rest;

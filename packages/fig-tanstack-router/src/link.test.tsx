@@ -920,6 +920,74 @@ describe("Link", () => {
     ).toBe(false);
   });
 
+  it("preserves base class and style when state props pass null and clears idle data-transitioning", async () => {
+    function Layout(): FigNode {
+      return createElement(
+        "main",
+        null,
+        createElement(
+          Link,
+          {
+            activeProps: { class: null, style: null } as never,
+            class: "base-active",
+            "data-transitioning": "stale",
+            id: "null-active-link",
+            style: { color: "red" },
+            to: "/",
+          } as never,
+          "Home",
+        ),
+        createElement(
+          Link,
+          {
+            class: "base-inactive",
+            "data-transitioning": "stale",
+            id: "null-inactive-link",
+            inactiveProps: { class: null, style: null } as never,
+            style: { color: "blue" },
+            to: "/next",
+          } as never,
+          "Next",
+        ),
+      );
+    }
+
+    const rootRoute = createRootRoute({ component: Layout });
+    const homeRoute = createRoute({
+      component: () => null,
+      getParentRoute: () => rootRoute,
+      path: "/",
+    });
+    const nextRoute = createRoute({
+      component: () => null,
+      getParentRoute: () => rootRoute,
+      path: "next",
+    });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([homeRoute, nextRoute]),
+    });
+    await router.load();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    await act(() => root.render(createElement(RouterProvider, { router })));
+    const activeLink =
+      container.querySelector<HTMLAnchorElement>("#null-active-link");
+    const inactiveLink = container.querySelector<HTMLAnchorElement>(
+      "#null-inactive-link",
+    );
+
+    expect(activeLink?.className).toBe("base-active");
+    expect(activeLink?.style.color).toBe("red");
+    expect(activeLink?.hasAttribute("data-transitioning")).toBe(false);
+
+    expect(inactiveLink?.className).toBe("base-inactive");
+    expect(inactiveLink?.style.color).toBe("blue");
+    expect(inactiveLink?.hasAttribute("data-transitioning")).toBe(false);
+  });
+
   it("clears transition state when an inline resolver blocker is reset", async () => {
     let resolver: ReturnType<typeof useBlocker<AnyRouter, true>> | undefined;
 
