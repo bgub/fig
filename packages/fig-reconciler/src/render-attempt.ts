@@ -91,17 +91,21 @@ export class RenderAttempt<Owner extends WorkOwner, Retry> {
     if (reads?.stores !== undefined) reads.stores.length = 0;
   }
 
-  // Keys read by owners recorded after the checkpoint (or before it when
-  // `before` is true, so a preserved transition can hold earlier sibling reads
-  // at root scope while keeping its own reads boundary-owned). Without a
-  // checkpoint, collect the whole suspended root.
-  readKeys(checkpoint?: RenderCheckpoint, before = false): string[] {
+  // Keys read by owners recorded after the checkpoint. Without a checkpoint,
+  // collect the whole suspended root.
+  readKeys(checkpoint?: RenderCheckpoint): string[] {
+    return this.#readKeys(checkpoint?.readers ?? 0, this.#readers.length);
+  }
+
+  // Keys read by owners recorded before the checkpoint, so a preserved
+  // transition can hold earlier sibling reads at root scope while keeping its
+  // own reads boundary-owned.
+  readKeysBefore(checkpoint: RenderCheckpoint): string[] {
+    return this.#readKeys(0, checkpoint.readers);
+  }
+
+  #readKeys(start: number, end: number): string[] {
     const keys: string[] = [];
-    const start = before ? 0 : (checkpoint?.readers ?? 0);
-    const end =
-      before && checkpoint !== undefined
-        ? checkpoint.readers
-        : this.#readers.length;
     for (let i = start; i < end; i += 1) {
       const data = this.#reads.get(this.#readers[i])!.data;
       if (data !== undefined) keys.push(...data.keys());

@@ -3600,18 +3600,24 @@ describe("reconciler", () => {
       clearContainer: () => undefined,
     });
     const container = new TestElement("root");
-    let leafRenders = 0;
+    let setLeafValue!: (next: number) => void;
+    let readLeafValue!: () => number;
+
+    function Leaf() {
+      const [value, setValue] = useState(0);
+      setLeafValue = setValue;
+      readLeafValue = useStableEvent(() => value);
+      return null;
+    }
 
     function Chain({
       depth,
     }: {
       depth: number;
-    }): ReturnType<typeof createElement> | null {
-      if (depth <= 0) {
-        leafRenders += 1;
-        return null;
-      }
-      return createElement(Chain, { depth: depth - 1 });
+    }): ReturnType<typeof createElement> {
+      return depth <= 0
+        ? createElement(Leaf, null)
+        : createElement(Chain, { depth: depth - 1 });
     }
 
     flushSync(() =>
@@ -3619,7 +3625,10 @@ describe("reconciler", () => {
         devtools: false,
       }),
     );
-    expect(leafRenders).toBeGreaterThan(0);
+    expect(readLeafValue()).toBe(0);
+
+    flushSync(() => setLeafValue(1));
+    expect(readLeafValue()).toBe(1);
   }, 20_000);
 
   it("merges colliding suspended data holds across repeated parked transition commits", async () => {

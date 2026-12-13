@@ -92,6 +92,7 @@ function popTask(): void {
     index = smallest;
   }
 }
+
 let taskId = 1;
 let messageLoopRunning = false;
 let needsPaint = false;
