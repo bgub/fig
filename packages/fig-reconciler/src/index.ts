@@ -1594,7 +1594,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       return;
     }
 
-    flushPendingReactiveEffects(root);
+    flushReactiveEffects(root);
 
     let nextLanes: Lanes;
     if (root.parkedCoordinatedCommit) {
@@ -3237,13 +3237,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     if (lane === OffscreenLane) return lane;
 
     for (let parent = node.return; parent !== null; parent = parent.return) {
-      if (
-        parent.tag === ActivityTag &&
-        (parent.boundaryState as ActivityState<Instance> | null)?.hidden ===
-          true
-      ) {
-        return OffscreenLane;
-      }
+      if (fiberActivityState(parent)?.hidden) return OffscreenLane;
     }
 
     return lane;
@@ -4157,6 +4151,10 @@ export function createRenderer<Container, Instance, TextInstance>(
       }
     }
 
+    root.current.stateNode = null;
+    if (root.current.alternate !== null) {
+      root.current.alternate.stateNode = null;
+    }
     const current = fiber(RootTag, null, null, { children: null }, root);
     current.memoizedState = createQueuedHook<FigNode>(StateHook, null);
     current.memoizedProps = current.props;
@@ -5616,7 +5614,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   // commit-time paths keep the throwing rootOf invariant.
   function rootOfOrNull(node: F): R | null {
     for (let parent: F | null = node; parent !== null; parent = parent.return) {
-      if (parent.tag === RootTag) return parent.stateNode as R;
+      if (parent.tag === RootTag) return parent.stateNode as R | null;
     }
 
     return null;
@@ -6326,18 +6324,16 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
   }
 
-  function flushPendingReactiveEffects(root: R): void {
-    root.reactiveCallback?.cancel();
-    flushReactiveEffects(root);
-  }
-
   function flushReactiveEffects(root: R): void {
+    root.reactiveCallback?.cancel();
     root.reactiveCallback = null;
 
     const effects = root.pendingReactiveEffects;
     root.pendingReactiveEffects = [];
 
-    for (const effect of effects) runEffect(root, effect);
+    for (const effect of effects) {
+      if (isEffectOwnerLive(root, effect.owner as F)) runEffect(root, effect);
+    }
   }
 
   function visitEffects(
@@ -6363,6 +6359,14 @@ export function createRenderer<Container, Instance, TextInstance>(
     return hook.kind === ExternalStoreHook;
   }
 
+  function isEffectOwnerLive(root: R, owner: F): boolean {
+    return (
+      rootOfOrNull(owner) === root &&
+      (root.hiddenStates.size === 0 ||
+        hiddenSubtreeLane(owner, DefaultLane) !== OffscreenLane)
+    );
+  }
+
   function runEffect(root: R, effect: Effect): void {
     let runStrict = false;
     if (__DEV__) {
@@ -6383,6 +6387,12 @@ export function createRenderer<Container, Instance, TextInstance>(
         // Strict re-run: abort and re-invoke first-time effects so work that
         // ignores its AbortSignal surfaces in development.
         abortEffect(effect);
+        if (
+          effect.phase === ReactiveEffect &&
+          !isEffectOwnerLive(root, effect.owner as F)
+        ) {
+          return;
+        }
         controller = new AbortController();
         effect.controller = controller;
         dataStore.run(() => effect.create(controller.signal));

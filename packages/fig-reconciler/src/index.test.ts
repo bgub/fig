@@ -3751,4 +3751,75 @@ describe("reconciler", () => {
     expect(container.textContent).toBe("ready:25");
     expect(liveHolds.size).toBe(0);
   });
+
+  it("skips queued reactive effects for siblings removed or hidden synchronously by an earlier effect", async () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const uncaught: unknown[] = [];
+    const root = createRoot(container, {
+      onUncaughtError: (error) => uncaught.push(error),
+    });
+
+    const deletedSignals: AbortSignal[] = [];
+    const hiddenSignals: AbortSignal[] = [];
+    let setShowDeleted!: (show: boolean) => void;
+    let setActivityMode!: (mode: "visible" | "hidden") => void;
+
+    function Remover() {
+      useReactive(() => {
+        flushSync(() => {
+          setShowDeleted(false);
+          setActivityMode("hidden");
+        });
+      }, []);
+      return createElement("span", null, "A");
+    }
+
+    function RemovedSibling() {
+      useReactive((signal) => {
+        deletedSignals.push(signal);
+      }, []);
+      return createElement("span", null, "B");
+    }
+
+    function HiddenSibling() {
+      useReactive((signal) => {
+        hiddenSignals.push(signal);
+      }, []);
+      return createElement("span", null, "C");
+    }
+
+    function App() {
+      const [showDeleted, setShow] = useState(true);
+      const [mode, setMode] = useState<"visible" | "hidden">("visible");
+      setShowDeleted = setShow;
+      setActivityMode = setMode;
+      return createElement(
+        "div",
+        null,
+        createElement(Remover, null),
+        showDeleted ? createElement(RemovedSibling, null) : null,
+        createElement(Activity, { mode }, createElement(HiddenSibling, null)),
+      );
+    }
+
+    flushSync(() => root.render(createElement(App, null)));
+    await waitForHostTurns();
+
+    expect(uncaught).toEqual([]);
+    expect(deletedSignals).toEqual([]);
+    expect(hiddenSignals).toEqual([]);
+
+    // Revealing the hidden Activity runs its deferred effect cleanly, and
+    // unmounting the root aborts every signal with no leaks.
+    flushSync(() => setActivityMode("visible"));
+    await waitForHostTurns();
+    expect(hiddenSignals.length).toBeGreaterThan(0);
+    expect(hiddenSignals.at(-1)?.aborted).toBe(false);
+
+    root.unmount();
+    expect(uncaught).toEqual([]);
+    expect(deletedSignals).toEqual([]);
+    expect(hiddenSignals.every((signal) => signal.aborted)).toBe(true);
+  });
 });
