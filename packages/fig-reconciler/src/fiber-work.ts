@@ -40,9 +40,9 @@ export const HoistedStaticFlag = 1 << 13;
 // acquires the existing instance instead of inserting it, and deletion
 // releases its managed contents without removing the singleton itself.
 export const SingletonStaticFlag = 1 << 15;
-// A dehydrated Suspense or Activity boundary (or a subtree containing one).
-// Durable across commits and bailouts so post-commit boundary collection
-// prunes completely once hydration finishes.
+// A dehydrated Suspense boundary (or a subtree containing one). Durable across
+// commits and bailouts so post-commit boundary collection prunes completely
+// once hydration finishes.
 export const DehydratedStaticFlag = 1 << 18;
 
 export type Flag = number;

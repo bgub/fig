@@ -354,14 +354,15 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
       for (const key of nextKeys) {
         const entry = this.entries.get(key);
         if (entry === undefined) continue;
-        const hadOwner = ownerKeys?.has(key) === true;
-        const hadPrevious = previousOwnerKeys?.has(key) === true;
+        const sizeBefore = entry.subscribers.size;
         this.clearInactiveTimer(entry);
-        if (!hadOwner) entry.subscribers.add(owner);
-        if (hadPrevious) entry.subscribers.delete(previousOwner as Owner);
+        entry.subscribers.add(owner);
+        if (previousOwnerKeys !== null) {
+          entry.subscribers.delete(previousOwner as Owner);
+        }
         // The committed subscription replaces the uncommitted hold.
         entry.retainers?.delete(reads!);
-        if (hadOwner === hadPrevious) {
+        if (entry.subscribers.size !== sizeBefore) {
           this.notifyEntryChange(entry);
           this.scheduleWatchReconcile(entry);
         } else if (entry.watchController === null) {
@@ -412,35 +413,7 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
   }
 
   releaseDataOwner(owner: object): void {
-    // The genuine-deletion path (fiber unmount). Unlike deleteDataOwner, this
-    // aborts in-flight loads left with no retainer so an unmounted subtree
-    // does not keep fetching.
-    this.dropOwner(owner, true);
-  }
-
-  deleteDataOwner(owner: object): void {
-    this.dropOwner(owner, false);
-  }
-
-  private dropOwner(owner: object, abortOrphans: boolean): void {
-    const keys = this.ownerKeys.get(owner);
-    if (keys === undefined) return;
-
-    this.ownerKeys.delete(owner);
-    let dropped: Entry<Owner, Lane>[] | null = null;
-    for (const key of keys) {
-      const entry = this.entries.get(key);
-      if (entry === undefined) continue;
-
-      entry.subscribers.delete(owner as Owner);
-      this.notifyEntryChange(entry);
-      this.scheduleInactiveCleanup(entry);
-      this.scheduleWatchReconcile(entry);
-      if (abortOrphans) (dropped ??= []).push(entry);
-    }
-    if (dropped !== null) {
-      for (const entry of dropped) this.abortOrphanedLoad(entry);
-    }
+    this.commitDataDependencies(owner as Owner, null);
   }
 
   private abortOrphanedLoad(entry: Entry<Owner, Lane>): void {

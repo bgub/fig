@@ -84,46 +84,34 @@ export function runTransitionScope<T>(
       throw new Error("Transition update callbacks must be synchronous.");
     }
   };
+  let settled = false;
   const finish = (
     value: unknown,
     failed: boolean,
     asynchronous: boolean,
   ): void => {
+    if (settled) return;
+    settled = true;
     controller.abort();
     onSettle?.(value, failed, asynchronous);
   };
   let result: T;
   try {
     result = runInScope(() => callback(signal, update));
+    if (isThenable(result)) {
+      result.then(
+        (value) => finish(value, false, true),
+        (error: unknown) => finish(error, true, true),
+      );
+      return result;
+    }
   } catch (error) {
+    if (settled) throw error;
     finish(error, true, false);
     if (onSettle === undefined) throw error;
     return undefined as T;
   }
-  if (isThenable(result)) {
-    let settled = false;
-    const settleOnce = (value: unknown, failed: boolean): void => {
-      if (settled) return;
-      settled = true;
-      finish(value, failed, true);
-    };
-    try {
-      result.then(
-        (value) => settleOnce(value, false),
-        (error: unknown) => settleOnce(error, true),
-      );
-    } catch (error) {
-      if (!settled) {
-        settled = true;
-        finish(error, true, false);
-        if (onSettle === undefined) throw error;
-        return undefined as T;
-      }
-      throw error;
-    }
-  } else {
-    finish(result, false, false);
-  }
+  finish(result, false, false);
   return result;
 }
 

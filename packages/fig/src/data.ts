@@ -195,7 +195,6 @@ export interface FigDataStore extends FigDataStoreHandle {
     previousOwner: object | null,
     reads?: FigDataReads,
   ): boolean;
-  deleteDataOwner(owner: object): void;
   // Adds a key to an attempt's read set without a snapshot, holding the key
   // like a read made through readData. Suspense boundaries use it to take
   // over the reads of the content they suspended.

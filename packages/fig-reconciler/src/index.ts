@@ -869,6 +869,9 @@ interface FiberRoot<Container, Instance, TextInstance>
   // the state object shared by both fiber generations makes membership
   // generation-agnostic and isolated per root.
   hiddenStates: Set<ActivityState<Instance>>;
+  // Active during a commit transaction on this root when hidden boundaries
+  // exist or change visibility, avoiding parameter threading across commit walks.
+  commitHasHiddenBoundaries: boolean;
   // Active hydration ownership: shell hydration survives restarts until commit,
   // while selective Suspense/Activity scopes live only for that boundary walk.
   hydrationScope: HydrationScope<Container, Instance, TextInstance> | null;
@@ -1137,6 +1140,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       attempt: new RenderAttempt((reads) => dataStore.releaseDataReads(reads)),
       committedCaughtErrors: [],
       hiddenStates: new Set(),
+      commitHasHiddenBoundaries: false,
       hydrationScope: null,
       isHydrationRoot: false,
       hydrationParent: null,
@@ -3202,11 +3206,6 @@ export function createRenderer<Container, Instance, TextInstance>(
     scheduleFiber(fiber, lane);
   }
 
-  // Updates inside hidden boundaries are downgraded to the
-  // offscreen lane at schedule time, so normal renders never descend for
-  // hidden work and idle renders prerender it. A boundary mid-transition
-  // (generations disagree) is treated as visible so updates are never
-  // wrongly deferred.
   function rootHasHiddenBoundaries(root: R, tree: F | null): boolean {
     return (
       root.hiddenStates.size > 0 ||
@@ -3215,10 +3214,11 @@ export function createRenderer<Container, Instance, TextInstance>(
     );
   }
 
+  // Updates inside hidden boundaries are downgraded to the offscreen lane at
+  // schedule time, so normal renders never descend for hidden work and idle
+  // renders prerender it.
   function hiddenSubtreeLane(node: F, lane: Lane): Lane {
     if (lane === OffscreenLane) return lane;
-    const root = rootOfOrNull(node);
-    if (root === null || root.hiddenStates.size === 0) return lane;
 
     for (let parent = node.return; parent !== null; parent = parent.return) {
       if (
@@ -3472,10 +3472,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
 
     if (node.tag === ViewTransitionTag) node.flags |= ViewTransitionStaticFlag;
-    if (
-      fiberSuspenseState(node)?.kind === "dehydrated" ||
-      fiberActivityState(node)?.dehydrated != null
-    ) {
+    if (fiberSuspenseState(node)?.kind === "dehydrated") {
       node.flags |= DehydratedStaticFlag;
     }
 
@@ -3749,7 +3746,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       const attempt = root.attempt;
       const hasDeletions =
         ((finishedWork.flags | finishedWork.subtreeFlags) & DeletionFlag) !== 0;
-      const hasHidden = rootHasHiddenBoundaries(root, finishedWork);
       const mutate = () => {
         const recoveringHydration = root.clearContainerBeforeCommit;
         if (recoveringHydration) {
@@ -3763,12 +3759,14 @@ export function createRenderer<Container, Instance, TextInstance>(
           commitAssetResourceUpdates(root);
           if (__DEV__) assertAssetResourceCommitParity(finishedWork.child);
         }
-        commitDataDependencies(root, hasHidden);
+        commitDataDependencies(root);
         if (__DEV__) assertDataDependencyCommitParity(finishedWork.child);
-        commitHostUpdates(root, hasHidden);
+        commitHostUpdates(root);
         if (__DEV__) assertHostUpdateCommitParity(finishedWork.child);
-        commitMutationEffects(finishedWork.child, false, hasHidden);
-        if (hasHidden) commitHiddenBoundaryVisibility(root, finishedWork.child);
+        commitMutationEffects(finishedWork.child, false);
+        if (root.commitHasHiddenBoundaries) {
+          commitHiddenBoundaryVisibility(root, finishedWork.child);
+        }
         if (__DEV__) assertPlacedHostCommitParity(finishedWork.child, false);
         // Root hydration recovery clears the old document before placement.
         // Wait until the replacement <head> exists before acquiring assets.
@@ -3782,10 +3780,11 @@ export function createRenderer<Container, Instance, TextInstance>(
       const commitHostChanges = () => {
         // A coordinator may defer this transaction. Publish hook instances and
         // run before-layout effects only when its host mutation actually begins.
-        commitLiveHookInstances(root, hasHidden);
-        if (hasHidden) prepareHiddenBoundaryHooks(finishedWork.child);
-        if (__DEV__)
-          assertLiveHookInstanceParity(finishedWork.child, hasHidden);
+        commitLiveHookInstances(root);
+        if (root.commitHasHiddenBoundaries) {
+          prepareHiddenBoundaryHooks(finishedWork.child);
+        }
+        if (__DEV__) assertLiveHookInstanceParity(finishedWork.child);
         if (hasDeletions) {
           // Retire every deleted owner before any effect, unsubscribe, or data
           // cleanup can call a hook in another deletion. Bound each walk so kept
@@ -3797,7 +3796,7 @@ export function createRenderer<Container, Instance, TextInstance>(
             }
           }
         }
-        commitEffects(root, finishedWork, BeforeLayoutEffect, hasHidden);
+        commitEffects(root, finishedWork, BeforeLayoutEffect);
         if (host.commitMutation)
           activateHost = host.commitMutation(root.container, mutate);
         else mutate();
@@ -3842,11 +3841,11 @@ export function createRenderer<Container, Instance, TextInstance>(
               throw error;
             }
           });
-          commitExternalStores(root, hasHidden);
+          commitExternalStores(root);
           if (__DEV__) assertExternalStoreCommitParity(finishedWork.child);
           attachCommittedSuspenseRetries(root, attempt.retries);
           scheduleDehydratedSuspenseRetries(root);
-          commitEffects(root, finishedWork, BeforePaintEffect, hasHidden);
+          commitEffects(root, finishedWork, BeforePaintEffect);
           flushCaughtBoundaryErrors(root);
           if (__DEV__) assertCaughtBoundaryErrorParity(finishedWork.child);
         } finally {
@@ -3868,8 +3867,17 @@ export function createRenderer<Container, Instance, TextInstance>(
       const candidate = attempt.finish(
         () => !markInconsistentStores(root, attempt, finishedWork),
         () => {
-          commitHostChanges();
-          completeCommit();
+          const previousHasHidden = root.commitHasHiddenBoundaries;
+          root.commitHasHiddenBoundaries = rootHasHiddenBoundaries(
+            root,
+            finishedWork,
+          );
+          try {
+            commitHostChanges();
+            completeCommit();
+          } finally {
+            root.commitHasHiddenBoundaries = previousHasHidden;
+          }
         },
       );
       const finishDeferredCommit = () => {
@@ -4015,7 +4023,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     root.dehydratedRetryScheduled = true;
     queueMicrotask(() => {
       root.dehydratedRetryScheduled = false;
-      for (const boundary of root.dehydratedBoundaries.values()) {
+      for (const boundary of Array.from(root.dehydratedBoundaries.values())) {
         const lane = retriableDehydratedSuspenseLane(boundary);
         if (lane !== NoLane) scheduleFiber(boundary, lane);
       }
@@ -4167,6 +4175,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     root.dehydratedBoundaries.clear();
     root.dehydratedRetryScheduled = false;
     root.hiddenStates.clear();
+    root.commitHasHiddenBoundaries = false;
     root.clearContainerBeforeCommit = false;
     root.hydrationInitialElement = NoHydrationInitialElement;
     root.committedCaughtErrors.length = 0;
@@ -4174,11 +4183,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     pendingRoots.delete(root);
   }
 
-  function commitMutationEffects(
-    node: F | null,
-    hidden = false,
-    hasHidden = false,
-  ): void {
+  function commitMutationEffects(node: F | null, hidden = false): void {
     let cursor = node;
 
     while (cursor !== null) {
@@ -4190,7 +4195,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       }
 
       if ((cursor.flags & PlacementFlag) !== 0) {
-        cursor = commitPlacementRun(cursor, hidden, hasHidden);
+        cursor = commitPlacementRun(cursor, hidden);
         continue;
       }
 
@@ -4215,11 +4220,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       }
 
       if ((cursor.flags & AdoptedFlag) === 0 && subtreeMutation) {
-        commitMutationEffects(
-          cursor.child,
-          hidden || isHiddenBoundary(cursor),
-          hasHidden,
-        );
+        commitMutationEffects(cursor.child, hidden || isHiddenBoundary(cursor));
       }
 
       if (cursor.tag === SuspenseTag && (cursor.flags & HydrationFlag) !== 0) {
@@ -4230,11 +4231,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
   }
 
-  function commitPlacementRun(
-    firstPlaced: F,
-    hidden: boolean,
-    hasHidden: boolean,
-  ): F | null {
+  function commitPlacementRun(firstPlaced: F, hidden: boolean): F | null {
     const lastPlaced = placementRunTail(firstPlaced);
     const afterPlaced = lastPlaced.sibling;
     const before = hostSibling(lastPlaced);
@@ -4253,19 +4250,15 @@ export function createRenderer<Container, Instance, TextInstance>(
       // Preassembled subtrees also pre-hide nested hidden boundaries'
       // content, which never gets a placement of its own.
       if (placedHidden) hidePlacedNode(current);
-      if (hasHidden && hostOwnsChildren) {
+      if (hostOwnsChildren && rootOf(current).commitHasHiddenBoundaries) {
         hideNestedBoundaryContent(current.child);
       }
       commitHostMutation(current, () => commitPlacement(current, before));
       if (placedHidden) hidePlacedNode(current);
       if (!hostOwnsChildren) {
-        commitMutationEffects(current.child, placedHidden, hasHidden);
+        commitMutationEffects(current.child, placedHidden);
       } else {
-        commitPortalsInPreassembledSubtree(
-          current.child,
-          placedHidden,
-          hasHidden,
-        );
+        commitPortalsInPreassembledSubtree(current.child, placedHidden);
       }
       placed = next;
     }
@@ -4290,22 +4283,19 @@ export function createRenderer<Container, Instance, TextInstance>(
   function commitPortalsInPreassembledSubtree(
     node: F | null,
     hidden: boolean,
-    hasHidden: boolean,
   ): void {
     for (let cursor = node; cursor !== null; cursor = cursor.sibling) {
       const cursorHidden = hidden || isHiddenBoundary(cursor);
       if (cursor.tag === PortalTag) {
         if (cursorHidden) setSubtreeVisibility(cursor.child, true);
-        if (hasHidden) hideNestedBoundaryContent(cursor.child);
+        if (rootOf(cursor).commitHasHiddenBoundaries) {
+          hideNestedBoundaryContent(cursor.child);
+        }
         commitHostMutation(cursor, () => commitPortal(cursor));
         if (cursorHidden) setNodeVisibility(cursor, true);
-        commitMutationEffects(cursor.child, cursorHidden, hasHidden);
+        commitMutationEffects(cursor.child, cursorHidden);
       } else {
-        commitPortalsInPreassembledSubtree(
-          cursor.child,
-          cursorHidden,
-          hasHidden,
-        );
+        commitPortalsInPreassembledSubtree(cursor.child, cursorHidden);
       }
     }
   }
@@ -4478,7 +4468,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       state.dehydrated!.boundary,
     );
     state.dehydrated = null;
-    node.flags &= ~DehydratedStaticFlag;
   }
 
   function commitHostTextContent(node: F, previousProps: Props): void {
@@ -4533,7 +4522,8 @@ export function createRenderer<Container, Instance, TextInstance>(
   // hoisted acquisition and shouldCommitPlacementUpdate). Updates inside
   // subtrees the walk will place apply while those nodes are still at their
   // old position (or detached); the insertion carries them over.
-  function commitHostUpdates(root: R, hasHidden: boolean): void {
+  function commitHostUpdates(root: R): void {
+    const hasHidden = root.commitHasHiddenBoundaries;
     for (const cursor of root.attempt.commitIndex) {
       if ((cursor.flags & HostUpdateMask) === 0) continue;
       if ((cursor.flags & (HydrationFlag | PlacementFlag)) !== 0) continue;
@@ -4616,7 +4606,8 @@ export function createRenderer<Container, Instance, TextInstance>(
     });
   }
 
-  function commitDataDependencies(root: R, hasHidden: boolean): void {
+  function commitDataDependencies(root: R): void {
+    const hasHidden = root.commitHasHiddenBoundaries;
     for (const cursor of root.attempt.commitIndex) {
       if (!cursor.dataDependenciesDirty) continue;
       const consistent = root.dataStore.commitDataDependencies(
@@ -5167,10 +5158,6 @@ export function createRenderer<Container, Instance, TextInstance>(
         "hidden",
         currentPrimary.child,
       );
-      const primaryState = ensureFiberActivityState(primary);
-      if (includesSomeLane(currentPrimary.childLanes, OffscreenLane)) {
-        primaryState.hasParkedOffscreenWork = true;
-      }
       // Render may be abandoned: share the committed forest without changing
       // its parent links until this primary actually commits.
       primary.child = currentPrimary.child;
@@ -5900,84 +5887,38 @@ export function createRenderer<Container, Instance, TextInstance>(
         continue;
       }
 
-      if ((cursor.flags & VisibilityFlag) !== 0 && cursor.child !== null) {
-        if (activityHidden(cursor.props)) {
-          const state = fiberActivityState(cursor);
-          // Bailouts can leave descendants outside the commit index. Retire
-          // the whole forest before cleanup in this or any sibling boundary.
-          walkFiberForest(cursor.child, (owner) => {
-            // Internal Suspense primaries park work until retry. Ordinary
-            // Activity boundaries must retain their offscreen work.
-            if (cursor.type === null) {
-              if (
-                state !== null &&
-                includesSomeLane(owner.lanes | owner.childLanes, OffscreenLane)
-              ) {
-                state.hasParkedOffscreenWork = true;
-              }
-              owner.lanes = NoLanes;
-              owner.childLanes = NoLanes;
+      if (
+        (cursor.flags & VisibilityFlag) !== 0 &&
+        cursor.child !== null &&
+        activityHidden(cursor.props)
+      ) {
+        const state = fiberActivityState(cursor);
+        // Bailouts can leave descendants outside the commit index. Retire
+        // the whole forest before cleanup in this or any sibling boundary.
+        walkFiberForest(cursor.child, (owner) => {
+          // Internal Suspense primaries park work until retry. Ordinary
+          // Activity boundaries must retain their offscreen work.
+          if (cursor.type === null) {
+            if (
+              state !== null &&
+              includesSomeLane(owner.lanes | owner.childLanes, OffscreenLane)
+            ) {
+              state.hasParkedOffscreenWork = true;
             }
-            deactivateFiberHooks(owner);
-          });
-          continue;
-        }
-        if (__DEV__) assertRevealedHooksArmed(cursor.child);
+            owner.lanes = NoLanes;
+            owner.childLanes = NoLanes;
+          }
+          deactivateFiberHooks(owner);
+        });
+        continue;
       }
 
       if (subtreeVisibility) prepareHiddenBoundaryHooks(cursor.child);
     }
   }
 
-  // Reveal rendering marks every visible descendant so hooks re-run and
-  // re-arm their own effects and phase flags during render. Verify that
-  // invariant in dev commits instead of walking to re-arm them at commit.
-  function assertRevealedHooksArmed(node: F): void {
-    if (isInsideHiddenBoundary(node)) return;
-    walkFiberForest(node, (owner) => {
-      if (isHiddenBoundary(owner)) return false;
-      for (let hook = owner.memoizedState; hook !== null; hook = hook.next) {
-        if (hook.kind === StableEventHook) {
-          const state = hook.memoizedState as StableEventState;
-          if (!state.instance.live || state.instance.handler !== state.next) {
-            throw new Error(
-              "Fig internal parity error: a revealed stable event was not reactivated by render.",
-            );
-          }
-          continue;
-        }
-        if (hook.kind === TransitionHook || hook.kind === ActionStateHook) {
-          if (
-            !(
-              hook.memoizedState as
-                | TransitionState
-                | ActionState<unknown, unknown[]>
-            ).instance.live
-          ) {
-            throw new Error(
-              "Fig internal parity error: a revealed transition/action hook was not reactivated by render.",
-            );
-          }
-          continue;
-        }
-        if (!isEffectHook(hook.kind)) continue;
-        const effect = hook.memoizedState as Effect;
-        if (
-          effect.controller === null &&
-          (owner.effects === null ||
-            !owner.effects.includes(effect) ||
-            (owner.flags & effectPhaseFlag(effect.phase)) === 0)
-        ) {
-          throw new Error(
-            "Fig internal parity error: a revealed effect was not re-armed by render.",
-          );
-        }
-      }
-      return true;
-    });
-  }
-
-  function commitLiveHookInstances(root: R, hasHidden: boolean): void {
+  function commitLiveHookInstances(root: R): void {
+    const hasHidden = root.commitHasHiddenBoundaries;
     for (const owner of root.attempt.commitIndex) {
       if (owner.hiddenPrimaryChild !== null) {
         for (let child = owner.child; child !== null; child = child.sibling)
@@ -6038,41 +5979,85 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   // Bailed-out (cloned) fibers share their hook state objects with the last
-  // rendered generation, so their instances already hold the published
-  // values unless Suspense moves them under a hidden primary. Those preserved
-  // owners are indexed while cloning so visibility is published too. This walk
-  // proves that assumption on every dev commit.
+  // rendered generation, so their instances already hold the published values
+  // unless Suspense moves them under a hidden primary. Reveal rendering also
+  // marks every visible descendant so hooks re-run and re-arm their own
+  // effects and phase flags during render. This single dev walk proves both
+  // invariants on every commit.
   function assertLiveHookInstanceParity(
     node: F | null,
-    hasHidden: boolean,
+    hidden = false,
+    revealing = false,
   ): void {
-    visitRenderedFiberHooks(node, (owner, hook) => {
-      if (isStableEventHook(hook)) {
-        const instance = hook.memoizedState.instance;
-        if (
-          instance.handler !== hook.memoizedState.next ||
-          instance.live !== (!hasHidden || !isInsideHiddenBoundary(owner))
-        ) {
-          throw new Error(
-            "Fig internal parity error: a stable-event hook was not " +
-              "published by the commit index.",
-          );
+    for (let owner = node; owner !== null; owner = owner.sibling) {
+      const visible = !hidden;
+      for (let hook = owner.memoizedState; hook !== null; hook = hook.next) {
+        if (isStableEventHook(hook)) {
+          const instance = hook.memoizedState.instance;
+          if (
+            instance.handler !== hook.memoizedState.next ||
+            instance.live !== visible
+          ) {
+            throw new Error(
+              "Fig internal parity error: a stable-event hook was not " +
+                "published by the commit index.",
+            );
+          }
+          continue;
+        }
+
+        if (hook.kind === ActionStateHook) {
+          const state = hook.memoizedState as ActionState<unknown, unknown[]>;
+          if (
+            state.instance.action !== state.action ||
+            state.instance.value !== state.value ||
+            state.instance.live !== visible
+          ) {
+            throw new Error(
+              "Fig internal parity error: an action-state hook was not " +
+                "published by the commit index.",
+            );
+          }
+          continue;
+        }
+
+        if (hook.kind === TransitionHook) {
+          if (
+            (hook.memoizedState as TransitionState).instance.live !== visible
+          ) {
+            throw new Error(
+              "Fig internal parity error: a transition hook was not " +
+                "published by the commit index.",
+            );
+          }
+          continue;
+        }
+
+        if (revealing && visible && isEffectHook(hook.kind)) {
+          const effect = hook.memoizedState as Effect;
+          if (
+            effect.controller === null &&
+            (owner.effects === null ||
+              !owner.effects.includes(effect) ||
+              (owner.flags & effectPhaseFlag(effect.phase)) === 0)
+          ) {
+            throw new Error(
+              "Fig internal parity error: a revealed effect was not " +
+                "re-armed by render.",
+            );
+          }
         }
       }
 
-      if (hook.kind === ActionStateHook) {
-        const state = hook.memoizedState as ActionState<unknown, unknown[]>;
-        if (
-          state.instance.action !== state.action ||
-          state.instance.value !== state.value
-        ) {
-          throw new Error(
-            "Fig internal parity error: an action-state hook was not " +
-              "published by the commit index.",
-          );
-        }
-      }
-    });
+      const nextHidden = hidden || isHiddenBoundary(owner);
+      const nextRevealing =
+        !nextHidden &&
+        (revealing ||
+          ((owner.flags & VisibilityFlag) !== 0 &&
+            !activityHidden(owner.props)));
+      if ((owner.flags & AdoptedFlag) !== 0 && !nextRevealing) continue;
+      assertLiveHookInstanceParity(owner.child, nextHidden, nextRevealing);
+    }
   }
 
   function isInsideHiddenBoundary(node: F): boolean {
@@ -6129,7 +6114,8 @@ export function createRenderer<Container, Instance, TextInstance>(
     return inconsistent;
   }
 
-  function commitExternalStores(root: R, hasHidden: boolean): void {
+  function commitExternalStores(root: R): void {
+    const hasHidden = root.commitHasHiddenBoundaries;
     for (const cursor of root.attempt.commitIndex) {
       if ((cursor.flags & ExternalStoreFlag) === 0) continue;
       // Subscriptions under hidden boundaries are deferred until reveal.
@@ -6221,8 +6207,8 @@ export function createRenderer<Container, Instance, TextInstance>(
     root: R,
     finishedWork: F,
     phase: typeof BeforeLayoutEffect | typeof BeforePaintEffect,
-    hasHidden: boolean,
   ): void {
+    const hasHidden = root.commitHasHiddenBoundaries;
     const phaseFlag = effectPhaseFlag(phase);
     let executed = 0;
     if (((finishedWork.flags | finishedWork.subtreeFlags) & phaseFlag) !== 0) {
@@ -6376,19 +6362,6 @@ export function createRenderer<Container, Instance, TextInstance>(
         !isHiddenBoundary(cursor) &&
         (cursor.subtreeFlags & EffectFlag) !== 0
       );
-    });
-  }
-
-  function visitRenderedFiberHooks(
-    node: F | null,
-    visitor: (owner: F, hook: Hook) => void,
-  ): void {
-    walkFiberForest(node, (cursor) => {
-      for (let hook = cursor.memoizedState; hook !== null; hook = hook.next) {
-        visitor(cursor, hook);
-      }
-
-      return (cursor.flags & AdoptedFlag) === 0;
     });
   }
 

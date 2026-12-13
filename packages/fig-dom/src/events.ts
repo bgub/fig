@@ -620,20 +620,20 @@ function ensureHydrationListeners(
   }
 }
 
+function activeHydrationCallback(root: Container): HydrationCallback | null {
+  const record = containerRecords.get(root);
+  return record !== undefined && record.hydrationListeners !== null
+    ? record.hydrate
+    : null;
+}
+
 function hydrateForEvent(
   root: Container,
   type: string,
   event: Event,
 ): HydrationTargetResult {
-  const record = containerRecords.get(root);
-  if (
-    record === undefined ||
-    record.hydrate === null ||
-    record.hydrationListeners === null
-  ) {
-    return "none";
-  }
-  const hydrate = record.hydrate;
+  const hydrate = activeHydrationCallback(root);
+  if (hydrate === null) return "none";
 
   let results = eventHydrationResults.get(event);
   const previousResult = results?.get(root);
@@ -674,15 +674,8 @@ function queueReplayableEvent(
 function hydrateQueuedEvent(
   queued: QueuedReplayableEvent,
 ): HydrationTargetResult {
-  const record = containerRecords.get(queued.root);
-  if (
-    record === undefined ||
-    record.hydrate === null ||
-    record.hydrationListeners === null
-  ) {
-    return "none";
-  }
-  const hydrate = record.hydrate;
+  const hydrate = activeHydrationCallback(queued.root);
+  if (hydrate === null) return "none";
 
   const priority = eventPriority(queued.type);
   return runWithEventPriority(priority, () =>

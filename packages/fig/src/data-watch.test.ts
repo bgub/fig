@@ -189,7 +189,7 @@ describe("watched data resources", () => {
     read(store, first, resource, ["a"]);
     await flushMicrotasks();
     // A replacement owner subscribes in the same turn the old one leaves.
-    store.deleteDataOwner(first);
+    store.releaseDataOwner(first);
     read(store, second, resource, ["a"]);
     await flushMicrotasks();
     expect(contexts).toHaveLength(1);
