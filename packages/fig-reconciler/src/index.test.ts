@@ -7,6 +7,7 @@ import {
   createDataStore,
   createElement,
   dataResource,
+  type DataResourceWatchContext,
   ErrorBoundary,
   meta,
   type Props,
@@ -30,7 +31,11 @@ import {
   ViewTransition,
 } from "@bgub/fig";
 import { Assets, createPortalNode } from "@bgub/fig/internal";
-import type { DataStoreEntrySnapshot } from "@bgub/fig/internal";
+import type {
+  DataStoreEntrySnapshot,
+  FigDataReads,
+  FigDataStore,
+} from "@bgub/fig/internal";
 import type { ReconcilerCommitCoordinator } from "@bgub/fig-reconciler/commit-coordinator";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -3616,4 +3621,125 @@ describe("reconciler", () => {
     );
     expect(leafRenders).toBeGreaterThan(0);
   }, 20_000);
+
+  it("merges colliding suspended data holds across repeated parked transition commits", async () => {
+    const renderer = createRenderer(host);
+    let parkNext = false;
+    let resumeParked: (() => void) | null = null;
+    renderer.installCommitCoordinator({
+      name: "parked-hold-merge-test",
+      suspend(_root, resume) {
+        if (!parkNext) return false;
+        parkNext = false;
+        resumeParked = resume;
+        return true;
+      },
+      commit: () => false,
+    });
+
+    const watches: DataResourceWatchContext<string>[] = [];
+    const liveWatch = dataResource<[], string>({
+      key: () => ["parked-hold-merge"],
+      watch: (context) => {
+        watches.push(context);
+      },
+    });
+
+    const container = new TestElement("root");
+    const root = renderer.createRoot(container);
+    const store = root.data as FigDataStore;
+    const liveHolds = new Set<FigDataReads>();
+    let holdCalls = 0;
+
+    const originalHold = store.holdDataRead.bind(store);
+    const originalRelease = store.releaseDataReads.bind(store);
+    store.holdDataRead = (reads, key) => {
+      holdCalls += 1;
+      liveHolds.add(reads);
+      originalHold(reads, key);
+    };
+    store.releaseDataReads = (reads) => {
+      liveHolds.delete(reads);
+      originalRelease(reads);
+    };
+
+    let startWatch!: StartTransition;
+    let startCounter!: StartTransition;
+    let setShowWatch!: (next: boolean) => void;
+    let setCount!: (next: (prev: number) => number) => void;
+
+    function WatchValue({ active }: { active: boolean }) {
+      return createElement("span", null, active ? readData(liveWatch) : "idle");
+    }
+
+    function WatchBranch() {
+      const [showWatch, set] = useState(false);
+      const [, start] = useTransition();
+      setShowWatch = set;
+      startWatch = start;
+      return createElement(
+        Suspense,
+        { fallback: createElement("span", null, "loading") },
+        createElement(WatchValue, { active: showWatch }),
+      );
+    }
+
+    function CounterBranch() {
+      const [count, set] = useState(0);
+      const [, start] = useTransition();
+      setCount = set;
+      startCounter = start;
+      return createElement("span", null, `:${count}`);
+    }
+
+    renderer.flushSync(() =>
+      root.render(
+        createElement(
+          "div",
+          null,
+          createElement(WatchBranch, null),
+          createElement(CounterBranch, null),
+        ),
+      ),
+    );
+    expect(container.textContent).toBe("idle:0");
+
+    // Start a preserved transition suspended on the push-only watch.
+    startWatch(() => setShowWatch(true));
+    await waitForHostTurns();
+    expect(container.textContent).toBe("idle:0");
+    expect(watches).toHaveLength(1);
+    expect(watches[0]?.signal.aborted).toBe(false);
+    expect(liveHolds.size).toBe(1);
+
+    // Repeatedly park independent counter transitions so each speculative
+    // extension coalesces with the suspended transition lane, then commits and
+    // masks the surviving hold back to the suspended lane. Skip past the
+    // suspended lane whenever the 10-lane transition ring wraps around.
+    for (let i = 1; i <= 25; i += 1) {
+      if (i > 1 && (i - 1) % 9 === 0) transition(() => undefined);
+      parkNext = true;
+      resumeParked = null;
+      startCounter(() => setCount((c) => c + 1));
+      await waitForHostTurns();
+      expect(resumeParked).not.toBeNull();
+      resumeParked!();
+      await waitForHostTurns();
+      expect(container.textContent).toBe(`idle:${i}`);
+      expect(liveHolds.size).toBe(1);
+      expect(watches).toHaveLength(1);
+      expect(watches[0]?.signal.aborted).toBe(false);
+    }
+
+    // Confirm speculative extensions actually created colliding holds that
+    // were merged rather than skipped.
+    expect(holdCalls).toBeGreaterThan(25);
+
+    // Publishing the watch commits the suspended transition and releases the
+    // single merged hold cleanly.
+    watches[0]!.publish("ready");
+    await waitForHostTurns();
+    expect(container.textContent).toBe("ready:25");
+    expect(liveHolds.size).toBe(0);
+  });
 });

@@ -1364,11 +1364,24 @@ export function createRenderer<Container, Instance, TextInstance>(
   function markRootCompleted(root: R, remainingLanes: Lanes): void {
     markRootFinished(root, remainingLanes);
     const suspended = root.suspendedDataReads;
-    for (let i = suspended.length - 1; i >= 0; i -= 1) {
-      const held = suspended[i];
-      held.lanes &= remainingLanes;
-      if (held.lanes === NoLanes) {
-        suspended.splice(i, 1);
+    if (suspended.length > 0) {
+      root.suspendedDataReads = [];
+      for (const held of suspended) {
+        held.lanes &= remainingLanes;
+        if (held.lanes !== NoLanes) {
+          if (
+            findSuspendedDataReads(root, held.owner, held.lanes) === undefined
+          ) {
+            root.suspendedDataReads.push(held);
+            continue;
+          }
+          holdSuspendedDataReads(
+            root,
+            held.owner,
+            held.lanes,
+            held.reads.keys(),
+          );
+        }
         root.dataStore.releaseDataReads(held.reads);
       }
     }
@@ -5255,23 +5268,31 @@ export function createRenderer<Container, Instance, TextInstance>(
     };
   }
 
-  function holdSuspendedDataReads(
-    root: R,
-    owner: F,
-    lanes: Lanes,
-    keys: string[],
-  ): void {
-    if (keys.length === 0) return;
-    let held = root.suspendedDataReads.find(
+  function findSuspendedDataReads(root: R, owner: F, lanes: Lanes) {
+    return root.suspendedDataReads.find(
       (item) =>
         item.lanes === lanes &&
         (item.owner === owner || item.owner === owner.alternate),
     );
-    if (held === undefined) {
-      held = { owner, lanes, reads: new Map() };
-      root.suspendedDataReads.push(held);
+  }
+
+  function holdSuspendedDataReads(
+    root: R,
+    owner: F,
+    lanes: Lanes,
+    keys: Iterable<string>,
+  ): void {
+    let held: (typeof root.suspendedDataReads)[number] | undefined;
+    for (const key of keys) {
+      if (held === undefined) {
+        held = findSuspendedDataReads(root, owner, lanes);
+        if (held === undefined) {
+          held = { owner, lanes, reads: new Map() };
+          root.suspendedDataReads.push(held);
+        }
+      }
+      root.dataStore.holdDataRead(held.reads, key);
     }
-    for (const key of keys) root.dataStore.holdDataRead(held.reads, key);
   }
 
   function shouldPreserveSuspenseBoundary(root: R, boundary: F): boolean {
@@ -6290,15 +6311,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     try {
       flushReactiveEffects(root);
     } catch (error) {
-      const info = root.uncaughtErrorInfo ?? errorInfoFor(root.current, error);
-      clearRootAfterUncaughtError(root);
-      reportUncaughtError(root, error, info);
-
-      if (root.onUncaughtError === null) {
-        setTimeout(() => {
-          throw error;
-        });
-      }
+      handleUncaughtRootError(root, error);
     }
   }
 
