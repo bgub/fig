@@ -344,7 +344,7 @@ function devtoolsHooks(
     const kind = hookKindNames[hook.kind];
     if (isEffectHook(hook.kind)) {
       const effect = hook.memoizedState as {
-        controller: AbortController | null;
+        instance: { controller: AbortController | null };
         deps: DependencyList | null;
       };
       hooks.push({
@@ -352,7 +352,7 @@ function devtoolsHooks(
         kind,
         deps: effect.deps,
         phase: kind as FigDevtoolsEffectPhase,
-        active: effect.controller !== null,
+        active: effect.instance.controller !== null,
       });
     } else if (hook.kind === MemoHook) {
       const memo = hook.memoizedState as {

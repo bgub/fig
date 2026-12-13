@@ -1298,6 +1298,79 @@ describe("reconciler", () => {
     expect(commits.at(-1)?.tree.children[0]?.id).toBe(counterId);
   });
 
+  it("reports effect hook active state accurately across Activity hide and reveal in DevTools snapshots", async () => {
+    const commits = collectDevtoolsCommits();
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+    let setMode!: (mode: "visible" | "hidden") => void;
+    let setTick!: (next: number) => void;
+
+    function EffectChild() {
+      useBeforeLayout(() => undefined, []);
+      useBeforePaint(() => undefined, []);
+      useReactive(() => undefined, []);
+      return createElement("span", null, "Child");
+    }
+
+    function App() {
+      const [mode, setM] = useState<"visible" | "hidden">("visible");
+      const [tick, setT] = useState(0);
+      setMode = setM;
+      setTick = setT;
+      return createElement(
+        "div",
+        { "data-tick": tick },
+        createElement(Activity, { mode }, createElement(EffectChild, null)),
+      );
+    }
+
+    const effectStates = () => {
+      const activity =
+        commits.at(-1)?.tree.children[0]?.children[0]?.children[0];
+      const child = activity?.children[0];
+      return child?.hooks.map((hook) => ({
+        phase: hook.phase,
+        active: hook.active,
+      }));
+    };
+
+    flushSync(() => root.render(createElement(App, null)));
+    // Before reactive effects flush, only commit-phase effects are active.
+    expect(effectStates()).toEqual([
+      { phase: "before-layout", active: true },
+      { phase: "before-paint", active: true },
+      { phase: "reactive", active: false },
+    ]);
+
+    // After reactive effects run, a subsequent commit snapshot shows all three active.
+    await waitForHostTurns();
+    flushSync(() => setTick(1));
+    expect(effectStates()).toEqual([
+      { phase: "before-layout", active: true },
+      { phase: "before-paint", active: true },
+      { phase: "reactive", active: true },
+    ]);
+
+    // Hiding the Activity aborts all three effects; snapshot reports all inactive.
+    flushSync(() => setMode("hidden"));
+    expect(effectStates()).toEqual([
+      { phase: "before-layout", active: false },
+      { phase: "before-paint", active: false },
+      { phase: "reactive", active: false },
+    ]);
+
+    // Revealing re-arms all three effects; after reactive flush all three are active.
+    flushSync(() => setMode("visible"));
+    await waitForHostTurns();
+    flushSync(() => setTick(2));
+    expect(effectStates()).toEqual([
+      { phase: "before-layout", active: true },
+      { phase: "before-paint", active: true },
+      { phase: "reactive", active: true },
+    ]);
+  });
+
   it("can disable DevTools publishing for a root", () => {
     const commits = collectDevtoolsCommits();
     const { createRoot, flushSync } = createRenderer(host);
