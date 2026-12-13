@@ -528,14 +528,21 @@ class PayloadDecoder {
           );
         }
         const type = this.decodeElementType(model.type);
-        const props = this.decodeModel(model.props) as Props & {
-          key?: Key | null;
+        const decodedProps = this.decodeModel(model.props) as Props;
+        // Clone shared/special prop models so delivery gates key each element's
+        // own props object; plain decoded records are already freshly owned.
+        const needsCopy =
+          model.props !== null &&
+          typeof model.props === "object" &&
+          "$fig" in model.props;
+        const props = needsCopy ? { ...decodedProps } : decodedProps;
+        const element = {
+          $$typeof: FigElementSymbol,
+          type,
+          key: model.key,
+          props,
         };
-        if (model.key !== null) props.key = model.key;
-        const element = createElement(type, props);
-        // createElement copies props, so the gate keys the element's own
-        // props object — the one the component will receive.
-        this.attachElementDelivery(model.type, element.props);
+        this.attachElementDelivery(model.type, props);
         return element;
       }
       case "client": {

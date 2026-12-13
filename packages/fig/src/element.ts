@@ -234,12 +234,24 @@ export function createElement<P extends Props>(
   config?: (P & { key?: Key | null }) | null,
   ...children: FigNode[]
 ): FigElement<P> {
-  const props = { ...config } as P & {
-    children?: FigNode;
-    key?: Key | null;
-  };
-  const key = props.key ?? null;
-  delete props.key;
+  let key: Key | null = null;
+  let props: P & { children?: FigNode };
+  if (config == null) {
+    props = {} as P & { children?: FigNode };
+  } else if ("key" in config) {
+    // Copy own props without `key` so keyed elements never hit `delete props.key`
+    // and transition into slow dictionary mode in V8.
+    props = {} as P & { children?: FigNode };
+    for (const propName in config) {
+      if (propName === "key") {
+        key = config.key ?? null;
+      } else if (Object.hasOwn(config, propName)) {
+        (props as Record<string, unknown>)[propName] = config[propName];
+      }
+    }
+  } else {
+    props = { ...config } as P & { children?: FigNode };
+  }
 
   if (children.length === 1) props.children = children[0];
   else if (children.length > 1) props.children = children;

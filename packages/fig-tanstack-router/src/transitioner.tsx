@@ -1,4 +1,4 @@
-import { transition, useBeforePaint, useCallback } from "@bgub/fig";
+import { transition, useBeforePaint } from "@bgub/fig";
 import type { RouterHistory } from "@tanstack/history";
 import {
   type AnyRouteMatch,
@@ -28,37 +28,33 @@ export function Transitioner({
 }): null {
   const router = useRouter<AnyRouter>() as TransitionRouter;
   const acknowledgement = (router._rendered ??= []);
-  const startTransition = useCallback(
-    (callback: () => void, expected: Array<AnyRouteMatch>) =>
-      new Promise<boolean>((resolve, reject) => {
-        settleTransition(acknowledgement, false);
-        acknowledgement.push(expected, resolve);
-        transition(() => {
-          try {
-            render(expected);
-            callback();
-          } catch (error) {
-            if (acknowledgement[1] === resolve) acknowledgement.length = 0;
-            reject(error);
-          }
-        });
-      }),
-    [acknowledgement, render],
-  );
-  const cancelTransition = useCallback(
-    () => settleTransition(acknowledgement, false),
-    [acknowledgement],
-  );
-  const commitWithoutRouterViewTransition = useCallback(
-    (commit: () => Promise<void>) => {
-      router.shouldViewTransition = undefined;
-      return commit();
-    },
-    [router],
-  );
 
   useBeforePaint(
     (signal) => {
+      const startTransition = (
+        callback: () => void,
+        expected: Array<AnyRouteMatch>,
+      ) =>
+        new Promise<boolean>((resolve, reject) => {
+          settleTransition(acknowledgement, false);
+          acknowledgement.push(expected, resolve);
+          transition(() => {
+            try {
+              render(expected);
+              callback();
+            } catch (error) {
+              if (acknowledgement[1] === resolve) acknowledgement.length = 0;
+              reject(error);
+            }
+          });
+        });
+      const cancelTransition = () => settleTransition(acknowledgement, false);
+      const commitWithoutRouterViewTransition = (
+        commit: () => Promise<void>,
+      ) => {
+        router.shouldViewTransition = undefined;
+        return commit();
+      };
       const previousStartTransition = router.startTransition;
       const previousStartViewTransition = router.startViewTransition;
       const previousCancelTransition = router._cancelTransition;
@@ -85,12 +81,7 @@ export function Transitioner({
       );
       return undefined;
     },
-    [
-      cancelTransition,
-      commitWithoutRouterViewTransition,
-      router,
-      startTransition,
-    ],
+    [acknowledgement, render, router],
   );
 
   useBeforePaint(

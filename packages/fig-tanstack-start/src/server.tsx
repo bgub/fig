@@ -77,7 +77,7 @@ function requestAbortSignal(): AbortSignal | undefined {
   const request =
     (typeof context === "object" || typeof context === "function") &&
     context !== null
-      ? Reflect.get(context, "request")
+      ? (context as { request?: unknown }).request
       : undefined;
   return request instanceof Request ? request.signal : undefined;
 }

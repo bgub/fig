@@ -52,13 +52,22 @@ export type RouterProviderProps<TRouter extends AnyRouter = RegisteredRouter> =
     router: TRouter;
   };
 
+function getRoute(router: AnyRouter, routeId: string): AnyRoute {
+  const route = router.routesById[routeId];
+  if (route === undefined) {
+    throw new Error(`Could not find route ${JSON.stringify(routeId)}.`);
+  }
+  return route;
+}
+
 export function RouterProvider<TRouter extends AnyRouter = RegisteredRouter>({
   ownerDocument,
   router,
   ...options
 }: RouterProviderProps<TRouter>): FigNode {
   const [, renderMatches] = useState<Array<AnyRouteMatch>>([]);
-  if (Object.keys(options).length > 0) {
+  for (const key in options) {
+    if (!Object.hasOwn(options, key)) continue;
     if ("context" in options) {
       options.context = {
         ...router.options.context,
@@ -66,6 +75,7 @@ export function RouterProvider<TRouter extends AnyRouter = RegisteredRouter>({
       };
     }
     router.update(options as never);
+    break;
   }
 
   const manifest = router.ssr?.manifest;
@@ -86,6 +96,7 @@ export function RouterProvider<TRouter extends AnyRouter = RegisteredRouter>({
   );
 }
 
+// Keeps Matches at child index 1 on SSR so useId() paths match client hydration.
 function ServerTransitioner(): null {
   return null;
 }
@@ -126,32 +137,37 @@ function Match({ routeId }: { routeId: string }): FigNode {
   const { manifest, router } = readRouterContext();
   const [manualResetKey, setManualResetKey] = useState(0);
   const store = router.stores.getMatchStore(routeId);
-  const retained = useMemo(() => ({ match: store.get() }), [store]);
-  const errorReset = useMemo(
-    () => ({ controller: undefined as AbortController | undefined, key: 0 }),
+  const matchState = useMemo(
+    () => ({
+      controller: undefined as AbortController | undefined,
+      key: 0,
+      match: store.get(),
+      store,
+    }),
     [],
   );
+  if (matchState.store !== store) {
+    matchState.store = store;
+    matchState.match = store.get();
+  }
   const retainMatch = useCallback(
     (next: AnyRouteMatch | undefined) => {
-      if (next !== undefined) retained.match = next;
-      return retained.match;
+      if (next !== undefined) matchState.match = next;
+      return matchState.match;
     },
-    [retained],
+    [matchState],
   );
   const match = useReadableStore(store, retainMatch);
   if (match === undefined) {
     throw new Error(`Could not find route match ${JSON.stringify(routeId)}.`);
   }
-  const route = router.routesById[routeId];
-  if (route === undefined) {
-    throw new Error(`Could not find route ${JSON.stringify(match.routeId)}.`);
-  }
+  const route = getRoute(router, routeId);
   if (
     match.status === "error" &&
-    errorReset.controller !== match.abortController
+    matchState.controller !== match.abortController
   ) {
-    errorReset.controller = match.abortController;
-    errorReset.key += 1;
+    matchState.controller = match.abortController;
+    matchState.key += 1;
   }
   if (
     __DEV__ &&
@@ -185,7 +201,13 @@ function Match({ routeId }: { routeId: string }): FigNode {
             undefined)));
 
   const pending = PendingComponent ? createElement(PendingComponent) : null;
-  let content: FigNode = createElement(MatchContent, { match, route });
+  let content: FigNode = createElement(MatchContent, {
+    ErrorComponent: ErrorComponent || undefined,
+    match,
+    pending,
+    route,
+    router,
+  });
   if (noSsr) {
     content = createElement(ClientOnly, { fallback: pending }, content);
   }
@@ -193,16 +215,17 @@ function Match({ routeId }: { routeId: string }): FigNode {
     content = createElement(Suspense, { fallback: pending }, content);
   }
 
+  const matchContextValue = useMemo(() => ({ match, store }), [match, store]);
   const matchContent = createElement(
     MatchContext,
-    { value: { match, store } },
+    { value: matchContextValue },
     ErrorComponent || NotFoundComponent
       ? createElement(
           ErrorBoundary,
           {
             key:
               match.status === "error"
-                ? `route-error:${errorReset.key}`
+                ? `route-error:${matchState.key}`
                 : `route:${manualResetKey}`,
             fallback: (error) => {
               if (isNotFound(error)) {
@@ -215,7 +238,9 @@ function Match({ routeId }: { routeId: string }): FigNode {
                 }
                 return createElement(NotFoundComponent, {
                   ...error,
+                  data: error.data,
                   isNotFound: true,
+                  routeId: match.routeId,
                 });
               }
               if (!ErrorComponent) throw error;
@@ -226,10 +251,10 @@ function Match({ routeId }: { routeId: string }): FigNode {
                     error,
                   );
                   void router.invalidate().then(() => {
-                    const updatedMatch = router.stores
-                      .getMatchStore(match.routeId)
-                      .get();
-                    if (updatedMatch?.status !== "error") {
+                    if (
+                      router.stores.getMatchStore(match.routeId).get()
+                        ?.status !== "error"
+                    ) {
                       setManualResetKey((key) => key + 1);
                     }
                   });
@@ -254,36 +279,43 @@ function Match({ routeId }: { routeId: string }): FigNode {
   const ownedMatchContent =
     matchAssets.length === 0 ? matchContent : assets(matchAssets, matchContent);
 
-  if (route.parentRoute?.id !== rootRouteId) return ownedMatchContent;
-  return [
-    ownedMatchContent,
-    router.options.scrollRestoration && (isServer ?? router.isServer)
-      ? renderScrollRestorationScript(router)
-      : null,
-  ];
+  if (route.parentRoute?.id === rootRouteId && (isServer ?? router.isServer)) {
+    const script = router.options.scrollRestoration
+      ? getScrollRestorationScriptForRouter(router)
+      : null;
+    if (script !== null) {
+      return [
+        ownedMatchContent,
+        renderPositionedRouterTag({
+          attrs: { nonce: router.options.ssr?.nonce },
+          children: `${script};document.currentScript.remove()`,
+          tag: "script",
+        }),
+      ];
+    }
+  }
+  return ownedMatchContent;
 }
 
 function MatchContent({
+  ErrorComponent,
   match,
+  pending,
   route,
+  router,
 }: {
+  ErrorComponent: AnyRouter["options"]["defaultErrorComponent"];
   match: AnyRouteMatch;
+  pending: FigNode;
   route: AnyRoute;
+  router: AnyRouter;
 }): FigNode {
-  const router = useRouter<AnyRouter>();
-
   if (match.status === "pending") {
     const loadPromise = router._tx?.[5];
     if (loadPromise !== undefined) readPromise(loadPromise);
-    const PendingComponent =
-      route.options.pendingComponent ?? router.options.defaultPendingComponent;
-    return PendingComponent === undefined
-      ? null
-      : createElement(PendingComponent);
+    return pending;
   }
   if (match.status === "error") {
-    const ErrorComponent =
-      route.options.errorComponent ?? router.options.defaultErrorComponent;
     if ((isServer ?? router.isServer) && ErrorComponent) {
       return createElement(ErrorComponent, {
         error: match.error,
@@ -317,38 +349,20 @@ function ClientOnly({
   children?: FigNode;
   fallback: FigNode;
 }): FigNode {
-  const hydrated = useSyncExternalStore(
+  return useSyncExternalStore(
     subscribeHydration,
     hydratedSnapshot,
     serverHydrationSnapshot,
-  );
-  return hydrated ? children : fallback;
+  )
+    ? children
+    : fallback;
 }
 
-function subscribeHydration(): () => void {
-  return doNothing;
-}
-
-function hydratedSnapshot(): boolean {
-  return true;
-}
-
-function serverHydrationSnapshot(): boolean {
-  return false;
-}
+const subscribeHydration = () => doNothing;
+const hydratedSnapshot = () => true;
+const serverHydrationSnapshot = () => false;
 
 function doNothing(): void {}
-
-function renderScrollRestorationScript(router: AnyRouter): FigNode {
-  const script = getScrollRestorationScriptForRouter(router);
-  return script === null
-    ? null
-    : renderPositionedRouterTag({
-        attrs: { nonce: router.options.ssr?.nonce },
-        children: `${script};document.currentScript.remove()`,
-        tag: "script",
-      });
-}
 
 export function Outlet(): FigNode {
   const router = useRouter<AnyRouter>();
@@ -356,13 +370,11 @@ export function Outlet(): FigNode {
   const routeIds = useReadableStore(router.stores.ids);
   const parentIndex = routeIds.indexOf(parentMatch?.routeId ?? "");
   if (parentMatch?._notFound === true) {
-    const route = router.routesById[parentMatch.routeId];
-    if (route === undefined) {
-      throw new Error(
-        `Could not find route ${JSON.stringify(parentMatch.routeId)}.`,
-      );
-    }
-    return renderNotFound(router, route, parentMatch);
+    return renderNotFound(
+      router,
+      getRoute(router, parentMatch.routeId),
+      parentMatch,
+    );
   }
   if (parentMatch !== undefined && parentIndex === -1) return null;
   const childRouteId = routeIds[parentIndex + 1];

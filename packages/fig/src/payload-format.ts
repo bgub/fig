@@ -635,8 +635,11 @@ export function decodePayloadValueTag(
         model.id,
         () => ({}),
         (value) => {
-          for (const [name, child] of Object.entries(model.value)) {
-            definePayloadProperty(value, name, decodeChild(child));
+          const source = model.value;
+          for (const name in source) {
+            if (Object.hasOwn(source, name)) {
+              definePayloadProperty(value, name, decodeChild(source[name]!));
+            }
           }
         },
       );
@@ -663,8 +666,10 @@ export function decodePayloadRecord(
   decodeChild: (model: PayloadModel) => unknown,
 ): Record<string, unknown> {
   const decoded: Record<string, unknown> = {};
-  for (const [name, child] of Object.entries(value)) {
-    definePayloadProperty(decoded, name, decodeChild(child));
+  for (const name in value) {
+    if (Object.hasOwn(value, name)) {
+      definePayloadProperty(decoded, name, decodeChild(value[name]!));
+    }
   }
   return decoded;
 }

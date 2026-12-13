@@ -39,7 +39,6 @@ const optimizedClientModules = [
   "@tanstack/router-core/isServer",
   "@tanstack/router-core/scroll-restoration-script",
   "@tanstack/router-core/ssr/client",
-  `${figRouterPackage} > @tanstack/store`,
 ] as const;
 const applicationEntryIds = new Set([
   "#tanstack-router-entry",

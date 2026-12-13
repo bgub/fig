@@ -3,8 +3,8 @@ import { createElement } from "@bgub/fig";
 import { createRoot } from "@bgub/fig-dom";
 import { act } from "@bgub/fig-dom/test-utils";
 import { createAtom, ReadonlyStore } from "@tanstack/store";
-import { describe, expect, it } from "vitest";
-import { useReadableStore } from "./store.ts";
+import { describe, expect, it, vi } from "vitest";
+import { getStoreConfig, useReadableStore } from "./store.ts";
 
 describe("useReadableStore", () => {
   it("reads non-reactive server stores without entering the hook path", () => {
@@ -40,5 +40,58 @@ describe("useReadableStore", () => {
     } finally {
       await act(() => root.unmount());
     }
+  });
+});
+
+describe("getStoreConfig reactive stores", () => {
+  it("coalesces batched updates and notifies derived stores even after mid-batch reads", () => {
+    const { batch, createMutableStore, createReadonlyStore } = getStoreConfig({
+      isServer: false,
+    });
+    const first = createMutableStore(1);
+    const second = createMutableStore(10);
+    const sum = createReadonlyStore(() => first.get() + second.get());
+    const doubled = createReadonlyStore(() => sum.get() * 2);
+
+    const sumSeen: number[] = [];
+    const doubledSeen: number[] = [];
+    const sumSub = sum.subscribe((value) => sumSeen.push(value));
+    const doubledSub = doubled.subscribe({
+      next: (value) => doubledSeen.push(value),
+    });
+
+    expect(doubled.get()).toBe(22);
+
+    batch(() => {
+      first.set((prev) => prev + 1);
+      // Reading a derived store mid-batch must not suppress its post-batch notification.
+      expect(sum.get()).toBe(12);
+      second.set(20);
+    });
+
+    expect(sum.get()).toBe(22);
+    expect(doubled.get()).toBe(44);
+    expect(sumSeen).toEqual([22]);
+    expect(doubledSeen).toEqual([44]);
+
+    // A no-op batch that returns to the previously notified value skips listeners.
+    batch(() => {
+      first.set(99);
+      first.set(2);
+    });
+    expect(sumSeen).toEqual([22]);
+    expect(doubledSeen).toEqual([44]);
+
+    sumSub.unsubscribe();
+    doubledSub.unsubscribe();
+
+    const listener = vi.fn();
+    const firstSub = first.subscribe(listener);
+    first.set(2);
+    expect(listener).not.toHaveBeenCalled();
+    first.set(3);
+    expect(listener).toHaveBeenCalledExactlyOnceWith(3);
+    expect(doubled.get()).toBe(46);
+    firstSub.unsubscribe();
   });
 });

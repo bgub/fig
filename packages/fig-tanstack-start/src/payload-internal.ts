@@ -11,6 +11,7 @@ import { getStartContext } from "./start-context.ts";
 const textEncoder = new TextEncoder();
 const emptyBytes = new Uint8Array();
 const payloadTransportMarkerBytes = textEncoder.encode(payloadTransportMarker);
+const noop = () => undefined;
 
 // Reads the document copy of a teed Payload response from registration on.
 // Tee delivers each chunk to both branches together, so the copy holds every
@@ -98,28 +99,32 @@ export function injectPayloadDocument(
   }
   const payloads: RequestPayloads = requestPayloads ?? {
     collectors: new Map(),
-    wake: () => undefined,
+    wake: noop,
   };
   const collectors = payloads.collectors;
   const htmlReader = html.getReader();
   // A read that lost a race to queued Payload records stays pending here.
   let htmlRead: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
+  let wakePromise: Promise<void> | null = null;
   let htmlEnded = false;
   let buffer: Uint8Array = emptyBytes;
   let injected = false;
 
-  // Resolves the next time a collector queues a record.
+  // Resolves the next time a collector queues a record; reused across chunks
+  // until actually woken so non-Payload streams avoid per-chunk promises.
   function recordsQueued(): Promise<void> {
-    return new Promise((resolve) => {
+    return (wakePromise ??= new Promise((resolve) => {
       payloads.wake = () => {
-        payloads.wake = () => undefined;
+        payloads.wake = noop;
+        wakePromise = null;
         resolve();
       };
-    });
+    }));
   }
 
   // Payload records since the previous call, as one script (or "").
   function payloadRecords(): string {
+    if (collectors.size === 0) return "";
     const records: StartStreamRecord[] = [];
     for (const collector of collectors.values()) {
       if (collector.failure !== null) throw collector.failure.error;
@@ -144,14 +149,15 @@ export function injectPayloadDocument(
     }
 
     injected = true;
-    const ready = concatenateBytes(
-      concatenateBytes(
-        buffer.subarray(0, marker),
-        textEncoder.encode((snapshotScript?.() ?? "") + payloadRecords()),
-      ),
-      buffer.subarray(marker),
-    );
+    const insertedText = (snapshotScript?.() ?? "") + payloadRecords();
+    const current = buffer;
     buffer = emptyBytes;
+    if (insertedText === "") return current;
+    const inserted = textEncoder.encode(insertedText);
+    const ready = new Uint8Array(current.byteLength + inserted.byteLength);
+    ready.set(current.subarray(0, marker));
+    ready.set(inserted, marker);
+    ready.set(current.subarray(marker), marker + inserted.byteLength);
     return ready;
   }
 
@@ -192,8 +198,12 @@ export function injectPayloadDocument(
 
         if (result.done) {
           if (injected) {
-            htmlEnded = true;
-            continue;
+            if (collectors.size > 0) {
+              htmlEnded = true;
+              continue;
+            }
+            controller.close();
+            return;
           }
           if (collectors.size > 0) {
             throw new Error(
@@ -209,10 +219,11 @@ export function injectPayloadDocument(
         // was rendered from, so they go first.
         let ready: Uint8Array;
         if (injected) {
-          ready = concatenateBytes(
-            textEncoder.encode(payloadRecords()),
-            result.value,
-          );
+          const records = payloadRecords();
+          ready =
+            records === ""
+              ? result.value
+              : concatenateBytes(textEncoder.encode(records), result.value);
         } else {
           buffer = concatenateBytes(buffer, result.value);
           ready = scanForMarker();
@@ -244,16 +255,22 @@ function concatenateBytes(left: Uint8Array, right: Uint8Array): Uint8Array {
 }
 
 function indexOfPayloadTransportMarker(value: Uint8Array): number {
-  const lastStart = value.byteLength - payloadTransportMarkerBytes.byteLength;
-  for (let start = 0; start <= lastStart; start += 1) {
-    let index = 0;
+  const markerLength = payloadTransportMarkerBytes.byteLength;
+  const lastStart = value.byteLength - markerLength;
+  const firstByte = payloadTransportMarkerBytes[0]!;
+  for (
+    let start = value.indexOf(firstByte);
+    start !== -1 && start <= lastStart;
+    start = value.indexOf(firstByte, start + 1)
+  ) {
+    let index = 1;
     while (
-      index < payloadTransportMarkerBytes.byteLength &&
+      index < markerLength &&
       value[start + index] === payloadTransportMarkerBytes[index]
     ) {
       index += 1;
     }
-    if (index === payloadTransportMarkerBytes.byteLength) return start;
+    if (index === markerLength) return start;
   }
   return -1;
 }
@@ -315,7 +332,7 @@ function currentRequestPayloads(): RequestPayloads | undefined {
 
   let payloads = requestPayloads.get(context);
   if (payloads === undefined) {
-    payloads = { collectors: new Map(), wake: () => undefined };
+    payloads = { collectors: new Map(), wake: noop };
     requestPayloads.set(context, payloads);
   }
   return payloads;
