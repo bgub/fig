@@ -46,13 +46,37 @@ export function collectRouteAssets(
   match: AnyRouteMatch,
   manifest: Manifest | undefined,
 ): RouteAssets {
-  if (isServer ?? router.isServer) {
-    const cached = routeAssetsCache?.get(match);
-    if (cached?.router === router && cached.manifest === manifest) {
-      return cached.value;
-    }
-  }
+  return (isServer ?? router.isServer)
+    ? collectCachedRouteAssets(router, match, manifest)
+    : collectUncachedRouteAssets(router, match, manifest);
+}
 
+const collectCachedRouteAssets =
+  (isServer ?? true)
+    ? function collectCachedRouteAssets(
+        router: AnyRouter,
+        match: AnyRouteMatch,
+        manifest: Manifest | undefined,
+      ): RouteAssets {
+        const cached = routeAssetsCache?.get(match);
+        if (cached?.router === router && cached.manifest === manifest) {
+          return cached.value;
+        }
+        const value = collectUncachedRouteAssets(router, match, manifest);
+        (routeAssetsCache ??= new WeakMap()).set(match, {
+          manifest,
+          router,
+          value,
+        });
+        return value;
+      }
+    : (undefined as never);
+
+function collectUncachedRouteAssets(
+  router: AnyRouter,
+  match: AnyRouteMatch,
+  manifest: Manifest | undefined,
+): RouteAssets {
   const nonce = router.options.ssr?.nonce;
   const resources: FigAssetResource[] = [];
   const links: RouterManagedTag[] = [];
@@ -126,15 +150,7 @@ export function collectRouteAssets(
     );
   }
 
-  const value = { resources, links, headScripts, scripts };
-  if (isServer ?? router.isServer) {
-    (routeAssetsCache ??= new WeakMap()).set(match, {
-      manifest,
-      router,
-      value,
-    });
-  }
-  return value;
+  return { resources, links, headScripts, scripts };
 }
 
 function stringField(value: object, key: string): string | undefined {
@@ -262,27 +278,30 @@ export function renderPositionedRouterTag(
   return createElement(tag.tag, preventAssetResourceHoist(props));
 }
 
-const htmlAttributeNames: Record<string, string> = {
-  charSet: "charset",
-  className: "class",
-  crossOrigin: "crossorigin",
-  fetchPriority: "fetchpriority",
-  httpEquiv: "http-equiv",
-  referrerPolicy: "referrerpolicy",
-};
+const htmlAttributeNames: Record<string, string> = Object.assign(
+  Object.create(null) as Record<string, string>,
+  {
+    charSet: "charset",
+    className: "class",
+    crossOrigin: "crossorigin",
+    fetchPriority: "fetchpriority",
+    httpEquiv: "http-equiv",
+    referrerPolicy: "referrerpolicy",
+  },
+);
 
 function nativeAttributes(
   attrs: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
   if (attrs === undefined) return {};
-  const result: Record<string, unknown> = {};
-  for (const name in attrs) {
-    if (!Object.hasOwn(attrs, name)) continue;
-    const mapped = htmlAttributeNames[name];
-    if (mapped === undefined) {
-      result[name] = attrs[name];
-    } else if (attrs[name] !== undefined && attrs[mapped] === undefined) {
-      result[mapped] = attrs[name];
+  const result: Record<string, unknown> = { ...attrs };
+  for (const from in htmlAttributeNames) {
+    if (from in result) {
+      const to = htmlAttributeNames[from]!;
+      if (result[from] !== undefined && result[to] === undefined) {
+        result[to] = result[from];
+      }
+      delete result[from];
     }
   }
   return result;

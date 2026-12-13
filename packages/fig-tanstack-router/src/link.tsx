@@ -71,14 +71,10 @@ type ResolvedLinkTarget = {
 };
 
 const linkOnlyProps = new Set(
-  "_fromLocation activeOptions activeProps bind children disabled from hash hashScrollIntoView href ignoreBlocker inactiveProps mask mix params preload preloadDelay reloadDocument replace resetScroll search startTransition state to unsafeRelative viewTransition".split(
+  "__proto__ _fromLocation activeOptions activeProps bind children disabled from hash hashScrollIntoView href ignoreBlocker inactiveProps mask mix params preload preloadDelay reloadDocument replace resetScroll search startTransition state to unsafeRelative viewTransition".split(
     " ",
   ),
 );
-
-function combinePair<T>(first: T, second: T): T {
-  return (first ? (second ? [first, second] : first) : second) as T;
-}
 
 export function Link<
   const TFrom extends string = string,
@@ -94,35 +90,45 @@ export function Link<
   );
 }
 
-function ServerLink<
-  TFrom extends string,
-  TTo extends string | undefined,
-  TMaskFrom extends string,
-  TMaskTo extends string,
->({
-  linkProps: props,
-  router,
-}: ClientLinkProps<TFrom, TTo, TMaskFrom, TMaskTo>): FigNode {
-  const target = resolveLinkTarget(
-    router,
-    router.stores.resolvedLocation.get() ?? router.stores.location.get(),
-    props,
-  );
-  const { anchorProps, stateBind, stateMix } = buildAnchorProps(props, target);
-  const serverBind = combinePair(props.bind, stateBind);
-  if (serverBind !== undefined) anchorProps.bind = serverBind;
-  const serverMix = combinePair(props.mix, stateMix);
-  if (serverMix !== undefined) anchorProps.mix = serverMix;
-  const element = createElement(
-    "a",
-    anchorProps,
-    typeof props.children === "function"
-      ? props.children({ isActive: target.isActive, isTransitioning: false })
-      : props.children,
-  );
-  markClientOnlyHostProps(element.props, "on()");
-  return element;
-}
+const ServerLink =
+  (isServer ?? true)
+    ? function ServerLink<
+        TFrom extends string,
+        TTo extends string | undefined,
+        TMaskFrom extends string,
+        TMaskTo extends string,
+      >({
+        linkProps: props,
+        router,
+      }: ClientLinkProps<TFrom, TTo, TMaskFrom, TMaskTo>): FigNode {
+        const target = resolveLinkTarget(
+          router,
+          router.stores.resolvedLocation.get() ?? router.stores.location.get(),
+          props,
+        );
+        const { anchorProps, stateBind, stateMix } = buildAnchorProps(
+          props,
+          target,
+        );
+        const merge = <T,>(a: T, b: T): T => (a ? (b ? [a, b] : a) : b) as T;
+        const serverBind = merge(props.bind, stateBind);
+        if (serverBind !== undefined) anchorProps.bind = serverBind;
+        const serverMix = merge(props.mix, stateMix);
+        if (serverMix !== undefined) anchorProps.mix = serverMix;
+        const element = createElement(
+          "a",
+          anchorProps,
+          typeof props.children === "function"
+            ? props.children({
+                isActive: target.isActive,
+                isTransitioning: false,
+              })
+            : props.children,
+        );
+        markClientOnlyHostProps(element.props, "on()");
+        return element;
+      }
+    : (undefined as never);
 
 function ClientLink<
   TFrom extends string,
@@ -190,18 +196,14 @@ function ClientLink<
       });
   });
 
+  useBeforePaint(() => {
+    if (disabled || !intentPreload) cancelPendingPreload(lifecycle);
+    return undefined;
+  }, [disabled, intentPreload, lifecycle]);
+
   useReactive(() => {
     if (!disabled && preload === "render") preloadRoute();
-    else if (disabled || !intentPreload) cancelPendingPreload(lifecycle);
-  }, [
-    disabled,
-    intentPreload,
-    lifecycle,
-    preload,
-    preloadRoute,
-    router,
-    target.toHref,
-  ]);
+  }, [disabled, preload, preloadRoute, router, target.toHref]);
 
   const viewportBind = useCallback(
     (element: HTMLAnchorElement, signal: AbortSignal): undefined => {
@@ -403,30 +405,30 @@ function buildAnchorProps<
   let stateBind: LinkStateProps["bind"];
   let stateMix: LinkStateProps["mix"];
   if (stateProps !== undefined) {
-    const stateRecord = stateProps as unknown as Record<string, unknown>;
-    for (const key in stateRecord) {
-      if (!Object.hasOwn(stateRecord, key)) continue;
-      if (key === "bind") {
-        stateBind = stateProps.bind;
-      } else if (key === "mix") {
-        stateMix = stateProps.mix;
-      } else if (key === "class") {
-        anchorProps.class =
-          typeof anchorProps.class === "string" &&
-          typeof stateProps.class === "string"
-            ? `${anchorProps.class} ${stateProps.class}`
-            : (stateProps.class ?? anchorProps.class);
-      } else if (key === "style") {
-        anchorProps.style =
-          typeof anchorProps.style === "object" &&
-          anchorProps.style !== null &&
-          typeof stateProps.style === "object" &&
-          stateProps.style !== null
-            ? { ...anchorProps.style, ...stateProps.style }
-            : (stateProps.style ?? anchorProps.style);
-      } else {
-        anchorRecord[key] = stateRecord[key];
-      }
+    const {
+      bind: nextBind,
+      class: nextClass,
+      mix: nextMix,
+      style: nextStyle,
+      ...restState
+    } = stateProps;
+    stateBind = nextBind;
+    stateMix = nextMix;
+    Object.assign(anchorProps, restState);
+    if (nextClass !== undefined) {
+      anchorProps.class =
+        typeof anchorProps.class === "string" && typeof nextClass === "string"
+          ? `${anchorProps.class} ${nextClass}`
+          : nextClass;
+    }
+    if (nextStyle !== undefined) {
+      anchorProps.style =
+        typeof anchorProps.style === "object" &&
+        anchorProps.style !== null &&
+        typeof nextStyle === "object" &&
+        nextStyle !== null
+          ? { ...anchorProps.style, ...nextStyle }
+          : nextStyle;
     }
   }
 
@@ -445,6 +447,13 @@ function buildAnchorProps<
   }
   if (!target.dangerous && target.href !== undefined) {
     anchorProps.href = target.href;
+  } else if ("href" in anchorProps) {
+    anchorProps.href = undefined;
+  }
+  if (props.target !== undefined) {
+    anchorProps.target = props.target;
+  } else if ("target" in anchorProps) {
+    anchorProps.target = undefined;
   }
 
   return { anchorProps, stateBind, stateMix };

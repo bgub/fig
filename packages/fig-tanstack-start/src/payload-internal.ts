@@ -18,8 +18,8 @@ const noop = () => undefined;
 // byte the server decoder has seen by the time any boundary rendered from
 // them flushes.
 interface PayloadCollector {
+  done: boolean;
   failure: { error: unknown } | null;
-  finished: Promise<void>;
   reader: ReadableStreamDefaultReader<Uint8Array>;
   // Document records not yet written, starting with the open record.
   records: StartStreamRecord[];
@@ -103,23 +103,56 @@ export function injectPayloadDocument(
   };
   const collectors = payloads.collectors;
   const htmlReader = html.getReader();
-  // A read that lost a race to queued Payload records stays pending here.
-  let htmlRead: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
-  let wakePromise: Promise<void> | null = null;
+  // Track the single in-flight HTML read and collector wakes through a single
+  // replaceable callback rather than Promise.race, so neither a slow HTML read
+  // nor a long stream of HTML chunks accumulates unresolved promise reactions.
+  let htmlReadPending = false;
+  let htmlResult: ReadableStreamReadResult<Uint8Array> | null = null;
+  let htmlError: { error: unknown } | null = null;
   let htmlEnded = false;
+  let cancelled = false;
+  let notifyPull: (() => void) | null = null;
   let buffer: Uint8Array = emptyBytes;
   let injected = false;
 
-  // Resolves the next time a collector queues a record; reused across chunks
-  // until actually woken so non-Payload streams avoid per-chunk promises.
-  function recordsQueued(): Promise<void> {
-    return (wakePromise ??= new Promise((resolve) => {
-      payloads.wake = () => {
-        payloads.wake = noop;
-        wakePromise = null;
-        resolve();
-      };
-    }));
+  function wakePull(): void {
+    const resume = notifyPull;
+    if (resume !== null) {
+      notifyPull = null;
+      resume();
+    }
+  }
+
+  payloads.wake = wakePull;
+
+  function startHtmlRead(): void {
+    if (
+      htmlReadPending ||
+      htmlResult !== null ||
+      htmlError !== null ||
+      htmlEnded
+    ) {
+      return;
+    }
+    htmlReadPending = true;
+    htmlReader.read().then(
+      (result) => {
+        htmlReadPending = false;
+        htmlResult = result;
+        wakePull();
+      },
+      (error: unknown) => {
+        htmlReadPending = false;
+        htmlError = { error };
+        wakePull();
+      },
+    );
+  }
+
+  function waitForSignal(): Promise<void> {
+    return new Promise((resolve) => {
+      notifyPull = resolve;
+    });
   }
 
   // Payload records since the previous call, as one script (or "").
@@ -131,6 +164,13 @@ export function injectPayloadDocument(
       records.push(...collector.records.splice(0));
     }
     return startStreamScript(records, nonce);
+  }
+
+  function allCollectorsDone(): boolean {
+    for (const collector of collectors.values()) {
+      if (!collector.done) return false;
+    }
+    return true;
   }
 
   // Buffers until the marker is found, then emits the snapshot and the
@@ -163,78 +203,98 @@ export function injectPayloadDocument(
 
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
-      for (;;) {
-        // Past the marker, every chunk boundary is a safe point for a script.
-        if (injected) {
-          const records = payloadRecords();
-          if (records !== "") {
-            controller.enqueue(textEncoder.encode(records));
-            return;
-          }
-        }
-
-        if (htmlEnded) {
-          // Payload bytes can outlive the HTML that consumed them; the client
-          // response stays open until each one ends.
-          const queued = recordsQueued();
-          const settled = Promise.allSettled(
-            Array.from(collectors.values(), (collector) => collector.finished),
-          );
-          if (await Promise.race([settled.then(() => true), queued])) {
-            const records = payloadRecords();
-            if (records !== "") controller.enqueue(textEncoder.encode(records));
-            controller.close();
-            return;
-          }
-          continue;
-        }
-
-        htmlRead ??= htmlReader.read();
-        const result = injected
-          ? await Promise.race([htmlRead, recordsQueued()])
-          : await htmlRead;
-        if (result === undefined) continue;
-        htmlRead = null;
-
-        if (result.done) {
+      try {
+        for (;;) {
+          if (cancelled) return;
+          // Past the marker, every chunk boundary is a safe point for a script.
           if (injected) {
-            if (collectors.size > 0) {
-              htmlEnded = true;
-              continue;
+            const records = payloadRecords();
+            if (records !== "") {
+              controller.enqueue(textEncoder.encode(records));
+              return;
             }
+          }
+
+          if (htmlEnded) {
+            // Payload bytes can outlive the HTML that consumed them; the client
+            // response stays open until each one ends.
+            if (allCollectorsDone()) {
+              const records = payloadRecords();
+              if (records !== "") {
+                controller.enqueue(textEncoder.encode(records));
+              }
+              payloads.wake = noop;
+              controller.close();
+              return;
+            }
+            await waitForSignal();
+            continue;
+          }
+
+          startHtmlRead();
+          if (htmlError !== null) {
+            const { error } = htmlError;
+            htmlError = null;
+            payloads.wake = noop;
+            throw error;
+          }
+          if (htmlResult === null) {
+            await waitForSignal();
+            continue;
+          }
+
+          const result = htmlResult;
+          htmlResult = null;
+
+          if (result.done) {
+            if (injected) {
+              if (collectors.size > 0) {
+                htmlEnded = true;
+                continue;
+              }
+              payloads.wake = noop;
+              controller.close();
+              return;
+            }
+            if (collectors.size > 0) {
+              payloads.wake = noop;
+              throw new Error(
+                "Initial TanStack Start Payload responses require <StartScripts /> in the root document.",
+              );
+            }
+            if (buffer.byteLength > 0) controller.enqueue(buffer);
+            payloads.wake = noop;
             controller.close();
             return;
           }
-          if (collectors.size > 0) {
-            throw new Error(
-              "Initial TanStack Start Payload responses require <StartScripts /> in the root document.",
-            );
-          }
-          if (buffer.byteLength > 0) controller.enqueue(buffer);
-          controller.close();
-          return;
-        }
 
-        // Records queued while the read was pending may be bytes this chunk
-        // was rendered from, so they go first.
-        let ready: Uint8Array;
-        if (injected) {
-          const records = payloadRecords();
-          ready =
-            records === ""
-              ? result.value
-              : concatenateBytes(textEncoder.encode(records), result.value);
-        } else {
-          buffer = concatenateBytes(buffer, result.value);
-          ready = scanForMarker();
+          // Records queued while the read was pending may be bytes this chunk
+          // was rendered from, so they go first.
+          let ready: Uint8Array;
+          if (injected) {
+            const records = payloadRecords();
+            ready =
+              records === ""
+                ? result.value
+                : concatenateBytes(textEncoder.encode(records), result.value);
+          } else {
+            buffer = concatenateBytes(buffer, result.value);
+            ready = scanForMarker();
+          }
+          if (ready.byteLength > 0) {
+            controller.enqueue(ready);
+            return;
+          }
         }
-        if (ready.byteLength > 0) {
-          controller.enqueue(ready);
-          return;
-        }
+      } catch (error) {
+        payloads.wake = noop;
+        throw error;
       }
     },
     async cancel(reason) {
+      cancelled = true;
+      payloads.wake = noop;
+      wakePull();
       await Promise.allSettled([
         htmlReader.cancel(reason),
         ...Array.from(collectors.values(), (collector) =>
@@ -283,29 +343,31 @@ function collectPayload(
 ): PayloadCollector {
   const reader = stream.getReader();
   const collector: PayloadCollector = {
+    done: false,
     failure: null,
-    finished: Promise.resolve(),
     reader,
     records: [["o", key, contentType]],
   };
-  collector.finished = (async () => {
+  void (async () => {
     const decoder = new TextDecoder();
     try {
       for (;;) {
         const next = await reader.read();
         const text = decoder.decode(next.value, { stream: !next.done });
         if (text !== "") appendText(collector.records, key, text);
-        if (next.done) collector.records.push(["e", key]);
+        if (next.done) {
+          collector.records.push(["e", key]);
+          collector.done = true;
+        }
         if (text !== "" || next.done) wake();
         if (next.done) return;
       }
     } catch (error) {
       collector.failure = { error };
+      collector.done = true;
       wake();
-      throw error;
     }
   })();
-  void collector.finished.catch(() => undefined);
   return collector;
 }
 

@@ -97,9 +97,8 @@ export function RouterProvider<TRouter extends AnyRouter = RegisteredRouter>({
 }
 
 // Keeps Matches at child index 1 on SSR so useId() paths match client hydration.
-function ServerTransitioner(): null {
-  return null;
-}
+const ServerTransitioner =
+  (isServer ?? true) ? () => null : (undefined as never);
 
 export function Matches(): FigNode {
   const router = useRouter<AnyRouter>();
@@ -184,16 +183,18 @@ function Match({ routeId }: { routeId: string }): FigNode {
     );
   }
 
+  const routeOptions = route.options;
+  const routerOptions = router.options;
   const PendingComponent =
-    route.options.pendingComponent ?? router.options.defaultPendingComponent;
+    routeOptions.pendingComponent ?? routerOptions.defaultPendingComponent;
   const ErrorComponent =
-    route.options.errorComponent ?? router.options.defaultErrorComponent;
+    routeOptions.errorComponent ?? routerOptions.defaultErrorComponent;
   const NotFoundComponent =
-    route.options.notFoundComponent ??
-    (route.isRoot ? router.options.defaultNotFoundComponent : undefined);
+    routeOptions.notFoundComponent ??
+    (route.isRoot ? routerOptions.defaultNotFoundComponent : undefined);
   const noSsr = match.ssr === false || match.ssr === "data-only";
   const shouldWrapInSuspense =
-    route.options.wrapInSuspense ??
+    routeOptions.wrapInSuspense ??
     (noSsr ||
       (!route.isRoot &&
         (PendingComponent !== undefined ||
@@ -263,11 +264,10 @@ function Match({ routeId }: { routeId: string }): FigNode {
             },
             onError: (error, info) => {
               if (!isNotFound(error)) {
-                if (route.options.onCatch) {
-                  route.options.onCatch(error as Error);
-                } else {
-                  router.options.defaultOnCatch?.(error as Error, info);
-                }
+                (routeOptions.onCatch ?? routerOptions.defaultOnCatch)?.(
+                  error as Error,
+                  info,
+                );
               }
             },
           },
@@ -279,23 +279,36 @@ function Match({ routeId }: { routeId: string }): FigNode {
   const ownedMatchContent =
     matchAssets.length === 0 ? matchContent : assets(matchAssets, matchContent);
 
-  if (route.parentRoute?.id === rootRouteId && (isServer ?? router.isServer)) {
-    const script = router.options.scrollRestoration
-      ? getScrollRestorationScriptForRouter(router)
-      : null;
-    if (script !== null) {
-      return [
-        ownedMatchContent,
-        renderPositionedRouterTag({
-          attrs: { nonce: router.options.ssr?.nonce },
-          children: `${script};document.currentScript.remove()`,
-          tag: "script",
-        }),
-      ];
-    }
-  }
-  return ownedMatchContent;
+  return (isServer ?? router.isServer)
+    ? withServerScrollRestorationScript(ownedMatchContent, router, route)
+    : ownedMatchContent;
 }
+
+const withServerScrollRestorationScript =
+  (isServer ?? true)
+    ? function withServerScrollRestorationScript(
+        ownedMatchContent: FigNode,
+        router: AnyRouter,
+        route: AnyRoute,
+      ): FigNode {
+        if (route.parentRoute?.id === rootRouteId) {
+          const script = router.options.scrollRestoration
+            ? getScrollRestorationScriptForRouter(router)
+            : null;
+          if (script !== null) {
+            return [
+              ownedMatchContent,
+              renderPositionedRouterTag({
+                attrs: { nonce: router.options.ssr?.nonce },
+                children: `${script};document.currentScript.remove()`,
+                tag: "script",
+              }),
+            ];
+          }
+        }
+        return ownedMatchContent;
+      }
+    : (undefined as never);
 
 function MatchContent({
   ErrorComponent,
@@ -316,13 +329,9 @@ function MatchContent({
     return pending;
   }
   if (match.status === "error") {
-    if ((isServer ?? router.isServer) && ErrorComponent) {
-      return createElement(ErrorComponent, {
-        error: match.error,
-        reset: doNothing,
-      });
-    }
-    throw match.error;
+    return (isServer ?? router.isServer)
+      ? renderServerMatchError(ErrorComponent, match.error)
+      : throwError(match.error);
   }
   if (match.status === "notFound") return renderNotFound(router, route, match);
 
@@ -361,6 +370,26 @@ function ClientOnly({
 const subscribeHydration = () => doNothing;
 const hydratedSnapshot = () => true;
 const serverHydrationSnapshot = () => false;
+
+const renderServerMatchError =
+  (isServer ?? true)
+    ? function renderServerMatchError(
+        ErrorComponent: AnyRouter["options"]["defaultErrorComponent"],
+        error: unknown,
+      ): FigNode {
+        if (ErrorComponent) {
+          return createElement(ErrorComponent, {
+            error,
+            reset: doNothing,
+          });
+        }
+        throw error;
+      }
+    : (undefined as never);
+
+function throwError(error: unknown): never {
+  throw error;
+}
 
 function doNothing(): void {}
 

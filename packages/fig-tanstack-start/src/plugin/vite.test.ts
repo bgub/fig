@@ -146,6 +146,7 @@ describe("tanstackStart", () => {
       "@tanstack/router-core/isServer",
       "@tanstack/router-core/scroll-restoration-script",
       "@tanstack/router-core/ssr/client",
+      "@bgub/fig-tanstack-router > @tanstack/store",
     ]);
     expect(config?.optimizeDeps?.exclude).toEqual([
       "existing-exclude",

@@ -238,17 +238,13 @@ export function createElement<P extends Props>(
   let props: P & { children?: FigNode };
   if (config == null) {
     props = {} as P & { children?: FigNode };
-  } else if ("key" in config) {
-    // Copy own props without `key` so keyed elements never hit `delete props.key`
-    // and transition into slow dictionary mode in V8.
-    props = {} as P & { children?: FigNode };
-    for (const propName in config) {
-      if (propName === "key") {
-        key = config.key ?? null;
-      } else if (Object.hasOwn(config, propName)) {
-        (props as Record<string, unknown>)[propName] = config[propName];
-      }
-    }
+  } else if (Object.prototype.propertyIsEnumerable.call(config, "key")) {
+    // Destructure `key` via object rest so keyed elements stay in V8 fast
+    // properties mode (no `delete props.key`) while preserving exact own
+    // enumerable string/symbol spread semantics and safe `__proto__` handling.
+    const { key: rawKey, ...rest } = config;
+    key = rawKey ?? null;
+    props = rest as P & { children?: FigNode };
   } else {
     props = { ...config } as P & { children?: FigNode };
   }

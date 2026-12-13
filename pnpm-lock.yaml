@@ -469,6 +469,9 @@ importers:
       '@tanstack/router-core':
         specifier: 'catalog:'
         version: 1.172.0
+      '@tanstack/store':
+        specifier: 'catalog:'
+        version: 0.11.3
     devDependencies:
       '@bgub/fig':
         specifier: workspace:*
@@ -476,9 +479,6 @@ importers:
       '@bgub/fig-dom':
         specifier: workspace:*
         version: link:../fig-dom
-      '@tanstack/store':
-        specifier: 'catalog:'
-        version: 0.11.3
 
   packages/fig-tanstack-start:
     dependencies:

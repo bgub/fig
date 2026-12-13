@@ -814,6 +814,112 @@ describe("Link", () => {
     expect(preloadRoute).not.toHaveBeenCalled();
   });
 
+  it("cancels delayed intent preloading when switching to render preload", async () => {
+    let switchToRender: (() => void) | undefined;
+
+    function Layout(): FigNode {
+      const [preload, setPreload] = useState<"intent" | "render">("intent");
+      switchToRender = () => setPreload("render");
+      return createElement(
+        Link,
+        {
+          id: "switch-preload-link",
+          preload,
+          preloadDelay: 25,
+          to: "/next",
+        } as never,
+        "Next",
+      );
+    }
+
+    const rootRoute = createRootRoute({ component: Layout });
+    const homeRoute = createRoute({
+      component: () => null,
+      getParentRoute: () => rootRoute,
+      path: "/",
+    });
+    const nextRoute = createRoute({
+      component: () => null,
+      getParentRoute: () => rootRoute,
+      path: "next",
+    });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([homeRoute, nextRoute]),
+    });
+    await router.load();
+    const preloadRoute = vi.spyOn(router, "preloadRoute");
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    await act(() => root.render(createElement(RouterProvider, { router })));
+    container
+      .querySelector("#switch-preload-link")
+      ?.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+    await act(() => switchToRender?.());
+    await new Promise((resolve) => setTimeout(resolve, 40));
+
+    expect(preloadRoute).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears href on a disabled link even when state props include href", async () => {
+    function Layout(): FigNode {
+      return createElement(
+        "main",
+        null,
+        createElement(
+          Link,
+          {
+            activeProps: { href: "/extra" } as never,
+            disabled: true,
+            id: "disabled-active-link",
+            to: "/",
+          },
+          "Home",
+        ),
+        createElement(
+          Link,
+          {
+            disabled: true,
+            id: "disabled-inactive-link",
+            inactiveProps: { href: "/extra" } as never,
+            to: "/next",
+          },
+          "Next",
+        ),
+      );
+    }
+
+    const rootRoute = createRootRoute({ component: Layout });
+    const homeRoute = createRoute({
+      component: () => null,
+      getParentRoute: () => rootRoute,
+      path: "/",
+    });
+    const nextRoute = createRoute({
+      component: () => null,
+      getParentRoute: () => rootRoute,
+      path: "next",
+    });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([homeRoute, nextRoute]),
+    });
+    await router.load();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    await act(() => root.render(createElement(RouterProvider, { router })));
+    expect(
+      container.querySelector("#disabled-active-link")?.hasAttribute("href"),
+    ).toBe(false);
+    expect(
+      container.querySelector("#disabled-inactive-link")?.hasAttribute("href"),
+    ).toBe(false);
+  });
+
   it("clears transition state when an inline resolver blocker is reset", async () => {
     let resolver: ReturnType<typeof useBlocker<AnyRouter, true>> | undefined;
 

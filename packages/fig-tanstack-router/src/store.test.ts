@@ -2,9 +2,11 @@
 import { createElement } from "@bgub/fig";
 import { createRoot } from "@bgub/fig-dom";
 import { act } from "@bgub/fig-dom/test-utils";
+import { createMemoryHistory } from "@tanstack/history";
 import { createAtom, ReadonlyStore } from "@tanstack/store";
-import { describe, expect, it, vi } from "vitest";
-import { getStoreConfig, useReadableStore } from "./store.ts";
+import { describe, expect, it } from "vitest";
+import { createRootRoute, createRoute, createRouter } from "./router.tsx";
+import { useReadableStore } from "./store.ts";
 
 describe("useReadableStore", () => {
   it("reads non-reactive server stores without entering the hook path", () => {
@@ -43,55 +45,43 @@ describe("useReadableStore", () => {
   });
 });
 
-describe("getStoreConfig reactive stores", () => {
-  it("coalesces batched updates and notifies derived stores even after mid-batch reads", () => {
-    const { batch, createMutableStore, createReadonlyStore } = getStoreConfig({
-      isServer: false,
+describe("router store @tanstack/store interop", () => {
+  it("keeps createAtom derivations of router.state.location.pathname reactive across navigations", async () => {
+    const rootRoute = createRootRoute({ component: () => null });
+    const homeRoute = createRoute({
+      component: () => null,
+      getParentRoute: () => rootRoute,
+      path: "/",
     });
-    const first = createMutableStore(1);
-    const second = createMutableStore(10);
-    const sum = createReadonlyStore(() => first.get() + second.get());
-    const doubled = createReadonlyStore(() => sum.get() * 2);
+    const aboutRoute = createRoute({
+      component: () => null,
+      getParentRoute: () => rootRoute,
+      path: "/about",
+    });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([homeRoute, aboutRoute]),
+    });
+    await router.load();
 
-    const sumSeen: number[] = [];
-    const doubledSeen: number[] = [];
-    const sumSub = sum.subscribe((value) => sumSeen.push(value));
-    const doubledSub = doubled.subscribe({
-      next: (value) => doubledSeen.push(value),
+    const pathnameAtom = createAtom(() => router.state.location.pathname);
+    const seen: string[] = [];
+    const subscription = pathnameAtom.subscribe((value) => {
+      seen.push(value);
     });
 
-    expect(doubled.get()).toBe(22);
+    try {
+      expect(pathnameAtom.get()).toBe("/");
 
-    batch(() => {
-      first.set((prev) => prev + 1);
-      // Reading a derived store mid-batch must not suppress its post-batch notification.
-      expect(sum.get()).toBe(12);
-      second.set(20);
-    });
+      await router.navigate({ to: "/about" } as never);
+      expect(pathnameAtom.get()).toBe("/about");
+      expect(seen).toEqual(["/about"]);
 
-    expect(sum.get()).toBe(22);
-    expect(doubled.get()).toBe(44);
-    expect(sumSeen).toEqual([22]);
-    expect(doubledSeen).toEqual([44]);
-
-    // A no-op batch that returns to the previously notified value skips listeners.
-    batch(() => {
-      first.set(99);
-      first.set(2);
-    });
-    expect(sumSeen).toEqual([22]);
-    expect(doubledSeen).toEqual([44]);
-
-    sumSub.unsubscribe();
-    doubledSub.unsubscribe();
-
-    const listener = vi.fn();
-    const firstSub = first.subscribe(listener);
-    first.set(2);
-    expect(listener).not.toHaveBeenCalled();
-    first.set(3);
-    expect(listener).toHaveBeenCalledExactlyOnceWith(3);
-    expect(doubled.get()).toBe(46);
-    firstSub.unsubscribe();
+      await router.navigate({ to: "/" } as never);
+      expect(pathnameAtom.get()).toBe("/");
+      expect(seen).toEqual(["/about", "/"]);
+    } finally {
+      subscription.unsubscribe();
+    }
   });
 });
