@@ -1,0 +1,6 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "cd ../.. && corepack pnpm install --frozen-lockfile",
+  "buildCommand": "cd ../.. && corepack enable --install-directory node_modules/.bin pnpm && PATH=\"$PWD/node_modules/.bin:$PATH\" turbo run build --filter=@bgub/fig-docs... && node apps/docs/build-vercel.mjs"
+}
