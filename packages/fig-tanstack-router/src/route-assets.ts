@@ -36,22 +36,47 @@ interface CachedRouteAssets {
   value: RouteAssets;
 }
 
-const routeAssetsCache = new WeakMap<AnyRouteMatch, CachedRouteAssets>();
+let routeAssetsCache: WeakMap<AnyRouteMatch, CachedRouteAssets> | undefined;
 
 const inlineCssHydrationAttribute = "data-tsr-inline-css";
+const emptyList: readonly never[] = [];
 
 export function collectRouteAssets(
   router: AnyRouter,
   match: AnyRouteMatch,
   manifest: Manifest | undefined,
 ): RouteAssets {
-  if (isServer ?? router.isServer) {
-    const cached = routeAssetsCache.get(match);
-    if (cached?.router === router && cached.manifest === manifest) {
-      return cached.value;
-    }
-  }
+  return (isServer ?? router.isServer)
+    ? collectCachedRouteAssets(router, match, manifest)
+    : collectUncachedRouteAssets(router, match, manifest);
+}
 
+const collectCachedRouteAssets =
+  (isServer ?? true)
+    ? function collectCachedRouteAssets(
+        router: AnyRouter,
+        match: AnyRouteMatch,
+        manifest: Manifest | undefined,
+      ): RouteAssets {
+        const cached = routeAssetsCache?.get(match);
+        if (cached?.router === router && cached.manifest === manifest) {
+          return cached.value;
+        }
+        const value = collectUncachedRouteAssets(router, match, manifest);
+        (routeAssetsCache ??= new WeakMap()).set(match, {
+          manifest,
+          router,
+          value,
+        });
+        return value;
+      }
+    : (undefined as never);
+
+function collectUncachedRouteAssets(
+  router: AnyRouter,
+  match: AnyRouteMatch,
+  manifest: Manifest | undefined,
+): RouteAssets {
   const nonce = router.options.ssr?.nonce;
   const resources: FigAssetResource[] = [];
   const links: RouterManagedTag[] = [];
@@ -59,58 +84,61 @@ export function collectRouteAssets(
   const scripts: RouterManagedTag[] = [];
   const manifestRoute = manifest?.routes[match.routeId];
 
-  for (const link of match.links ?? []) {
-    if (link === undefined) continue;
-    collectTag({ tag: "link", attrs: { ...link, nonce } }, resources, links);
+  for (const link of match.links ?? emptyList) {
+    if (link !== undefined) {
+      collectTag({ tag: "link", attrs: { ...link, nonce } }, resources, links);
+    }
   }
 
-  for (const link of manifestRoute?.css ?? []) {
-    const resolved = resolveManifestCssLink(link);
-    collectTag(
-      {
-        tag: "link",
-        attrs: {
-          rel: "stylesheet",
-          ...resolved,
-          crossOrigin:
-            getAssetCrossOrigin(
+  if (manifestRoute !== undefined) {
+    const stylesheetCrossOrigin = getAssetCrossOrigin(
+      router.options.assetCrossOrigin,
+      "stylesheet",
+    );
+    for (const link of manifestRoute.css ?? emptyList) {
+      const resolved = resolveManifestCssLink(link);
+      collectTag(
+        {
+          tag: "link",
+          attrs: {
+            rel: "stylesheet",
+            ...resolved,
+            crossOrigin: stylesheetCrossOrigin ?? resolved.crossOrigin,
+            nonce,
+            suppressHydrationWarning: true,
+          },
+        },
+        resources,
+        links,
+      );
+    }
+
+    for (const link of manifestRoute.preloads ?? emptyList) {
+      // Strip Router Core 1.172+'s default fetchPriority: "low" so manifest script
+      // preloads deduplicate cleanly against route- and component-authored preloads.
+      collectTag(
+        {
+          tag: "link",
+          attrs: {
+            ...getScriptPreloadAttrs(
+              manifest,
+              link,
               router.options.assetCrossOrigin,
-              "stylesheet",
-            ) ?? resolved.crossOrigin,
-          nonce,
-          suppressHydrationWarning: true,
+            ),
+            fetchPriority: undefined,
+            nonce,
+          },
         },
-      },
-      resources,
-      links,
-    );
-  }
-
-  for (const link of manifestRoute?.preloads ?? []) {
-    // Strip Router Core 1.172+'s default fetchPriority: "low" so manifest script
-    // preloads deduplicate cleanly against route- and component-authored preloads.
-    collectTag(
-      {
-        tag: "link",
-        attrs: {
-          ...getScriptPreloadAttrs(
-            manifest,
-            link,
-            router.options.assetCrossOrigin,
-          ),
-          fetchPriority: undefined,
-          nonce,
-        },
-      },
-      resources,
-      links,
-    );
+        resources,
+        links,
+      );
+    }
   }
 
   collectScripts(match.headScripts, nonce, resources, headScripts);
   collectScripts(match.scripts, nonce, resources, scripts);
 
-  for (const script of manifestRoute?.scripts ?? []) {
+  for (const script of manifestRoute?.scripts ?? emptyList) {
     collectTag(
       {
         tag: "script",
@@ -122,11 +150,12 @@ export function collectRouteAssets(
     );
   }
 
-  const value = { resources, links, headScripts, scripts };
-  if (isServer ?? router.isServer) {
-    routeAssetsCache.set(match, { manifest, router, value });
-  }
-  return value;
+  return { resources, links, headScripts, scripts };
+}
+
+function stringField(value: object, key: string): string | undefined {
+  const field = (value as Record<string, unknown>)[key];
+  return typeof field === "string" ? field : undefined;
 }
 
 export function collectRouterHeadTags(
@@ -140,14 +169,11 @@ export function collectRouterHeadTags(
   let selectedTitle: RouterManagedTag | undefined;
 
   for (let matchIndex = matches.length - 1; matchIndex >= 0; matchIndex -= 1) {
-    const routeMeta = matches[matchIndex].meta ?? [];
+    const routeMeta = matches[matchIndex].meta ?? emptyList;
     for (let metaIndex = routeMeta.length - 1; metaIndex >= 0; metaIndex -= 1) {
       const value = routeMeta[metaIndex];
       if (value === undefined) continue;
-      const title =
-        "title" in value && typeof value.title === "string"
-          ? value.title
-          : undefined;
+      const title = stringField(value, "title");
       if (title !== undefined) {
         selectedTitle ??= { tag: "title", children: title };
         continue;
@@ -165,12 +191,7 @@ export function collectRouterHeadTags(
         continue;
       }
       const identity =
-        ("name" in value && typeof value.name === "string"
-          ? value.name
-          : undefined) ??
-        ("property" in value && typeof value.property === "string"
-          ? value.property
-          : undefined);
+        stringField(value, "name") ?? stringField(value, "property");
       if (identity !== undefined) {
         if (seenMeta.has(identity)) continue;
         seenMeta.add(identity);
@@ -192,9 +213,9 @@ export function collectRouterHeadTags(
   const headScripts: RouterManagedTag[] = [];
   for (const match of matches) {
     const routeAssets = collectRouteAssets(router, match, manifest);
-    for (const link of routeAssets.links) links.push(link);
-    for (const script of routeAssets.headScripts) headScripts.push(script);
-    for (const style of match.styles ?? []) {
+    links.push(...routeAssets.links);
+    headScripts.push(...routeAssets.headScripts);
+    for (const style of match.styles ?? emptyList) {
       if (style === undefined) continue;
       const { children, ...attrs } = style;
       styles.push({
@@ -247,31 +268,42 @@ export function renderPositionedRouterTag(
   if (inlineCss) props[inlineCssHydrationAttribute] = "";
   const children =
     inlineCss && tag.children === undefined
-      ? hydratedInlineCss(ownerDocument)
+      ? ((
+          ownerDocument ?? globalThis.document
+        )?.querySelector<HTMLStyleElement>(
+          `style[${inlineCssHydrationAttribute}]`,
+        )?.textContent ?? "")
       : tag.children;
   if (children !== undefined) props.unsafeHTML = children;
   return createElement(tag.tag, preventAssetResourceHoist(props));
 }
 
-function hydratedInlineCss(ownerDocument: Document | undefined): string {
-  return (
-    (ownerDocument ?? globalThis.document)?.querySelector<HTMLStyleElement>(
-      `style[${inlineCssHydrationAttribute}]`,
-    )?.textContent ?? ""
-  );
-}
+const htmlAttributeNames: Record<string, string> = Object.assign(
+  Object.create(null) as Record<string, string>,
+  {
+    charSet: "charset",
+    className: "class",
+    crossOrigin: "crossorigin",
+    fetchPriority: "fetchpriority",
+    httpEquiv: "http-equiv",
+    referrerPolicy: "referrerpolicy",
+  },
+);
 
 function nativeAttributes(
   attrs: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
   if (attrs === undefined) return {};
-  const result = { ...attrs };
-  renameAttribute(result, "charSet", "charset");
-  renameAttribute(result, "className", "class");
-  renameAttribute(result, "crossOrigin", "crossorigin");
-  renameAttribute(result, "fetchPriority", "fetchpriority");
-  renameAttribute(result, "httpEquiv", "http-equiv");
-  renameAttribute(result, "referrerPolicy", "referrerpolicy");
+  const result: Record<string, unknown> = { ...attrs };
+  for (const from in htmlAttributeNames) {
+    if (from in result) {
+      const to = htmlAttributeNames[from]!;
+      if (result[from] !== undefined && result[to] === undefined) {
+        result[to] = result[from];
+      }
+      delete result[from];
+    }
+  }
   return result;
 }
 
@@ -281,7 +313,7 @@ function collectScripts(
   resources: FigAssetResource[],
   positioned: RouterManagedTag[],
 ): void {
-  for (const script of values ?? []) {
+  for (const script of values ?? emptyList) {
     if (script === undefined) continue;
     const { children, ...attrs } = script;
     collectTag(
@@ -307,22 +339,24 @@ function collectTag(
 }
 
 function resourceFromTag(tag: RouterManagedTag): FigAssetResource | null {
-  const attrs = nativeAttributes(tag.attrs);
+  const attrs = tag.attrs;
   return assetResourceFromHostValues(
     tag.tag,
-    (name) => attrs[name],
+    attrs === undefined ? emptyAttr : (name) => readNativeAttr(attrs, name),
     tag.children,
     true,
   );
 }
 
-function renameAttribute(
-  attrs: Record<string, unknown>,
-  from: string,
-  to: string,
-): void {
-  if (attrs[from] !== undefined && attrs[to] === undefined) {
-    attrs[to] = attrs[from];
+function emptyAttr(): undefined {
+  return undefined;
+}
+
+function readNativeAttr(attrs: Record<string, unknown>, name: string): unknown {
+  const direct = attrs[name];
+  if (direct !== undefined) return direct;
+  for (const camel in htmlAttributeNames) {
+    if (htmlAttributeNames[camel] === name) return attrs[camel];
   }
-  delete attrs[from];
+  return undefined;
 }

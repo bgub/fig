@@ -362,4 +362,32 @@ describe("TanStack route asset translation", () => {
       collectRouteAssets(router, match, manifest),
     );
   });
+
+  it("preserves camelCase aliases when the native attribute is undefined in any property order", () => {
+    const camelFirst = renderRouterHeadTags([
+      {
+        tag: "meta",
+        attrs: { className: "intro", class: undefined, name: "a" },
+      },
+    ]) as Array<{ props: Record<string, unknown> }>;
+    const nativeFirst = renderRouterHeadTags([
+      {
+        tag: "meta",
+        attrs: { class: undefined, className: "intro", name: "b" },
+      },
+    ]) as Array<{ props: Record<string, unknown> }>;
+    const nativeDefined = renderRouterHeadTags([
+      {
+        tag: "meta",
+        attrs: { className: "intro", class: "native", name: "c" },
+      },
+    ]) as Array<{ props: Record<string, unknown> }>;
+
+    expect(camelFirst[0]?.props.class).toBe("intro");
+    expect(camelFirst[0]?.props.className).toBeUndefined();
+    expect(nativeFirst[0]?.props.class).toBe("intro");
+    expect(nativeFirst[0]?.props.className).toBeUndefined();
+    expect(nativeDefined[0]?.props.class).toBe("native");
+    expect(nativeDefined[0]?.props.className).toBeUndefined();
+  });
 });

@@ -210,11 +210,14 @@ export function liveQuery<TArgs extends unknown[], TContext extends Context>(
     let prepared: ReturnType<typeof prepareLiveQueryValue>;
     try {
       prepared = prepareLiveQueryValue(options.query(...args), db, deferred);
-      await Promise.all(
-        getPreparedLiveQuerySources(prepared).map((collection) =>
-          data.ensureData(slot, collection.id),
-        ),
-      );
+      const sources = getPreparedLiveQuerySources(prepared);
+      if (sources.length === 1) {
+        await data.ensureData(slot, sources[0]!.id);
+      } else if (sources.length > 1) {
+        await Promise.all(
+          sources.map((collection) => data.ensureData(slot, collection.id)),
+        );
+      }
       signal.throwIfAborted();
     } catch (error) {
       // Releases the held starts, then rethrows.
@@ -259,11 +262,12 @@ export function liveQuery<TArgs extends unknown[], TContext extends Context>(
     inactiveRetentionMs: options.inactiveRetentionMs,
     equals: sameData,
     load: async (...argsAndContext) => {
-      const [args, { data, signal }] = splitContext<
-        TArgs,
-        DataResourceLoadContext
-      >(argsAndContext);
-      const observer = await observe(data, args, signal);
+      const { data, signal } = argsAndContext.pop() as DataResourceLoadContext;
+      const observer = await observe(
+        data,
+        argsAndContext as unknown as TArgs,
+        signal,
+      );
       // Resolves when the sources are ready. A persisted collection's own
       // `initialRender` setting decides whether restored rows make it ready
       // before its remote sync does.
@@ -274,14 +278,12 @@ export function liveQuery<TArgs extends unknown[], TContext extends Context>(
       return snapshot.data as Result;
     },
     watch: (...argsAndContext) => {
-      const [args, { data, fail, publish, signal }] = splitContext<
-        TArgs,
-        DataResourceWatchContext<Result>
-      >(argsAndContext);
+      const { data, fail, publish, signal } =
+        argsAndContext.pop() as DataResourceWatchContext<Result>;
       // Hydrated collection rows seed the client before the observer starts,
       // so the first publish starts from the server's view. A watch that
       // stops first rejects, and `fail` ignores it.
-      observe(data, args, signal)
+      observe(data, argsAndContext as unknown as TArgs, signal)
         .then((observer) => {
           // A watch that stopped after `observe` returned released the
           // observer, which may already be disposed.
@@ -331,8 +333,7 @@ const observersByClient = new WeakMap<DbClient, Map<string, SharedObserver>>();
 function sharedObservers(client: DbClient): Map<string, SharedObserver> {
   let observers = observersByClient.get(client);
   if (observers === undefined) {
-    observers = new Map();
-    observersByClient.set(client, observers);
+    observersByClient.set(client, (observers = new Map()));
   }
   return observers;
 }
@@ -362,25 +363,20 @@ function sameData(a: unknown, b: unknown): boolean {
     return b instanceof Date && a.getTime() === b.getTime();
   }
   if (!isPlainObject(a) || !isPlainObject(b)) return false;
-  const keys = Object.keys(a);
-  if (keys.length !== Object.keys(b).length) return false;
-  for (const key of keys) {
-    if (!Object.hasOwn(b, key)) return false;
-    if (!sameData(a[key], b[key])) return false;
+  let aCount = 0;
+  for (const key in a) {
+    if (!Object.hasOwn(a, key)) continue;
+    aCount += 1;
+    if (!Object.hasOwn(b, key) || !sameData(a[key], b[key])) return false;
   }
-  return true;
+  let bCount = 0;
+  for (const key in b) {
+    if (Object.hasOwn(b, key)) bCount += 1;
+  }
+  return aCount === bCount;
 }
 
 function isPlainObject(value: object): value is Record<string, unknown> {
   const prototype = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
-}
-
-function splitContext<TArgs extends unknown[], TContext>(
-  argsAndContext: readonly unknown[],
-): [TArgs, TContext] {
-  return [
-    argsAndContext.slice(0, -1) as TArgs,
-    argsAndContext.at(-1) as TContext,
-  ];
 }

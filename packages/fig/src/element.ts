@@ -234,12 +234,20 @@ export function createElement<P extends Props>(
   config?: (P & { key?: Key | null }) | null,
   ...children: FigNode[]
 ): FigElement<P> {
-  const props = { ...config } as P & {
-    children?: FigNode;
-    key?: Key | null;
-  };
-  const key = props.key ?? null;
-  delete props.key;
+  let key: Key | null = null;
+  let props: P & { children?: FigNode };
+  if (config == null) {
+    props = {} as P & { children?: FigNode };
+  } else if (Object.prototype.propertyIsEnumerable.call(config, "key")) {
+    // Destructure `key` via object rest so keyed elements stay in V8 fast
+    // properties mode (no `delete props.key`) while preserving exact own
+    // enumerable string/symbol spread semantics and safe `__proto__` handling.
+    const { key: rawKey, ...rest } = config;
+    key = rawKey ?? null;
+    props = rest as P & { children?: FigNode };
+  } else {
+    props = { ...config } as P & { children?: FigNode };
+  }
 
   if (children.length === 1) props.children = children[0];
   else if (children.length > 1) props.children = children;

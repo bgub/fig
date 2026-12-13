@@ -3040,11 +3040,21 @@ export function createRenderer<Container, Instance, TextInstance>(
     const hook: QueuedHook<S> =
       oldHook === null
         ? createQueuedHook(kind, resolveInitialState(initialState))
-        : { ...oldHook, next: null };
+        : {
+            kind: oldHook.kind,
+            memoizedState: oldHook.memoizedState,
+            baseState: oldHook.baseState,
+            baseQueue: oldHook.baseQueue,
+            readThrough: oldHook.readThrough,
+            queue: oldHook.queue,
+            next: null,
+          };
 
     appendHook(hook);
 
-    processHookQueue(requireRenderingRoot(), fiber, hook);
+    if (hook.baseQueue !== null || hook.queue.pending !== null) {
+      processHookQueue(requireRenderingRoot(), fiber, hook);
+    }
 
     return hook;
   }
@@ -5939,13 +5949,34 @@ export function createRenderer<Container, Instance, TextInstance>(
         }
         owner.retryQueueReads = undefined;
       }
+      let hidden: boolean | undefined;
       for (let hook = owner.memoizedState; hook !== null; hook = hook.next) {
-        commitLiveHookInstance(root, owner, hook);
+        if (hook.kind === StateHook) {
+          const queued = hook as QueuedHook;
+          const queue = queued.queue;
+          if (queue.pending !== null) {
+            acknowledgeQueue(queue, queued.readThrough);
+          }
+          if (
+            queue.transitionLanes !== NoLanes &&
+            queued.baseQueue === null &&
+            queue.pending === null
+          ) {
+            queue.transitionLanes = NoLanes;
+          }
+          continue;
+        }
+        hidden = commitLiveHookInstance(root, owner, hook, hidden);
       }
     }
   }
 
-  function commitLiveHookInstance(root: R, owner: F, hook: Hook): void {
+  function commitLiveHookInstance(
+    root: R,
+    owner: F,
+    hook: Hook,
+    hidden: boolean | undefined,
+  ): boolean | undefined {
     if (isQueuedHook(hook)) {
       if (hook.queue.pending !== null)
         acknowledgeQueue(hook.queue, hook.readThrough);
@@ -5964,8 +5995,10 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
     const instance = liveHookInstance(hook);
     if (instance !== null) {
-      instance.live = !isCommittedHidden(root, owner);
+      hidden ??= isCommittedHidden(root, owner);
+      instance.live = !hidden;
     }
+    return hidden;
   }
 
   // Bailed-out (cloned) fibers share their hook state objects with the last

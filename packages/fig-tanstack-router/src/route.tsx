@@ -182,6 +182,9 @@ function bindRouteApi<TId extends string, TFullPath extends string>(
   getId: () => TId,
   useFullPath: () => TFullPath,
 ): RouteApiMethods<TId, TFullPath> {
+  const matchHook = (
+    key: "context" | "loaderDeps" | "params" | "search" | null,
+  ) => ((options?: never) => useMatchValue(getId(), options, key)) as never;
   return {
     Link: (props) =>
       createElement(Link, {
@@ -190,14 +193,12 @@ function bindRouteApi<TId extends string, TFullPath extends string>(
       } as never),
     notFound: (options) =>
       createNotFound({ routeId: getId(), ...options } as never),
-    useLoaderDeps: (options) =>
-      useMatchValue(getId(), options, "loaderDeps") as never,
-    useMatch: (options) => useMatchValue(getId(), options, null) as never,
+    useLoaderDeps: matchHook("loaderDeps"),
+    useMatch: matchHook(null),
     useNavigate: () => useNavigateFrom(useFullPath()) as never,
-    useParams: (options) => useMatchValue(getId(), options, "params") as never,
-    useRouteContext: (options) =>
-      useMatchValue(getId(), options, "context") as never,
-    useSearch: (options) => useMatchValue(getId(), options, "search") as never,
+    useParams: matchHook("params"),
+    useRouteContext: matchHook("context"),
+    useSearch: matchHook("search"),
   };
 }
 

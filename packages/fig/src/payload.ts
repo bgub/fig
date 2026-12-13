@@ -18,6 +18,7 @@ import {
   ViewTransition,
 } from "./element.ts";
 import { readPromise } from "./hooks.ts";
+import { resolveHostMix } from "./mixin.ts";
 import {
   createPayloadClientReferenceResolver,
   type PayloadClientReference,
@@ -528,14 +529,42 @@ class PayloadDecoder {
           );
         }
         const type = this.decodeElementType(model.type);
-        const props = this.decodeModel(model.props) as Props & {
-          key?: Key | null;
+        const decodedProps = this.decodeModel(model.props) as
+          | (Props & { key?: Key | null })
+          | null
+          | undefined;
+        // Only shared/referenced prop objects need cloning so delivery gates
+        // key each element's own props object; ordinary `$fig: "object"`
+        // records without an `id` are already freshly owned by this element.
+        const isShared =
+          model.props !== null &&
+          typeof model.props === "object" &&
+          "$fig" in model.props &&
+          (model.props.$fig === "ref" ||
+            (model.props.$fig === "object" && model.props.id !== undefined));
+        let key = model.key;
+        let props: Props;
+        if (decodedProps == null) {
+          props = {};
+        } else if (
+          Object.prototype.propertyIsEnumerable.call(decodedProps, "key")
+        ) {
+          const { key: propsKey, ...rest } = decodedProps;
+          if (key === null && propsKey !== undefined) key = propsKey;
+          props = rest;
+        } else {
+          props = isShared ? { ...decodedProps } : decodedProps;
+        }
+        if ("mix" in props && typeof type === "string") {
+          props = resolveHostMix(type, props);
+        }
+        const element = {
+          $$typeof: FigElementSymbol,
+          type,
+          key,
+          props,
         };
-        if (model.key !== null) props.key = model.key;
-        const element = createElement(type, props);
-        // createElement copies props, so the gate keys the element's own
-        // props object — the one the component will receive.
-        this.attachElementDelivery(model.type, element.props);
+        this.attachElementDelivery(model.type, props);
         return element;
       }
       case "client": {

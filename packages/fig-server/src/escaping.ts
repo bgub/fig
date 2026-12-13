@@ -1,31 +1,48 @@
-const attributeEscapePattern = /[&"<>]/;
-const attributeEscapePatternGlobal = /[&"<>]/g;
-const textEscapePattern = /[&<>]/;
-const textEscapePatternGlobal = /[&<>]/g;
-
 /** Escape text. */
 export function escapeText(value: string): string {
-  if (!textEscapePattern.test(value)) return value;
-  return value.replace(textEscapePatternGlobal, escapeTextCharacter);
+  const length = value.length;
+  let lastIndex = 0;
+  let escaped = "";
+
+  for (let index = 0; index < length; index += 1) {
+    const code = value.charCodeAt(index);
+    let replacement: string;
+    if (code === 38) replacement = "&amp;";
+    else if (code === 60) replacement = "&lt;";
+    else if (code === 62) replacement = "&gt;";
+    else continue;
+
+    if (lastIndex !== index) escaped += value.slice(lastIndex, index);
+    escaped += replacement;
+    lastIndex = index + 1;
+  }
+
+  if (lastIndex === 0) return value;
+  return lastIndex === length ? escaped : escaped + value.slice(lastIndex);
 }
 
 /** Escape attribute. */
 export function escapeAttribute(value: string): string {
-  if (!attributeEscapePattern.test(value)) return value;
-  return value.replace(attributeEscapePatternGlobal, escapeAttributeCharacter);
-}
+  const length = value.length;
+  let lastIndex = 0;
+  let escaped = "";
 
-function escapeAttributeCharacter(character: string): string {
-  if (character === "&") return "&amp;";
-  if (character === '"') return "&quot;";
-  if (character === "<") return "&lt;";
-  return "&gt;";
-}
+  for (let index = 0; index < length; index += 1) {
+    const code = value.charCodeAt(index);
+    let replacement: string;
+    if (code === 34) replacement = "&quot;";
+    else if (code === 38) replacement = "&amp;";
+    else if (code === 60) replacement = "&lt;";
+    else if (code === 62) replacement = "&gt;";
+    else continue;
 
-function escapeTextCharacter(character: string): string {
-  if (character === "&") return "&amp;";
-  if (character === "<") return "&lt;";
-  return "&gt;";
+    if (lastIndex !== index) escaped += value.slice(lastIndex, index);
+    escaped += replacement;
+    lastIndex = index + 1;
+  }
+
+  if (lastIndex === 0) return value;
+  return lastIndex === length ? escaped : escaped + value.slice(lastIndex);
 }
 
 // Script elements are raw-text elements: HTML entities are not decoded in
