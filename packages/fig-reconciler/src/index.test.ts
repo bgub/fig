@@ -3760,13 +3760,15 @@ describe("reconciler", () => {
       onUncaughtError: (error) => uncaught.push(error),
     });
 
+    const removerSignals: AbortSignal[] = [];
     const deletedSignals: AbortSignal[] = [];
     const hiddenSignals: AbortSignal[] = [];
     let setShowDeleted!: (show: boolean) => void;
     let setActivityMode!: (mode: "visible" | "hidden") => void;
 
     function Remover() {
-      useReactive(() => {
+      useReactive((signal) => {
+        removerSignals.push(signal);
         flushSync(() => {
           setShowDeleted(false);
           setActivityMode("hidden");
@@ -3811,7 +3813,7 @@ describe("reconciler", () => {
     expect(hiddenSignals).toEqual([]);
 
     // Revealing the hidden Activity runs its deferred effect cleanly, and
-    // unmounting the root aborts every signal with no leaks.
+    // unmounting the root aborts every signal (including Remover's) with no leaks.
     flushSync(() => setActivityMode("visible"));
     await waitForHostTurns();
     expect(hiddenSignals.length).toBeGreaterThan(0);
@@ -3820,6 +3822,115 @@ describe("reconciler", () => {
     root.unmount();
     expect(uncaught).toEqual([]);
     expect(deletedSignals).toEqual([]);
+    expect(removerSignals.length).toBeGreaterThan(0);
+    expect(removerSignals.every((signal) => signal.aborted)).toBe(true);
     expect(hiddenSignals.every((signal) => signal.aborted)).toBe(true);
+  });
+
+  it("does not run a replacement reactive effect when the previous abort listener unmounts the root", async () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const uncaught: unknown[] = [];
+    const root = createRoot(container, {
+      onUncaughtError: (error) => uncaught.push(error),
+    });
+
+    const runs: number[] = [];
+    const signals: AbortSignal[] = [];
+    let setDep!: (next: number) => void;
+    let unmountOnAbort = false;
+
+    function App() {
+      const [dep, set] = useState(0);
+      setDep = set;
+      useReactive(
+        (signal) => {
+          runs.push(dep);
+          signals.push(signal);
+          signal.addEventListener("abort", () => {
+            if (unmountOnAbort) {
+              unmountOnAbort = false;
+              root.unmount();
+            }
+          });
+        },
+        [dep],
+      );
+      return createElement("span", null, dep);
+    }
+
+    flushSync(() => root.render(createElement(App, null)));
+    await waitForHostTurns();
+    expect(runs).toEqual([0, 0]);
+    expect(signals.at(-1)?.aborted).toBe(false);
+
+    // Updating dep aborts the active signal; its listener synchronously
+    // unmounts the root, so the dep=1 replacement must not run or leak.
+    unmountOnAbort = true;
+    flushSync(() => setDep(1));
+    await waitForHostTurns();
+
+    expect(uncaught).toEqual([]);
+    expect(runs).toEqual([0, 0]);
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+  });
+
+  it("does not orphan sibling reactive effect controllers when an earlier effect hides and re-reveals an Activity", async () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const uncaught: unknown[] = [];
+    const root = createRoot(container, {
+      onUncaughtError: (error) => uncaught.push(error),
+    });
+
+    const togglerSignals: AbortSignal[] = [];
+    const siblingSignals: AbortSignal[] = [];
+    let setMode!: (mode: "visible" | "hidden") => void;
+    let didToggle = false;
+
+    function Toggler() {
+      useReactive((signal) => {
+        togglerSignals.push(signal);
+        if (didToggle) return;
+        didToggle = true;
+        flushSync(() => setMode("hidden"));
+        flushSync(() => setMode("visible"));
+      }, []);
+      return createElement("span", null, "T");
+    }
+
+    function Sibling() {
+      useReactive((signal) => {
+        siblingSignals.push(signal);
+      }, []);
+      return createElement("span", null, "S");
+    }
+
+    function App() {
+      const [mode, set] = useState<"visible" | "hidden">("visible");
+      setMode = set;
+      return createElement(
+        "div",
+        null,
+        createElement(Toggler, null),
+        createElement(Activity, { mode }, createElement(Sibling, null)),
+      );
+    }
+
+    flushSync(() => root.render(createElement(App, null)));
+    await waitForHostTurns();
+
+    expect(uncaught).toEqual([]);
+    expect(siblingSignals.length).toBeGreaterThan(0);
+    expect(siblingSignals.at(-1)?.aborted).toBe(false);
+    // Only the latest sibling signal should remain active while mounted.
+    expect(siblingSignals.slice(0, -1).every((signal) => signal.aborted)).toBe(
+      true,
+    );
+
+    root.unmount();
+    expect(uncaught).toEqual([]);
+    expect(togglerSignals.every((signal) => signal.aborted)).toBe(true);
+    expect(siblingSignals.every((signal) => signal.aborted)).toBe(true);
   });
 });

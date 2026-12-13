@@ -595,24 +595,25 @@ interface RetryQueueRead {
   lanes: Lanes;
 }
 
+interface EffectInstance extends RunInstance {
+  pending: Effect | null;
+  // Gates the dev-only strict re-run to once per hook lifetime so renders
+  // nested inside an effect (e.g. flushSync) cannot re-trigger the cycle.
+  strictRan?: boolean;
+}
+
 interface Effect {
   phase: EffectPhase;
   create: EffectCallback;
-  controller: AbortController | null;
   deps: DependencyList | null;
   owner: Fiber<unknown, unknown, unknown>;
-  // Carried across renders like controller; gates the dev-only strict
-  // re-run to once per hook lifetime so renders nested inside an effect
-  // (e.g. flushSync) cannot re-trigger the cycle.
-  strictRan?: boolean;
+  instance: EffectInstance;
 }
 
 type StableEventHandler = (...args: unknown[]) => unknown;
 
-interface StableEventInstance {
-  controller: AbortController | null;
+interface StableEventInstance extends RunInstance {
   handler: StableEventHandler | null;
-  live: boolean;
   stable: StableEventHandler;
 }
 
@@ -3312,19 +3313,23 @@ export function createRenderer<Container, Instance, TextInstance>(
     const oldHook = updateHook(phase) as Hook<Effect> | null;
     const nextDeps = deps ?? null;
     const previousEffect = oldHook?.memoizedState ?? null;
+    const instance: EffectInstance = previousEffect?.instance ?? {
+      controller: null,
+      live: false,
+      pending: null,
+    };
     const hasChanged =
       previousEffect === null ||
-      previousEffect.controller === null ||
-      previousEffect.controller.signal.aborted ||
+      instance.controller === null ||
+      instance.controller.signal.aborted ||
       !areHookInputsEqual(nextDeps, previousEffect.deps);
     const effect: Effect = {
       phase,
       create,
-      controller: previousEffect?.controller ?? null,
       deps: nextDeps,
       owner: fiber as Fiber<unknown, unknown, unknown>,
+      instance,
     };
-    if (__DEV__ && previousEffect?.strictRan === true) effect.strictRan = true;
     const hook = createHook(phase, effect);
 
     appendHook(hook);
@@ -6020,10 +6025,18 @@ export function createRenderer<Container, Instance, TextInstance>(
             continue;
           }
 
-          if (revealing && visible && isEffectHook(hook.kind)) {
+          if (isEffectHook(hook.kind)) {
             const effect = hook.memoizedState as Effect;
+            if (effect.instance.live !== visible) {
+              throw new Error(
+                "Fig internal parity error: an effect hook was not " +
+                  "published by the commit index.",
+              );
+            }
             if (
-              effect.controller === null &&
+              revealing &&
+              visible &&
+              effect.instance.controller === null &&
               (owner.effects === null ||
                 !owner.effects.includes(effect) ||
                 (owner.flags & effectPhaseFlag(effect.phase)) === 0)
@@ -6260,8 +6273,10 @@ export function createRenderer<Container, Instance, TextInstance>(
     walkFiberForest(node, (cursor) => {
       if (cursor.effects !== null) {
         for (const effect of cursor.effects) {
-          if (effect.phase === ReactiveEffect)
+          if (effect.phase === ReactiveEffect) {
+            effect.instance.pending = effect;
             root.pendingReactiveEffects.push(effect);
+          }
         }
         cursor.effects = null;
       }
@@ -6332,7 +6347,9 @@ export function createRenderer<Container, Instance, TextInstance>(
     root.pendingReactiveEffects = [];
 
     for (const effect of effects) {
-      if (isEffectOwnerLive(root, effect.owner as F)) runEffect(root, effect);
+      if (effect.instance.live && effect.instance.pending === effect) {
+        runEffect(root, effect);
+      }
     }
   }
 
@@ -6359,46 +6376,51 @@ export function createRenderer<Container, Instance, TextInstance>(
     return hook.kind === ExternalStoreHook;
   }
 
-  function isEffectOwnerLive(root: R, owner: F): boolean {
+  function canStartEffect(instance: EffectInstance): boolean {
     return (
-      rootOfOrNull(owner) === root &&
-      (root.hiddenStates.size === 0 ||
-        hiddenSubtreeLane(owner, DefaultLane) !== OffscreenLane)
+      instance.live && instance.pending === null && instance.controller === null
     );
   }
 
   function runEffect(root: R, effect: Effect): void {
+    const instance = effect.instance;
+    if (instance.pending === effect) instance.pending = null;
     let runStrict = false;
     if (__DEV__) {
       // Marked before create so renders nested inside the effect carry it
       // forward and never re-enter the strict cycle.
-      runStrict = !effect.strictRan;
-      effect.strictRan = true;
+      runStrict = !instance.strictRan;
+      instance.strictRan = true;
     }
-    abortEffect(effect);
+    retireRun(instance);
+    // An abort listener may unmount/hide the owner, queue a newer effect, or
+    // synchronously start a replacement controller.
+    if (!canStartEffect(instance)) return;
     let controller = new AbortController();
-    effect.controller = controller;
+    instance.controller = controller;
     // Effects run with the ambient data store set, like render and event
     // dispatch, so readDataStore can capture the owning store inside them.
     const dataStore = root.dataStore;
     try {
       dataStore.run(() => effect.create(controller.signal));
-      if (__DEV__ && runStrict) {
+      if (
+        __DEV__ &&
+        runStrict &&
+        instance.live &&
+        instance.pending === null &&
+        instance.controller === controller
+      ) {
         // Strict re-run: abort and re-invoke first-time effects so work that
         // ignores its AbortSignal surfaces in development.
-        abortEffect(effect);
-        if (
-          effect.phase === ReactiveEffect &&
-          !isEffectOwnerLive(root, effect.owner as F)
-        ) {
-          return;
-        }
+        retireRun(instance);
+        if (!canStartEffect(instance)) return;
         controller = new AbortController();
-        effect.controller = controller;
+        instance.controller = controller;
         dataStore.run(() => effect.create(controller.signal));
       }
     } catch (error) {
-      abortEffect(effect);
+      if (instance.controller === controller) instance.controller = null;
+      controller.abort();
       handleEffectError(root, effect, error);
     }
   }
@@ -6432,11 +6454,12 @@ export function createRenderer<Container, Instance, TextInstance>(
     });
   }
 
-  function liveHookInstance(hook: Hook): { live: boolean } | null {
+  function liveHookInstance(hook: Hook): RunInstance | null {
     return hook.kind === StableEventHook ||
       hook.kind === TransitionHook ||
-      hook.kind === ActionStateHook
-      ? (hook.memoizedState as { instance: { live: boolean } }).instance
+      hook.kind === ActionStateHook ||
+      isEffectHook(hook.kind)
+      ? (hook.memoizedState as { instance: RunInstance }).instance
       : null;
   }
 
@@ -6451,39 +6474,31 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function abortFiberHooks(owner: F, retirePending: boolean): void {
     for (let hook = owner.memoizedState; hook !== null; hook = hook.next) {
-      if (isEffectHook(hook.kind)) {
-        abortEffect(hook.memoizedState as Effect);
-      } else if (isExternalStoreHook(hook)) {
+      if (isExternalStoreHook(hook)) {
         unsubscribeExternalStore(hook.memoizedState);
-      } else if (isStableEventHook(hook)) {
-        const instance = hook.memoizedState.instance;
-        const controller = instance.controller;
-        instance.controller = null;
-        // Retire before invoking synchronous abort listeners: a listener may
-        // re-enter this event during unmount or hide.
-        instance.live = false;
-        controller?.abort();
-      } else if (
-        hook.kind === TransitionHook ||
-        hook.kind === ActionStateHook
+        continue;
+      }
+      const instance = liveHookInstance(hook);
+      if (instance === null) continue;
+      // Retire before invoking synchronous abort listeners: a listener may
+      // re-enter this hook during unmount or hide.
+      instance.live = false;
+      if (isEffectHook(hook.kind)) {
+        (instance as EffectInstance).pending = null;
+      }
+      if (
+        retireRun(instance) &&
+        retirePending &&
+        (hook.kind === TransitionHook || hook.kind === ActionStateHook)
       ) {
-        const state = hook.memoizedState as PendingRunState;
-        state.instance.live = false;
-        if (retireRun(state.instance) && retirePending) {
-          schedulePendingDelta(
-            owner,
-            (hook as QueuedHook<PendingRunState>).queue,
-            -1,
-            DefaultLane,
-          );
-        }
+        schedulePendingDelta(
+          owner,
+          (hook as QueuedHook<PendingRunState>).queue,
+          -1,
+          DefaultLane,
+        );
       }
     }
-  }
-
-  function abortEffect(effect: Effect): void {
-    effect.controller?.abort();
-    effect.controller = null;
   }
 
   function unsubscribeExternalStore(
