@@ -9,7 +9,11 @@ export const HydrationFlag = 1 << 2;
 export const TextContentFlag = 1 << 3;
 export const VisibilityFlag = 1 << 5;
 export const DeletionFlag = 1 << 7;
-export const EffectFlag = 1 << 9;
+export const ReactiveEffectFlag = 1 << 9;
+export const BeforeLayoutEffectFlag = 1 << 16;
+export const BeforePaintEffectFlag = 1 << 17;
+export const EffectFlag =
+  ReactiveEffectFlag | BeforeLayoutEffectFlag | BeforePaintEffectFlag;
 export const ExternalStoreFlag = 1 << 11;
 // An Assets fiber owes its renderer a committed descriptor-list diff. Asset
 // work is sparse-indexed and out-of-band, so it never enters subtreeFlags.
@@ -36,6 +40,10 @@ export const HoistedStaticFlag = 1 << 13;
 // acquires the existing instance instead of inserting it, and deletion
 // releases its managed contents without removing the singleton itself.
 export const SingletonStaticFlag = 1 << 15;
+// A dehydrated Suspense boundary (or a subtree containing one). Durable across
+// commits and bailouts so post-commit boundary collection prunes completely
+// once hydration finishes.
+export const DehydratedStaticFlag = 1 << 18;
 
 export type Flag = number;
 
@@ -54,7 +62,10 @@ const SubtreeMaskedFlags =
 // Static facts survive commits and bailouts so adopted and deleted subtrees
 // remain searchable without rebuilding their summaries.
 export const StaticFlagsMask =
-  ViewTransitionStaticFlag | HoistedStaticFlag | SingletonStaticFlag;
+  ViewTransitionStaticFlag |
+  HoistedStaticFlag |
+  SingletonStaticFlag |
+  DehydratedStaticFlag;
 
 export function childSubtreeFlags(node: {
   flags: Flag;

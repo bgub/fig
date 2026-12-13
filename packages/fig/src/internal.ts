@@ -180,5 +180,6 @@ export {
   type TransitionHandler,
   type TransitionOptions,
   type TransitionCallback,
+  type TransitionSettlement,
   type TransitionUpdate,
 } from "./transition.ts";

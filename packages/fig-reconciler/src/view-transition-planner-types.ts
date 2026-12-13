@@ -25,7 +25,6 @@ export interface ViewTransitionPlannerRoot<Container> {
   container: Container;
   renderLanes: Lanes;
   clearContainerBeforeCommit: boolean;
-  needsCommitDeletions: boolean;
   attempt: { readonly commitIndex: readonly ViewTransitionPlannerFiber[] };
 }
 
