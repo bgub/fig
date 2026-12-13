@@ -2,8 +2,8 @@
 import { type FigNode, useState } from "@bgub/fig";
 import { createRoot, type FigRoot, flushSync, on } from "@bgub/fig-dom";
 import { act } from "@bgub/fig-dom/test-utils";
-import { afterEach, describe, expect, it } from "vitest";
-import { useCombobox } from "./combobox.tsx";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Combobox, useCombobox } from "./combobox.tsx";
 
 const roots: FigRoot[] = [];
 
@@ -646,4 +646,117 @@ it("keeps filtered selections and cancels a multiple toggle and query clear toge
   expect(values()).toEqual(["banana"]);
   await act(() => form.reset());
   expect(values()).toEqual(["apple"]);
+});
+
+it("respects disabled, readOnly, and fieldset disabled in multiple mode and keeps remove() fresh", async () => {
+  let setFlags = (_next: {
+    disabled?: boolean;
+    readOnly?: boolean;
+    fieldsetDisabled?: boolean;
+  }) => {};
+  let capturedRemove: ((item: string) => void) | undefined;
+  function Multi() {
+    const [flags, set] = useState<{
+      disabled?: boolean;
+      readOnly?: boolean;
+      fieldsetDisabled?: boolean;
+    }>({});
+    setFlags = set;
+    const combo = useCombobox<string>({
+      multiple: true,
+      defaultValue: ["apple", "banana"],
+      open: true,
+      disabled: flags.disabled,
+      readOnly: flags.readOnly,
+    });
+    if (!flags.disabled && !flags.readOnly && !flags.fieldsetDisabled) {
+      capturedRemove = (item) => combo.remove(item);
+    }
+    return (
+      <fieldset disabled={flags.fieldsetDisabled}>
+        <input aria-label="Fruit" data-input="" mix={combo.input()} />
+        <div mix={combo.popup()}>
+          <div mix={combo.option("apple")}>Apple</div>
+          <div mix={combo.option("banana")}>Banana</div>
+          <div mix={combo.option("cherry")}>Cherry</div>
+        </div>
+        <output>{combo.value.join(",")}</output>
+      </fieldset>
+    );
+  }
+  const host = await render(<Multi />);
+  const output = () => required(host, "output").textContent;
+  const input = requiredInput(host);
+  const [, , cherry] = options(host);
+
+  await act(() => setFlags({ disabled: true }));
+  await act(() => capturedRemove!("apple"));
+  await act(() => cherry!.click());
+  expect(output()).toBe("apple,banana");
+
+  await act(() => setFlags({ readOnly: true }));
+  await act(() => capturedRemove!("apple"));
+  await act(() => cherry!.click());
+  expect(output()).toBe("apple,banana");
+
+  // happy-dom does not implement inherited fieldset :disabled matching.
+  const origMatches = input.matches.bind(input);
+  let fieldsetMatches = true;
+  const matchesSpy = vi
+    .spyOn(input, "matches")
+    .mockImplementation(
+      (selector) =>
+        (fieldsetMatches && selector === ":disabled") || origMatches(selector),
+    );
+  await act(() => setFlags({ fieldsetDisabled: true }));
+  await act(() => capturedRemove!("apple"));
+  await act(() => cherry!.click());
+  expect(output()).toBe("apple,banana");
+
+  fieldsetMatches = false;
+  matchesSpy.mockRestore();
+  await act(() => setFlags({}));
+  await act(() => capturedRemove!("apple"));
+  expect(output()).toBe("banana");
+});
+
+it("supports inline multiple mode and <Combobox multiple> component form", async () => {
+  const host = await render(
+    <form>
+      <Combobox multiple inline open name="tag" defaultValue={["red"]}>
+        {(combo) => (
+          <>
+            <input aria-label="Tags" data-input="" mix={combo.input()} />
+            <div mix={combo.popup()}>
+              {["red", "ripe", "green"]
+                .filter((tag) => tag.startsWith(combo.inputValue))
+                .map((tag) => (
+                  <div key={tag} mix={combo.option(tag)}>
+                    {tag}
+                  </div>
+                ))}
+            </div>
+            {combo.value.map((tag) => (
+              <input key={tag} mix={combo.hiddenInput(tag)} />
+            ))}
+          </>
+        )}
+      </Combobox>
+    </form>,
+  );
+  const form = host.querySelector("form")!;
+  const input = requiredInput(host);
+  const popup = required(host, '[role="listbox"]');
+  expect(popup.hasAttribute("popover")).toBe(false);
+  expect(popup.hidden).toBe(false);
+  expect(popup.getAttribute("aria-multiselectable")).toBe("true");
+
+  await type(input, "gr");
+  await keydown(input, "ArrowDown");
+  await keydown(input, "Enter");
+  expect(input.value).toBe("");
+  expect(new FormData(form).getAll("tag")).toEqual(["red", "green"]);
+
+  await act(() => form.reset());
+  expect(new FormData(form).getAll("tag")).toEqual(["red"]);
 });

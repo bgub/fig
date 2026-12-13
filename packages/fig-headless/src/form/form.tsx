@@ -2,13 +2,14 @@ import {
   createMixin,
   type FigNode,
   type MixinDescriptor,
+  useMemo,
   useStableEvent,
   useState,
 } from "@bgub/fig";
 import { on } from "@bgub/fig-dom";
 import type { FieldParts } from "../field/field.tsx";
-import { bindPart } from "../internal/parts.ts";
 import { expectHost } from "../internal/diagnostics.ts";
+import { bindPart } from "../internal/parts.ts";
 
 declare const __FIG_DEV__: boolean | undefined;
 const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
@@ -33,28 +34,25 @@ export interface FormProps extends FormOptions {
   children: (form: FormParts) => FigNode;
 }
 
+interface FormHandlers {
+  readonly bind: (node: HTMLElement, signal: AbortSignal) => void;
+  readonly reset: (event: Event) => void;
+  readonly submit: (event: SubmitEvent) => void;
+}
+
 const formRoot = /* @__PURE__ */ createMixin(
-  (context, run: (event: SubmitEvent | null) => Promise<void>) => {
+  (context, handlers: FormHandlers) => {
     if (__DEV__) expectHost(context, "form root", "form");
     return {
       novalidate: true,
-      bind: bindPart(context, run, (node, signal) => {
-        node.addEventListener("input", () => void run(null), {
-          capture: true,
-          signal,
-        });
-      }),
+      bind: bindPart(context, handlers.bind, handlers.bind),
       mix: [
         on("submit", (event) => {
           if (event.defaultPrevented) return;
           event.preventDefault();
-          void run(event);
+          handlers.submit(event);
         }),
-        on("reset", (event) => {
-          queueMicrotask(() => {
-            if (!event.defaultPrevented) void run(null);
-          });
-        }),
+        on("reset", (event) => handlers.reset(event)),
       ],
     };
   },
@@ -63,6 +61,7 @@ const formRoot = /* @__PURE__ */ createMixin(
 export function useForm(options: FormOptions): FormParts {
   const [submitting, setSubmitting] = useState(false);
   const [validationMessage, setMessage] = useState<string | null>(null);
+  const tracker = useMemo(() => ({ sequence: 0 }), []);
   const run = useStableEvent(
     async (event: SubmitEvent | null, signal: AbortSignal) => {
       if (signal.aborted) return;
@@ -75,22 +74,32 @@ export function useForm(options: FormOptions): FormParts {
       setSubmitting(true);
       try {
         // Capture the submitter before a pending render disables its button.
-        const data = new FormData(form, event?.submitter ?? undefined);
-        const fields = options.fields ?? [];
-        const valid = await Promise.all(
-          fields.map((field) => field.validate()),
-        );
-        if (signal.aborted || !form.isConnected) return;
-        const first = valid.indexOf(false);
-        if (first !== -1) {
-          fields[first]!.focus();
-          return;
+        const submitter = event?.submitter ?? undefined;
+        const data = new FormData(form, submitter);
+        const skipValidation =
+          (submitter instanceof HTMLButtonElement ||
+            submitter instanceof HTMLInputElement) &&
+          submitter.formNoValidate;
+        if (!skipValidation) {
+          const fields = options.fields ?? [];
+          const valid = await Promise.all(
+            fields.map((field) => field.validate(signal)),
+          );
+          if (signal.aborted || !form.isConnected) return;
+          const first = valid.indexOf(false);
+          if (first !== -1) {
+            fields[first]!.focus();
+            return;
+          }
+          if (!form.reportValidity()) return;
+          const message = await options.validate?.(data, signal);
+          if (signal.aborted || !form.isConnected) return;
+          if (message) {
+            setMessage(message);
+            return;
+          }
         }
-        if (!form.reportValidity()) return;
-        const message = await options.validate?.(data, signal);
-        if (signal.aborted || !form.isConnected) return;
-        if (message) setMessage(message);
-        else await options.onSubmit(data, signal);
+        await options.onSubmit(data, signal);
       } catch (error) {
         if (!signal.aborted)
           setMessage(
@@ -103,7 +112,34 @@ export function useForm(options: FormOptions): FormParts {
       }
     },
   );
-  return { submitting, validationMessage, root: () => formRoot(run) };
+  const bind = useMemo(() => {
+    const signals = new WeakSet<AbortSignal>();
+    const cancel = () => {
+      tracker.sequence++;
+      void run(null);
+    };
+    return (node: HTMLElement, signal: AbortSignal) => {
+      if (signals.has(signal)) return;
+      signals.add(signal);
+      node.addEventListener("input", cancel, { capture: true, signal });
+    };
+  }, []);
+  const handlers: FormHandlers = {
+    bind,
+    submit(event) {
+      tracker.sequence++;
+      void run(event);
+    },
+    reset(event) {
+      const token = ++tracker.sequence;
+      queueMicrotask(() => {
+        if (!event.defaultPrevented && tracker.sequence === token) {
+          void run(null);
+        }
+      });
+    },
+  };
+  return { submitting, validationMessage, root: () => formRoot(handlers) };
 }
 
 export function Form(props: FormProps): FigNode {

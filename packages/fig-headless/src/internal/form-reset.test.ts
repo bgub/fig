@@ -91,3 +91,18 @@ it("observes cancellation by later native reset listeners", async () => {
   expect(reset).not.toHaveBeenCalled();
   lifetime.abort();
 });
+
+it("falls back to closest form for non-form-associated elements", async () => {
+  const form = document.createElement("form");
+  const trigger = document.createElement("div");
+  form.append(trigger);
+  document.body.append(form);
+  const reset = vi.fn();
+  const registry = createFormReset(reset);
+  const lifetime = new AbortController();
+  registry.bind(trigger, lifetime.signal);
+  form.reset();
+  await Promise.resolve();
+  expect(reset).toHaveBeenCalledOnce();
+  lifetime.abort();
+});

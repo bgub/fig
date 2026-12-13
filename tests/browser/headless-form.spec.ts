@@ -107,3 +107,59 @@ test("multiple choice popups preserve focus and submit each selected value", asy
   await expect(page.locator("output")).toHaveText("count=0.2");
   expect(errors()).toEqual([]);
 });
+
+test("number field preserves decimal and negative typing and clears badInput", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const price = page.getByRole("spinbutton", { name: "Price" });
+  await price.click();
+  await price.pressSequentially("0.05");
+  await expect(price).toHaveValue("0.05");
+  await expect(page.locator("[data-price-value]")).toHaveText("0.05");
+  // No spurious null emitted when typing "."
+  await expect(page.locator("[data-price-log]")).not.toContainText("null");
+
+  await price.selectText();
+  await price.pressSequentially("1.05");
+  await expect(price).toHaveValue("1.05");
+  await expect(page.locator("[data-price-value]")).toHaveText("1.05");
+
+  await price.selectText();
+  await price.pressSequentially("-5");
+  await expect(price).toHaveValue("-5");
+  await expect(page.locator("[data-price-value]")).toHaveText("-5");
+
+  await price.selectText();
+  await price.pressSequentially("-.5");
+  await expect(price).toHaveValue("-.5");
+  await expect(page.locator("[data-price-value]")).toHaveText("-0.5");
+  // Blur canonicalizes "-.5" to "-0.5".
+  await price.blur();
+  await expect(price).toHaveValue("-0.5");
+
+  // Unparseable badInput blocks submit via native constraint validation, and setValue(null) clears it
+  // both when owner had a prior number ("1e") and when owner is already null ("-").
+  const bad = page.getByRole("spinbutton", { name: "Bad Input" });
+  const isBadInput = () =>
+    bad.evaluate((el: HTMLInputElement) => el.validity.badInput);
+  await bad.click();
+  await bad.pressSequentially("1e");
+  await expect.poll(isBadInput).toBe(true);
+  await page.getByRole("button", { name: "Submit Bad" }).click();
+  await expect(bad).toHaveAttribute("aria-invalid", "true");
+  await expect(page.locator("[data-bad-error]")).toBeVisible();
+  await expect.poll(isBadInput).toBe(true);
+  await page.getByRole("button", { name: "Clear Bad" }).click();
+  await expect.poll(isBadInput).toBe(false);
+  await expect(bad).toHaveValue("");
+
+  // Now owner.current() is already null; typing "-" sets badInput while node.value is "".
+  await bad.click();
+  await bad.pressSequentially("-");
+  await expect.poll(isBadInput).toBe(true);
+  await page.getByRole("button", { name: "Clear Bad" }).click();
+  await expect.poll(isBadInput).toBe(false);
+  await expect(bad).toHaveValue("");
+  expect(errors()).toEqual([]);
+});

@@ -410,6 +410,13 @@ export function useCombobox<Value = unknown>(
     if (!accepted) return;
     if (!multiple) setOpen(false);
   });
+  const remove = useStableEvent((item: Value, _signal: AbortSignal) => {
+    if (disabled || readOnly || inputUnavailable(popup.anchor())) return;
+    selection.request(
+      (current) => current.filter((value) => !sameValue(item, value)),
+      createChangeDetails(null),
+    );
+  });
   const formReset = useMemo(
     () =>
       createFormReset(() => {
@@ -547,13 +554,7 @@ export function useCombobox<Value = unknown>(
       value: values,
       hiddenInput: (item) =>
         comboboxHiddenInputMixin(state, getFormValue(item)),
-      remove: (item) => {
-        if (disabled || readOnly || inputUnavailable(popup.anchor())) return;
-        selection.request(
-          (current) => current.filter((value) => !sameValue(item, value)),
-          createChangeDetails(null),
-        );
-      },
+      remove,
     };
   return {
     ...parts,

@@ -51,7 +51,7 @@ export interface FieldParts {
   readonly invalid: boolean;
   readonly validating: boolean;
   readonly validationMessage: string | null;
-  validate(): Promise<boolean>;
+  validate(signal?: AbortSignal): Promise<boolean>;
   clearValidation(): void;
   focus(): void;
   /** Applies to the caller's own control: an input, select, or widget part. */
@@ -69,7 +69,11 @@ export interface FieldProps extends FieldOptions {
 
 interface FieldState {
   readonly validationMode: FieldOptions["validationMode"];
-  readonly check: (validate: boolean) => Promise<boolean>;
+  readonly check: (
+    validate: boolean,
+    externalSignal?: AbortSignal,
+  ) => Promise<boolean>;
+  readonly onInput: (event: Event) => void;
   readonly controlId: string;
   readonly disabled: boolean;
   readonly invalid: boolean;
@@ -130,11 +134,10 @@ const fieldControlMixin = /* @__PURE__ */ createMixin(
       ...label.props,
       "aria-invalid": state.invalid ? "true" : undefined,
       mix: [
-        on("input", () => {
-          void state.check(state.validationMode === "onChange");
-        }),
+        on("input", (event) => state.onInput(event)),
         on("blur", () => {
-          if (state.validationMode === "onBlur") void state.check(true);
+          if (state.validationMode === "onBlur")
+            void state.check(true, undefined);
         }),
       ],
       bind: bindPart(context, state.bind, (node, signal) =>
@@ -183,10 +186,32 @@ export function useField(options: FieldOptions = {}): FieldParts {
   const invalid = options.invalid === true || validationMessage !== null;
   const control = () =>
     parts.items().find((part) => part.value.kind === "control")?.node;
+  const tracker = useMemo(
+    () => ({
+      pending: undefined as
+        | {
+            readonly event: Event;
+            readonly previousSnapshot: string | null;
+            readonly token: number;
+            readonly validate: boolean;
+          }
+        | undefined,
+      snapshot: null as string | null,
+      token: 0,
+    }),
+    [],
+  );
   const check = useStableEvent(
-    async (validate: boolean, signal: AbortSignal) => {
+    async (
+      validate: boolean,
+      externalSignal: AbortSignal | undefined,
+      ownSignal: AbortSignal,
+    ) => {
+      tracker.token++;
+      tracker.pending = undefined;
       const node = control();
-      if (signal.aborted) return false;
+      tracker.snapshot = controlSnapshot(node);
+      if (ownSignal.aborted || externalSignal?.aborted) return false;
       setValidating(false);
       setMessage(null);
       if (!validate || !node || node.matches(":disabled")) return true;
@@ -206,15 +231,29 @@ export function useField(options: FieldOptions = {}): FieldParts {
       }
       if (!options.validate) return true;
       const value = node.value;
+      const controller = externalSignal ? new AbortController() : undefined;
+      const onExternalAbort = () => {
+        controller!.abort();
+        if (!ownSignal.aborted) setValidating(false);
+      };
+      if (controller) {
+        ownSignal.addEventListener("abort", () => controller.abort(), {
+          once: true,
+        });
+        externalSignal!.addEventListener("abort", onExternalAbort, {
+          once: true,
+        });
+      }
+      const activeSignal = controller?.signal ?? ownSignal;
       setValidating(true);
       try {
-        const message = await options.validate(value, node, signal);
-        if (signal.aborted || node !== control() || node.value !== value)
+        const message = await options.validate(value, node, activeSignal);
+        if (activeSignal.aborted || node !== control() || node.value !== value)
           return false;
         setMessage(message || null);
         return !message;
       } catch (error) {
-        if (!signal.aborted)
+        if (!activeSignal.aborted)
           setMessage(
             error instanceof Error
               ? error.message || "Validation failed"
@@ -222,14 +261,35 @@ export function useField(options: FieldOptions = {}): FieldParts {
           );
         return false;
       } finally {
-        if (!signal.aborted) setValidating(false);
+        externalSignal?.removeEventListener("abort", onExternalAbort);
+        if (!ownSignal.aborted) setValidating(false);
       }
     },
   );
+  const onInput = useStableEvent((event: Event) => {
+    const previousSnapshot =
+      tracker.pending !== undefined
+        ? tracker.pending.previousSnapshot
+        : tracker.snapshot;
+    tracker.pending = {
+      event,
+      previousSnapshot,
+      token: ++tracker.token,
+      validate: options.validationMode === "onChange",
+    };
+    requestReconcile();
+  });
   const clearValidation = () => {
-    void check(false);
+    void check(false, undefined);
   };
-  const reset = useMemo(() => createFormReset(clearValidation), []);
+  const reset = useMemo(
+    () =>
+      createFormReset(clearValidation, () => {
+        const token = ++tracker.token;
+        return () => tracker.token === token;
+      }),
+    [],
+  );
   const focus = useStableEvent(() => control()?.focus());
 
   useBeforePaint(() => {
@@ -263,19 +323,43 @@ export function useField(options: FieldOptions = {}): FieldParts {
       assertSinglePart(controls, "field control");
       assertSinglePart(labels, "field label");
     }
-    const control = controls.at(-1);
-    if (control === undefined) return;
-    const node = control.node;
+    const controlEntry = controls.at(-1);
+    if (controlEntry === undefined) {
+      tracker.pending = undefined;
+      tracker.snapshot = null;
+      return;
+    }
+    const node = controlEntry.node;
+    const pending = tracker.pending;
+    if (pending !== undefined) {
+      tracker.pending = undefined;
+      queueMicrotask(() => {
+        if (tracker.token !== pending.token) return;
+        const current = control();
+        const nextSnapshot = controlSnapshot(current);
+        if (
+          pending.event.defaultPrevented ||
+          (nextSnapshot !== null && nextSnapshot === pending.previousSnapshot)
+        ) {
+          tracker.snapshot = nextSnapshot;
+          return;
+        }
+        tracker.snapshot = nextSnapshot;
+        void check(pending.validate, undefined);
+      });
+    } else {
+      tracker.snapshot = controlSnapshot(node);
+    }
     const label = labels.at(-1);
     label?.value.control.sync(label.node, node.id);
-    control.value.label.sync(node, label?.node.id);
+    controlEntry.value.label.sync(node, label?.node.id);
     if (__DEV__) assertControlLabel(node);
     descriptions.sort(compareMessageOrder);
     errors.sort(compareMessageOrder);
     if (__DEV__)
       assertUniqueIds([...descriptions, ...errors], "field messages");
     const described = uniqueReferences([
-      ...(control.value.describedBy?.split(/\s+/) ?? []),
+      ...(controlEntry.value.describedBy?.split(/\s+/) ?? []),
       ...descriptions.map((description) => description.id),
       ...(invalid ? errors.map((error) => error.id) : []),
     ]).join(" ");
@@ -299,6 +383,7 @@ export function useField(options: FieldOptions = {}): FieldParts {
     invalid,
     labelId,
     check,
+    onInput,
     validationMode: options.validationMode,
     bind,
     required,
@@ -308,7 +393,7 @@ export function useField(options: FieldOptions = {}): FieldParts {
     invalid,
     validating,
     validationMessage,
-    validate: () => check(true),
+    validate: (signal?: AbortSignal) => check(true, signal),
     clearValidation,
     focus,
     control: () => fieldControlMixin(state),
@@ -321,6 +406,16 @@ export function useField(options: FieldOptions = {}): FieldParts {
       fieldMessageMixin(state, { id: idFor(key, "error"), kind: "error" }),
     label: () => fieldLabelMixin(state),
   };
+}
+
+function controlSnapshot(node: HTMLElement | undefined): string | null {
+  if (node instanceof HTMLInputElement)
+    return `${node.value}\0${node.checked}\0${node.validity.badInput}`;
+  if (node instanceof HTMLTextAreaElement)
+    return `${node.value}\0${node.validity.badInput}`;
+  if (node instanceof HTMLSelectElement)
+    return [...node.selectedOptions].map((option) => option.index).join(",");
+  return null;
 }
 
 // Stable registrations outlive keyed moves. Read order after DOM placement;

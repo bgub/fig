@@ -313,6 +313,13 @@ export function useSelect<Value = unknown>(
       return;
     if (!multiple) popover.setOpen(false);
   });
+  const remove = useStableEvent((item: Value, _signal: AbortSignal) => {
+    if (disabled || readOnly || trigger.node()?.matches(":disabled")) return;
+    selection.request(
+      (current) => current.filter((value) => !sameValue(item, value)),
+      createChangeDetails(null),
+    );
+  });
   const navigation = useMemo<{ open: boolean; scrollTo?: { value: unknown } }>(
     () => ({ open: false }),
     [],
@@ -432,14 +439,7 @@ export function useSelect<Value = unknown>(
       ...parts,
       value: values,
       hiddenInput: (item) => selectHiddenInputMixin(state, getFormValue(item)),
-      remove: (item) => {
-        if (disabled || readOnly || trigger.node()?.matches(":disabled"))
-          return;
-        selection.request(
-          (current) => current.filter((value) => !sameValue(item, value)),
-          createChangeDetails(null),
-        );
-      },
+      remove,
     };
   return {
     ...parts,

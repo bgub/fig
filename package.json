@@ -74,7 +74,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "2.1 kB"
+      "limit": "2.5 kB"
     },
     {
       "path": "packages/fig-headless/dist/form.js",
@@ -90,7 +90,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "2 kB"
+      "limit": "2.4 kB"
     },
     {
       "path": "packages/fig-headless/dist/listbox.js",
