@@ -87,6 +87,8 @@ export function collectRouteAssets(
   }
 
   for (const link of manifestRoute?.preloads ?? []) {
+    // Strip Router Core 1.172+'s default fetchPriority: "low" so manifest script
+    // preloads deduplicate cleanly against route- and component-authored preloads.
     collectTag(
       {
         tag: "link",
@@ -96,6 +98,7 @@ export function collectRouteAssets(
             link,
             router.options.assetCrossOrigin,
           ),
+          fetchPriority: undefined,
           nonce,
         },
       },

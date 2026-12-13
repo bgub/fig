@@ -218,6 +218,131 @@ describe("TanStack route asset translation", () => {
     ]);
   });
 
+  it("omits default fetchPriority on manifest script preloads across module and IIFE formats", () => {
+    const router = {
+      options: { assetCrossOrigin: { script: "anonymous" } },
+    } as unknown as AnyRouter;
+
+    const moduleResult = collectRouteAssets(
+      router,
+      {
+        links: [
+          {
+            crossOrigin: "anonymous",
+            href: "/route.js",
+            rel: "modulepreload",
+          },
+        ],
+        routeId: "/route",
+      } as unknown as AnyRouteMatch,
+      {
+        routes: {
+          "/route": {
+            preloads: ["/route.js", "/manifest-only.js"],
+          },
+        },
+      },
+    );
+
+    expect(moduleResult.resources).toEqual([
+      {
+        crossorigin: "anonymous",
+        fetchpriority: undefined,
+        href: "/route.js",
+        kind: "modulepreload",
+      },
+      {
+        crossorigin: "anonymous",
+        fetchpriority: undefined,
+        href: "/route.js",
+        kind: "modulepreload",
+      },
+      {
+        crossorigin: "anonymous",
+        fetchpriority: undefined,
+        href: "/manifest-only.js",
+        kind: "modulepreload",
+      },
+    ]);
+
+    const iifeResult = collectRouteAssets(
+      router,
+      {
+        links: [
+          {
+            as: "script",
+            crossOrigin: "anonymous",
+            href: "/route.js",
+            rel: "preload",
+          },
+        ],
+        routeId: "/route",
+      } as unknown as AnyRouteMatch,
+      {
+        routes: {
+          "/route": {
+            preloads: ["/route.js", "/manifest-only.js"],
+          },
+        },
+        scriptFormat: "iife",
+      },
+    );
+
+    expect(iifeResult.resources).toMatchObject([
+      {
+        as: "script",
+        crossorigin: "anonymous",
+        fetchpriority: undefined,
+        href: "/route.js",
+        kind: "preload",
+      },
+      {
+        as: "script",
+        crossorigin: "anonymous",
+        fetchpriority: undefined,
+        href: "/route.js",
+        kind: "preload",
+      },
+      {
+        as: "script",
+        crossorigin: "anonymous",
+        fetchpriority: undefined,
+        href: "/manifest-only.js",
+        kind: "preload",
+      },
+    ]);
+  });
+
+  it("keeps conflicting authored route preloads intact for registry conflict checks", () => {
+    const router = { options: {} } as unknown as AnyRouter;
+    const result = collectRouteAssets(
+      router,
+      {
+        links: [
+          { fetchPriority: "high", href: "/route.js", rel: "modulepreload" },
+          { fetchPriority: "low", href: "/route.js", rel: "modulepreload" },
+        ],
+        routeId: "/route",
+      } as unknown as AnyRouteMatch,
+      { routes: {} },
+    );
+
+    expect(result.resources).toEqual([
+      {
+        crossorigin: undefined,
+        fetchpriority: "high",
+        href: "/route.js",
+        kind: "modulepreload",
+      },
+      {
+        crossorigin: undefined,
+        fetchpriority: "low",
+        href: "/route.js",
+        kind: "modulepreload",
+      },
+    ]);
+  });
+
   it("caches each immutable match asset plan", () => {
     const router = { isServer: true, options: {} } as unknown as AnyRouter;
     const match = { routeId: "/route" } as unknown as AnyRouteMatch;
