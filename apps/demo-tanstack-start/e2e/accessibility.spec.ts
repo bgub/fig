@@ -252,6 +252,50 @@ test("context menu supports keyboard and pointer invocation", async ({
   await expect(draft).toBeFocused();
 });
 
+test("context menu repositions on repeat right-click and dismisses cleanly", async ({
+  page,
+}) => {
+  const draft = page.getByRole("group", { name: "Draft" });
+  const menu = page.getByRole("menu", { name: "Draft options" });
+  const item = page.getByRole("menuitem", { name: "Pin draft" });
+  await draft.scrollIntoViewIfNeeded();
+  const draftBox = await draft.boundingBox();
+  if (!draftBox) throw new Error("Missing Draft bounding box");
+
+  // Open at the left side of the trigger.
+  await draft.click({ button: "right", position: { x: 20, y: 16 } });
+  await expect(menu).toBeVisible();
+  await expect(item).toBeFocused();
+  const firstBox = await menu.boundingBox();
+  if (!firstBox) throw new Error("Missing initial context menu bounding box");
+
+  // Re-right-click at a second location while already open: stays open and moves.
+  const secondX = Math.max(
+    Math.round(draftBox.width - 24),
+    Math.round(firstBox.width + 40),
+  );
+  await draft.click({
+    button: "right",
+    position: { x: Math.min(secondX, Math.round(draftBox.width - 8)), y: 16 },
+  });
+  await expect(menu).toBeVisible();
+  await expect(item).toBeFocused();
+  await expect
+    .poll(async () => (await menu.boundingBox())?.x ?? 0)
+    .toBeGreaterThan(firstBox.x + 40);
+
+  // Outside click light-dismisses the menu.
+  await page.getByRole("heading", { name: "Components" }).click();
+  await expect(menu).toBeHidden();
+
+  // Tab dismisses the menu.
+  await draft.click({ button: "right", position: { x: 20, y: 16 } });
+  await expect(menu).toBeVisible();
+  await expect(item).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(menu).toBeHidden();
+});
+
 test("command preserves the query and reports empty results", async ({
   page,
 }) => {

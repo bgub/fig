@@ -36,8 +36,38 @@ interface Point {
 }
 
 interface ContextPress {
+  readonly button: number;
+  readonly buttons: number;
   readonly controller: AbortController;
+  readonly pointerId: number;
+  readonly pointerType: string;
   event?: MouseEvent;
+}
+
+function isContextPress(event: PointerEvent): boolean {
+  return (
+    event.pointerType !== "touch" &&
+    (event.button === 2 || (event.button === 0 && event.ctrlKey))
+  );
+}
+
+function matchesPress(
+  press: ContextPress,
+  event: MouseEvent | KeyboardEvent,
+): event is MouseEvent {
+  if (!(event instanceof MouseEvent)) return false;
+  if (typeof PointerEvent !== "undefined" && event instanceof PointerEvent) {
+    if (
+      event.pointerType === "" ||
+      event.pointerType === "touch" ||
+      event.pointerType !== press.pointerType ||
+      event.pointerId !== press.pointerId
+    )
+      return false;
+  }
+  if (press.buttons !== 0 && event.buttons === 0) return false;
+  if (press.button === 2) return event.button === 2;
+  return event.button === 2 || (event.button === 0 && event.ctrlKey);
 }
 
 interface TriggerState {
@@ -71,8 +101,7 @@ const contextTriggerMixin = /* @__PURE__ */ createMixin(
           : undefined,
       mix: [
         on("pointerdown", (event, signal) => {
-          if (!disabled && event.button === 2 && event.pointerType !== "touch")
-            state.press(event, signal);
+          if (!disabled && isContextPress(event)) state.press(event, signal);
         }),
         on("contextmenu", (event) => {
           if (disabled || event.defaultPrevented) return;
@@ -106,10 +135,11 @@ export function useContextMenu<Value = unknown>(
 ): MenuParts<Value> {
   const id = useId();
   const popupId = options.id ?? `${id}-context-menu`;
-  const tracker = useMemo<{ press?: ContextPress; activation?: ChangeDetails }>(
-    () => ({}),
-    [],
-  );
+  const tracker = useMemo<{
+    activation?: ChangeDetails;
+    deferred?: AbortController;
+    press?: ContextPress;
+  }>(() => ({}), []);
   const positioner = useMemo(createContextPositioner, []);
   const [point, setPoint] = useState<Point | null>(null);
   const menu = useMenu<Value>({
@@ -137,41 +167,82 @@ export function useContextMenu<Value = unknown>(
     }
   });
 
+  function scheduleOpen(
+    event: MouseEvent,
+    owner: Document,
+    lifetime: AbortSignal,
+  ) {
+    tracker.deferred?.abort();
+    if (lifetime.aborted) return;
+    const deferred = new AbortController();
+    tracker.deferred = deferred;
+    const signal = AbortSignal.any([lifetime, deferred.signal]);
+    const cancel = () => deferred.abort();
+    const timer = setTimeout(() => {
+      if (signal.aborted) return;
+      cancel();
+      openAt(event);
+    }, 0);
+    onAbort(signal, () => {
+      clearTimeout(timer);
+      if (tracker.deferred === deferred) tracker.deferred = undefined;
+    });
+    owner.addEventListener("pointerdown", cancel, { capture: true, signal });
+    owner.defaultView?.addEventListener("blur", cancel, { signal });
+  }
+
   // Some engines fire contextmenu before pointerup. An auto popover opened
-  // mid-press would be dismissed by the very release that opened it.
-  function startPress({ pointerId }: PointerEvent, lifetime: AbortSignal) {
-    const owner = controller.triggerNode()?.ownerDocument;
-    if (!owner) return;
-    const press: ContextPress = { controller: new AbortController() };
+  // mid-press or during pointerup capture can be dismissed by the very release
+  // that opened it; wait for the macrotask after pointerup so native light
+  // dismiss settles before opening.
+  function startPress(event: PointerEvent, lifetime: AbortSignal) {
+    tracker.press?.controller.abort();
+    tracker.deferred?.abort();
+    const doc = controller.triggerNode()?.ownerDocument;
+    if (!doc) return;
+    const press: ContextPress = {
+      button: event.button,
+      buttons: event.buttons,
+      controller: new AbortController(),
+      pointerId: event.pointerId,
+      pointerType: event.pointerType,
+    };
     tracker.press = press;
     const signal = AbortSignal.any([lifetime, press.controller.signal]);
     const cancel = () => press.controller.abort();
     onAbort(signal, () => {
       if (tracker.press === press) tracker.press = undefined;
     });
-    function finish(event: PointerEvent) {
-      if (event.pointerId !== pointerId) return;
+    const finish = (end: PointerEvent) => {
+      if (end.pointerId !== press.pointerId) return;
+      const contextEvent = end.type === "pointerup" ? press.event : undefined;
       cancel();
-      if (event.type === "pointerup" && press.event) openAt(press.event);
-    }
-    owner.addEventListener("pointerup", finish, { capture: true, signal });
-    owner.addEventListener("pointercancel", finish, { capture: true, signal });
-    owner.defaultView?.addEventListener("blur", cancel, { signal });
+      if (contextEvent) scheduleOpen(contextEvent, doc, lifetime);
+    };
+    doc.addEventListener("pointerup", finish, { capture: true, signal });
+    doc.addEventListener("pointercancel", finish, { capture: true, signal });
+    doc.defaultView?.addEventListener("blur", cancel, { signal });
   }
 
   function show(event: MouseEvent | KeyboardEvent) {
-    if (controller.triggerNode()?.matches(":disabled")) return;
+    const trigger = controller.triggerNode();
+    if (!trigger || trigger.matches(":disabled")) return;
     event.preventDefault();
-    if (tracker.press && event instanceof MouseEvent) {
+    if (tracker.press && matchesPress(tracker.press, event)) {
       tracker.press.event = event;
       return;
     }
     tracker.press?.controller.abort();
+    tracker.deferred?.abort();
     openAt(event);
   }
 
   useBeforePaint((signal) => {
-    onAbort(signal, positioner.stop);
+    onAbort(signal, () => {
+      positioner.stop();
+      tracker.press?.controller.abort();
+      tracker.deferred?.abort();
+    });
   }, []);
   useBeforePaint(() => {
     positioner.sync(
