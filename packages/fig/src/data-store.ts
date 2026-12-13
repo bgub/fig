@@ -696,8 +696,8 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
         );
       }
 
-      const entry = this.entryFor(resource, args, true);
-      // Reentrant key() or onEntryChange callbacks inside entryFor may have
+      const entry = this.entryFor(resource, args, true, until);
+      // Reentrant onEntryChange callbacks inside entryFor may have
       // synchronously retired `until` or disposed the store.
       if (until !== undefined) {
         try {
@@ -707,6 +707,9 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
             this.entries.get(entry.canonicalKey) === entry &&
             entry.status === "pending" &&
             entry.pending === null &&
+            entry.seed === null &&
+            !entry.transferred &&
+            entry.parkedLoad === null &&
             !isHeld(entry) &&
             entry.preloadTimer === null
           ) {
@@ -867,6 +870,7 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
     resource: DataResource<TArgs, TValue>,
     args: TArgs,
     create: true,
+    until?: AbortSignal,
   ): Entry<Owner, Lane>;
   private entryFor<TArgs extends unknown[], TValue>(
     resource: DataResource<TArgs, TValue>,
@@ -877,8 +881,10 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
     resource: DataResource<TArgs, TValue>,
     args: TArgs,
     create: boolean,
+    until?: AbortSignal,
   ): Entry<Owner, Lane> | null {
     const normalized = normalizeKey(resource.key(...args));
+    until?.throwIfAborted();
     // The fingerprint feeds only the dev drift diagnostics below, so
     // production never pays for encoding the args on every read.
     const fingerprint = __DEV__ ? fingerprintFor(resource, args) : null;
@@ -1203,33 +1209,34 @@ class DefaultDataStore<Owner extends object, Lane> implements DataStore<
         // values can still participate in equality without being loaded.
         const hasTransferForm =
           entry.transferred && typeof source.resource.transfer === "function";
-        const previousPending = entry.pending;
-        const previousValue = entry.value;
-        if (
-          !hasTransferForm &&
-          entryHasValue(entry) &&
-          equals(previousValue, value)
-        ) {
-          // Revalidate after custom `equals`: it may synchronously stop the
-          // watch, dispose the store, hydrate another value, or start a refresh.
+        if (!hasTransferForm && entryHasValue(entry)) {
+          const previousPending = entry.pending;
+          const previousValue = entry.value;
+          const previousController = entry.valueController;
+          const equal = equals(previousValue, value);
+          // Revalidate after custom `equals` regardless of its return value:
+          // it may synchronously stop the watch, dispose the store, hydrate
+          // another value, or start a newer refresh.
           if (
             !live() ||
             entry.pending !== previousPending ||
             !entryHasValue(entry) ||
-            !Object.is(entry.value, previousValue)
+            !Object.is(entry.value, previousValue) ||
+            entry.valueController !== previousController
           ) {
             return;
           }
-          // Like any publish, this supersedes an in-flight refresh, but the
-          // visible generation stays authoritative.
-          entry.invalidationVersion = 0;
-          entry.lane = null;
-          this.keepEqualValue(entry, false);
-          previousPending?.resolve(abortedRefreshResult(entry, "superseded"));
-          previousPending?.controller?.abort("superseded");
-          return;
+          if (equal) {
+            // Like any publish, this supersedes an in-flight refresh, but the
+            // visible generation stays authoritative.
+            entry.invalidationVersion = 0;
+            entry.lane = null;
+            this.keepEqualValue(entry, false);
+            previousPending?.resolve(abortedRefreshResult(entry, "superseded"));
+            previousPending?.controller?.abort("superseded");
+            return;
+          }
         }
-        if (!live()) return;
         this.hydrateEntry(entry, entry.key, value, false);
         this.scheduleWatchReconcile(entry);
       },

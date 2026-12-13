@@ -715,6 +715,9 @@ interface DehydratedActivityState<Instance> {
   // Same snapshot as dehydrated Suspense, for hidden server content that may
   // hydrate after the surrounding client tree has changed.
   idPath: string;
+  // Set when hydrating this Activity mismatches so recovery discards only the
+  // stale template and client-renders this boundary without blanking the root.
+  forceClientRender?: boolean;
 }
 
 interface ActivityState<Instance> {
@@ -843,10 +846,11 @@ interface FiberRoot<Container, Instance, TextInstance>
   reactiveCallback: ScheduledTask | null;
   suspendedThenables: WeakMap<object, Lanes>;
   // Root suspension and preserved transitions outlive discarded attempts.
-  // The root or boundary retains pending reads until completion or deletion.
+  // Retain pending reads per owner and lane mask so completing one transition
+  // releases its holds immediately without waiting on unrelated transitions.
   suspendedDataReads: Map<
     Fiber<Container, Instance, TextInstance>,
-    { lanes: Lanes; reads: FigDataReads }
+    Map<Lanes, FigDataReads>
   >;
   attachedSuspenseRetries: WeakMap<
     object,
@@ -1358,12 +1362,26 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function markRootCompleted(root: R, remainingLanes: Lanes): void {
     markRootFinished(root, remainingLanes);
-    for (const [boundary, held] of root.suspendedDataReads) {
-      held.lanes &= remainingLanes;
-      if (held.lanes === NoLanes) {
-        root.suspendedDataReads.delete(boundary);
-        root.dataStore.releaseDataReads(held.reads);
+    for (const [owner, byLanes] of root.suspendedDataReads) {
+      for (const [lanes, reads] of Array.from(byLanes)) {
+        const nextLanes = lanes & remainingLanes;
+        if (nextLanes === lanes) continue;
+        byLanes.delete(lanes);
+        if (nextLanes === NoLanes) {
+          root.dataStore.releaseDataReads(reads);
+        } else {
+          const existing = byLanes.get(nextLanes);
+          if (existing === undefined) {
+            byLanes.set(nextLanes, reads);
+          } else {
+            for (const key of reads.keys()) {
+              root.dataStore.holdDataRead(existing, key);
+            }
+            root.dataStore.releaseDataReads(reads);
+          }
+        }
       }
+      if (byLanes.size === 0) root.suspendedDataReads.delete(owner);
     }
     transitionOptionsHooks.complete?.(root, remainingLanes);
   }
@@ -1472,7 +1490,13 @@ export function createRenderer<Container, Instance, TextInstance>(
       return;
     }
     if (root.hydrationScope?.kind === "activity") {
-      abandonActivityHydration(root, true);
+      const state = root.hydrationScope.state;
+      if (state.dehydrated !== null) state.dehydrated.forceClientRender = true;
+      markHydrationRecovery(root, "root");
+      resetRootWork(root);
+      deactivateHydration(root);
+      performRoot(root, "sync");
+      return;
     }
 
     markHydrationRecovery(root, "root");
@@ -1705,7 +1729,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     const root = rootOf(node);
     const mismatch = error instanceof HydrationMismatchError;
     if (root.hydrationScope?.kind === "activity" && !mismatch) {
-      abandonActivityHydration(root, false);
+      deactivateHydration(root);
     }
 
     const suspended = isThenable(error);
@@ -1971,6 +1995,11 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     if (state.dehydrated !== null) {
       if (hidden) return;
+      if (state.dehydrated.forceClientRender === true) {
+        node.flags |= HydrationFlag | VisibilityFlag;
+        reconcile(node, node.props.children, null, false);
+        return;
+      }
       hydrateDehydratedActivityBoundary(root, node, state);
       return;
     }
@@ -2693,16 +2722,6 @@ export function createRenderer<Container, Instance, TextInstance>(
     root.hydrationScope = scope;
     root.hydrationParent = scope.boundary;
     root.nextHydratableInstance = firstHydratable;
-  }
-
-  // Any throw while hydrating a dehydrated Activity abandons the attempt. For
-  // mismatches, clear the dehydrated template before root recovery so the
-  // forced client render cannot recurse into the same failed hydration.
-  function abandonActivityHydration(root: R, forceClientRender = false): void {
-    if (forceClientRender && root.hydrationScope?.kind === "activity") {
-      root.hydrationScope.state.dehydrated = null;
-    }
-    deactivateHydration(root);
   }
 
   function beginErrorBoundary(node: F): void {
@@ -3821,6 +3840,7 @@ export function createRenderer<Container, Instance, TextInstance>(
             finishedWork.childLanes,
         );
         try {
+          scheduleDehydratedSuspenseRetries(root);
           activateHost?.((instance, callback, assetOwner) => {
             try {
               callback();
@@ -3844,7 +3864,6 @@ export function createRenderer<Container, Instance, TextInstance>(
           commitExternalStores(root);
           if (__DEV__) assertExternalStoreCommitParity(finishedWork.child);
           attachCommittedSuspenseRetries(root, attempt.retries);
-          scheduleDehydratedSuspenseRetries(root);
           commitEffects(root, finishedWork, BeforePaintEffect);
           flushCaughtBoundaryErrors(root);
           if (__DEV__) assertCaughtBoundaryErrorParity(finishedWork.child);
@@ -4464,9 +4483,12 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function commitHydratedActivityBoundary(node: F): void {
     const state = node.boundaryState as ActivityState<Instance>;
-    activityHydrationHost.commitHydratedActivityBoundary(
-      state.dehydrated!.boundary,
-    );
+    const dehydrated = state.dehydrated!;
+    if (dehydrated.forceClientRender === true) {
+      host.removeChild(hostParent(node), dehydrated.boundary);
+    } else {
+      activityHydrationHost.commitHydratedActivityBoundary(dehydrated.boundary);
+    }
     state.dehydrated = null;
   }
 
@@ -4697,18 +4719,16 @@ export function createRenderer<Container, Instance, TextInstance>(
   function deleteFiberDataOwner(node: F, root: R): void {
     const store = root.dataStore;
     if (root.suspendedDataReads.size > 0) {
-      const held = root.suspendedDataReads.get(node);
-      if (held !== undefined) {
-        root.suspendedDataReads.delete(node);
-        store.releaseDataReads(held.reads);
-      }
-      if (node.alternate !== null) {
-        const altHeld = root.suspendedDataReads.get(node.alternate);
-        if (altHeld !== undefined) {
-          root.suspendedDataReads.delete(node.alternate);
-          store.releaseDataReads(altHeld.reads);
+      const releaseOwner = (owner: F) => {
+        const byLanes = root.suspendedDataReads.get(owner);
+        if (byLanes === undefined) return;
+        root.suspendedDataReads.delete(owner);
+        for (const reads of byLanes.values()) {
+          store.releaseDataReads(reads);
         }
-      }
+      };
+      releaseOwner(node);
+      if (node.alternate !== null) releaseOwner(node.alternate);
     }
     store.releaseDataOwner(node);
     if (node.alternate !== null) store.releaseDataOwner(node.alternate);
@@ -5295,18 +5315,21 @@ export function createRenderer<Container, Instance, TextInstance>(
     keys: string[],
   ): void {
     if (keys.length === 0) return;
-    let held =
+    let byLanes =
       root.suspendedDataReads.get(owner) ??
       (owner.alternate === null
         ? undefined
         : root.suspendedDataReads.get(owner.alternate));
-    if (held === undefined) {
-      held = { lanes, reads: new Map() };
-      root.suspendedDataReads.set(owner, held);
-    } else {
-      held.lanes |= lanes;
+    if (byLanes === undefined) {
+      byLanes = new Map();
+      root.suspendedDataReads.set(owner, byLanes);
     }
-    for (const key of keys) root.dataStore.holdDataRead(held.reads, key);
+    let reads = byLanes.get(lanes);
+    if (reads === undefined) {
+      reads = new Map();
+      byLanes.set(lanes, reads);
+    }
+    for (const key of keys) root.dataStore.holdDataRead(reads, key);
   }
 
   function shouldPreserveSuspenseBoundary(root: R, boundary: F): boolean {
@@ -5984,79 +6007,90 @@ export function createRenderer<Container, Instance, TextInstance>(
   // marks every visible descendant so hooks re-run and re-arm their own
   // effects and phase flags during render. This single dev walk proves both
   // invariants on every commit.
-  function assertLiveHookInstanceParity(
-    node: F | null,
-    hidden = false,
-    revealing = false,
-  ): void {
-    for (let owner = node; owner !== null; owner = owner.sibling) {
-      const visible = !hidden;
-      for (let hook = owner.memoizedState; hook !== null; hook = hook.next) {
-        if (isStableEventHook(hook)) {
-          const instance = hook.memoizedState.instance;
-          if (
-            instance.handler !== hook.memoizedState.next ||
-            instance.live !== visible
-          ) {
-            throw new Error(
-              "Fig internal parity error: a stable-event hook was not " +
-                "published by the commit index.",
-            );
+  function assertLiveHookInstanceParity(rootChild: F | null): void {
+    const stack: Array<{ node: F; hidden: boolean; revealing: boolean }> = [];
+    if (rootChild !== null) {
+      stack.push({ node: rootChild, hidden: false, revealing: false });
+    }
+    while (stack.length > 0) {
+      const { node, hidden, revealing } = stack.pop()!;
+      for (let owner: F | null = node; owner !== null; owner = owner.sibling) {
+        const visible = !hidden;
+        for (let hook = owner.memoizedState; hook !== null; hook = hook.next) {
+          if (isStableEventHook(hook)) {
+            const instance = hook.memoizedState.instance;
+            if (
+              instance.handler !== hook.memoizedState.next ||
+              instance.live !== visible
+            ) {
+              throw new Error(
+                "Fig internal parity error: a stable-event hook was not " +
+                  "published by the commit index.",
+              );
+            }
+            continue;
           }
-          continue;
+
+          if (hook.kind === ActionStateHook) {
+            const state = hook.memoizedState as ActionState<unknown, unknown[]>;
+            if (
+              state.instance.action !== state.action ||
+              state.instance.value !== state.value ||
+              state.instance.live !== visible
+            ) {
+              throw new Error(
+                "Fig internal parity error: an action-state hook was not " +
+                  "published by the commit index.",
+              );
+            }
+            continue;
+          }
+
+          if (hook.kind === TransitionHook) {
+            if (
+              (hook.memoizedState as TransitionState).instance.live !== visible
+            ) {
+              throw new Error(
+                "Fig internal parity error: a transition hook was not " +
+                  "published by the commit index.",
+              );
+            }
+            continue;
+          }
+
+          if (revealing && visible && isEffectHook(hook.kind)) {
+            const effect = hook.memoizedState as Effect;
+            if (
+              effect.controller === null &&
+              (owner.effects === null ||
+                !owner.effects.includes(effect) ||
+                (owner.flags & effectPhaseFlag(effect.phase)) === 0)
+            ) {
+              throw new Error(
+                "Fig internal parity error: a revealed effect was not " +
+                  "re-armed by render.",
+              );
+            }
+          }
         }
 
-        if (hook.kind === ActionStateHook) {
-          const state = hook.memoizedState as ActionState<unknown, unknown[]>;
-          if (
-            state.instance.action !== state.action ||
-            state.instance.value !== state.value ||
-            state.instance.live !== visible
-          ) {
-            throw new Error(
-              "Fig internal parity error: an action-state hook was not " +
-                "published by the commit index.",
-            );
-          }
-          continue;
-        }
-
-        if (hook.kind === TransitionHook) {
-          if (
-            (hook.memoizedState as TransitionState).instance.live !== visible
-          ) {
-            throw new Error(
-              "Fig internal parity error: a transition hook was not " +
-                "published by the commit index.",
-            );
-          }
-          continue;
-        }
-
-        if (revealing && visible && isEffectHook(hook.kind)) {
-          const effect = hook.memoizedState as Effect;
-          if (
-            effect.controller === null &&
-            (owner.effects === null ||
-              !owner.effects.includes(effect) ||
-              (owner.flags & effectPhaseFlag(effect.phase)) === 0)
-          ) {
-            throw new Error(
-              "Fig internal parity error: a revealed effect was not " +
-                "re-armed by render.",
-            );
-          }
+        const nextHidden = hidden || isHiddenBoundary(owner);
+        const nextRevealing =
+          !nextHidden &&
+          (revealing ||
+            ((owner.flags & VisibilityFlag) !== 0 &&
+              !activityHidden(owner.props)));
+        if (
+          owner.child !== null &&
+          ((owner.flags & AdoptedFlag) === 0 || nextRevealing)
+        ) {
+          stack.push({
+            node: owner.child,
+            hidden: nextHidden,
+            revealing: nextRevealing,
+          });
         }
       }
-
-      const nextHidden = hidden || isHiddenBoundary(owner);
-      const nextRevealing =
-        !nextHidden &&
-        (revealing ||
-          ((owner.flags & VisibilityFlag) !== 0 &&
-            !activityHidden(owner.props)));
-      if ((owner.flags & AdoptedFlag) !== 0 && !nextRevealing) continue;
-      assertLiveHookInstanceParity(owner.child, nextHidden, nextRevealing);
     }
   }
 

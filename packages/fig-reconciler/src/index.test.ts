@@ -3581,4 +3581,29 @@ describe("reconciler", () => {
     expect(capturedSignal.aborted).toBe(true);
     expect(container.textContent).toBe("idle");
   });
+
+  it("checks live hook instance parity iteratively on deep component trees without overflowing the stack", () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+
+    function Chain({
+      depth,
+      version,
+    }: {
+      depth: number;
+      version: number;
+    }): ReturnType<typeof createElement> {
+      if (depth <= 0) return createElement("span", null, `leaf:${version}`);
+      return createElement(Chain, { depth: depth - 1, version });
+    }
+
+    for (let depth = 500; depth <= 2500; depth += 500) {
+      flushSync(() => root.render(createElement(Chain, { depth, version: 0 })));
+    }
+    flushSync(() =>
+      root.render(createElement(Chain, { depth: 2500, version: 1 })),
+    );
+    expect(container.textContent).toBe("leaf:1");
+  });
 });

@@ -1435,3 +1435,136 @@ it("does not let a reentrant custom equals strand a newer refresh or publish ove
     store.dispose();
   }
 });
+
+it("preserves hydrated transfer seed when a dependent ensureData aborts inside key()", async () => {
+  const store = clientStore();
+  let abortParent = false;
+  const receivedSeeds: unknown[] = [];
+  const seeded = dataResource<[], string, string>({
+    key: () => {
+      if (abortParent) {
+        abortParent = false;
+        store.hydrate([
+          { key: ["aborted-seed-parent"], value: "hydrated-parent" },
+        ]);
+      }
+      return ["aborted-seed-dep"];
+    },
+    transfer: (value) => value,
+    load: ({ transferred }) => {
+      receivedSeeds.push(transferred);
+      return `loaded:${String(transferred)}`;
+    },
+  });
+
+  let pendingEnsure: Promise<string> | undefined;
+  const parent = dataResource<[], string>({
+    key: () => ["aborted-seed-parent"],
+    load: ({ data }) => {
+      abortParent = true;
+      pendingEnsure = data.ensureData(seeded);
+      return "parent";
+    },
+  });
+
+  try {
+    store.hydrate([{ key: ["aborted-seed-dep"], value: "server-seed" }]);
+    await store.ensureData(parent);
+    await expect(pendingEnsure!).rejects.toBe("superseded");
+
+    expect(await store.ensureData(seeded)).toBe("loaded:server-seed");
+    expect(receivedSeeds).toEqual(["server-seed"]);
+  } finally {
+    store.dispose();
+  }
+});
+
+it("revalidates watch and load authority when reentrant equals returns false", async () => {
+  const store = clientStore();
+  let loadCount = 0;
+  let resolveRefresh!: (value: { v: number }) => void;
+  let resolveSecond!: (value: { v: number }) => void;
+  let watchContext: DataResourceWatchContext<{ v: number }> | undefined;
+  let mode: "none" | "refresh" | "hydrate" = "none";
+  let startedRefresh: Promise<unknown> | undefined;
+
+  const resource = dataResource<[], { v: number }>({
+    key: () => ["reentrant-equals-false"],
+    load: () => {
+      loadCount += 1;
+      if (loadCount === 1) return { v: 1 };
+      if (loadCount === 2) {
+        return new Promise((resolve) => {
+          resolveRefresh = resolve;
+        });
+      }
+      return new Promise((resolve) => {
+        resolveSecond = resolve;
+      });
+    },
+    equals: (previous, next) => {
+      if (mode === "refresh") {
+        mode = "none";
+        startedRefresh = store.refreshData(resource);
+      } else if (mode === "hydrate") {
+        mode = "none";
+        store.hydrate([{ key: ["reentrant-equals-false"], value: { v: 99 } }]);
+      }
+      return previous.v === next.v;
+    },
+    watch: (context) => {
+      watchContext = context;
+    },
+  });
+
+  const owner = {};
+  try {
+    expect(read(store, owner, resource, [])).toEqual({ v: 1 });
+    await flushMicrotasks();
+
+    // Watch publish whose equals starts a refresh and returns false must not
+    // overwrite or supersede that newer refresh.
+    mode = "refresh";
+    watchContext!.publish({ v: 2 });
+    expect(store.inspectDataEntries()[0]).toMatchObject({
+      status: "refreshing",
+      pending: true,
+      value: { v: 1 },
+    });
+    resolveRefresh({ v: 10 });
+    expect(await startedRefresh!).toEqual({
+      status: "fulfilled",
+      value: { v: 10 },
+    });
+
+    // Watch publish whose equals hydrates a newer value and returns false must
+    // not overwrite the hydrated value.
+    mode = "hydrate";
+    watchContext!.publish({ v: 20 });
+    expect(store.inspectDataEntries()[0]?.value).toEqual({ v: 99 });
+
+    // Load refresh whose equals starts a newer refresh and returns false must
+    // not overwrite or strand the newer refresh.
+    loadCount = 1;
+    const first = store.refreshData(resource);
+    mode = "refresh";
+    resolveRefresh({ v: 30 });
+    expect(await first).toEqual({
+      status: "aborted",
+      reason: "superseded",
+      staleValue: { v: 99 },
+    });
+    expect(store.inspectDataEntries()[0]).toMatchObject({
+      status: "refreshing",
+      pending: true,
+      value: { v: 99 },
+    });
+    resolveSecond({ v: 40 });
+    expect(await startedRefresh!).toEqual({
+      status: "fulfilled",
+      value: { v: 40 },
+    });
+  } finally {
+    store.dispose();
+  }
+});

@@ -2940,6 +2940,121 @@ describe("@bgub/fig-dom hydration", () => {
     button.dispatch("click");
     expect(clicks).toBe(1);
   });
+
+  it("preserves already-hydrated root DOM when recovering from an Activity hydration mismatch", () => {
+    const recovered = captureRecoverableErrors();
+    const container = new FakeElement("root");
+    const main = new FakeElement("main");
+    const header = element("header", "H");
+    const template = new FakeElement("template");
+    template.setAttribute("data-fig-activity", "");
+    template.appendChild(element("button", "Keep"));
+    template.appendChild(element("span", "Trailing"));
+    const footer = element("footer", "F");
+    main.appendChild(header);
+    main.appendChild(template);
+    main.appendChild(footer);
+    container.appendChild(main);
+
+    let setMode!: (mode: "hidden" | "visible") => void;
+    function App() {
+      const [mode, set] = useState<"hidden" | "visible">("hidden");
+      setMode = set;
+      return createElement(
+        "main",
+        null,
+        createElement("header", null, "H"),
+        createElement(
+          Activity,
+          { mode },
+          createElement("button", null, "Keep"),
+        ),
+        createElement("footer", null, "F"),
+      );
+    }
+
+    flushSync(() =>
+      hydrateRoot(container as unknown as Element, createElement(App, null), {
+        onRecoverableError: recovered.capture,
+      }),
+    );
+
+    expect(() => flushSync(() => setMode("visible"))).not.toThrow();
+    expect(container.childNodes).toEqual([main]);
+    expect(main.childNodes[0]).toBe(header);
+    expect(main.childNodes[2]).toBe(footer);
+    expect(main.childNodes).toHaveLength(3);
+    expect(main.textContent).toBe("HKeepF");
+    expect(template.parentNode).toBe(null);
+    expect(recovered.errors).toHaveLength(1);
+    expect(recovered.infos[0]).toMatchObject({
+      recovery: "root",
+      source: "hydration",
+    });
+  });
+
+  it("reactivates selective hydration listeners before sibling bind callbacks dispatch on Activity reveal", async () => {
+    const container = new FakeElement("root");
+    const template = new FakeElement("template");
+    template.setAttribute("data-fig-activity", "");
+    const inner = suspenseDom("completed", "button", "Click me");
+    for (const child of Array.from(inner.container.childNodes)) {
+      template.appendChild(child);
+    }
+    container.appendChild(template);
+
+    let setMode!: (mode: "hidden" | "visible") => void;
+    let clicks = 0;
+    let dispatched = false;
+    const clickRevealed: Bind = () => {
+      if (dispatched) return;
+      dispatched = true;
+      inner.content.dispatch("click");
+    };
+
+    function App() {
+      const [mode, set] = useState<"hidden" | "visible">("hidden");
+      setMode = set;
+      return createElement(
+        "div",
+        null,
+        createElement(
+          Activity,
+          { mode },
+          createElement(
+            Suspense,
+            { fallback: createElement("span", null, "Loading") },
+            createElement(
+              "button",
+              {
+                mix: on("click", () => {
+                  clicks += 1;
+                }),
+              },
+              "Click me",
+            ),
+          ),
+        ),
+        mode === "visible"
+          ? createElement("span", { bind: clickRevealed }, "Trigger")
+          : null,
+      );
+    }
+
+    const wrapper = new FakeElement("div");
+    wrapper.appendChild(template);
+    container.childNodes.length = 0;
+    container.appendChild(wrapper);
+
+    flushSync(() =>
+      hydrateRoot(container as unknown as Element, createElement(App, null)),
+    );
+    await waitForHostTurns();
+
+    flushSync(() => setMode("visible"));
+    await waitForHostTurns();
+    expect(clicks).toBe(1);
+  });
 });
 
 describe("enclosingSuspenseBoundaryStart", () => {
