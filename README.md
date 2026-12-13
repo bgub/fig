@@ -214,6 +214,8 @@ createRoot(root).render(<App />);
 
 ## Documentation
 
+Run the [documentation site](./apps/docs) locally with `pnpm --filter @bgub/fig-docs dev` after building the workspace.
+
 - [Introduction and API overview](./docs/1-intro-to-fig.md)
 - [Fiber architecture](./docs/2-fiber-architecture.md)
 - [Rendering, commit, effects, and cleanup](./docs/3-lifecycle.md)

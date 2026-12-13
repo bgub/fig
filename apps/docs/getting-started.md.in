@@ -1,0 +1,121 @@
+# Getting started
+
+## Prompt for your coding agent
+
+Read https://fig.bgub.dev/llms.txt and check whether the current project is a web app. Before making changes, ask me whether I want to migrate an existing app to Fig or start a new project with Fig TanStack Start. If the current project is a web app, offer to migrate it.
+
+## Install Fig TanStack Start
+
+Fig is a small TypeScript UI runtime. [Fig TanStack Start](../../packages/fig-tanstack-start/README.md) adds file routing, streamed server rendering, and hydration. Start in an empty directory with Node 24 and pnpm.
+
+```bash
+pnpm init
+pnpm add @bgub/fig @bgub/fig-dom @bgub/fig-server
+pnpm add @bgub/fig-tanstack-start @bgub/fig-tanstack-router @tanstack/router-core@{{routerVersion}}
+pnpm add -D vite@8 typescript @types/node@24
+```
+
+## Configure Vite and JSX
+
+Create `vite.config.ts`. The Start plugin provides the client and server entries and generates the route tree.
+
+```ts
+import { defineConfig } from "vite";
+import { tanstackStart } from "@bgub/fig-tanstack-start/plugin/vite";
+
+export default defineConfig({
+  plugins: [tanstackStart()],
+  resolve: { dedupe: ["@bgub/fig", "@bgub/fig-dom", "@tanstack/router-core"] },
+});
+```
+
+In `tsconfig.json`, use Fig DOM for JSX. The two Solid names are compiler aliases for Fig’s adapters. You don’t need to install Solid.
+
+```json
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "jsxImportSource": "@bgub/fig-dom",
+    "strict": true,
+    "skipLibCheck": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "@tanstack/solid-router": ["./node_modules/@bgub/fig-tanstack-router"],
+      "@tanstack/solid-start": ["./node_modules/@bgub/fig-tanstack-start"]
+    }
+  },
+  "include": ["src"]
+}
+```
+
+## Create the router
+
+Create `src/router.tsx` using the [Fig TanStack Router](../../packages/fig-tanstack-router/README.md) adapter. Each call to `getRouter()` creates a fresh Fig data store shared by route loaders and components. Vite generates `routeTree.gen.ts` on the first run.
+
+```tsx
+{{router}}
+```
+
+## Render the document
+
+Create `src/routes/__root.tsx`. The outlet renders the current route. Keep `StartScripts` at the end of the body so the browser receives the data snapshot and hydration scripts.
+
+```tsx
+import {
+  createRootRouteWithContext,
+  HeadContent,
+  Outlet,
+} from "@bgub/fig-tanstack-router";
+import { StartScripts, type StartDataContext } from "@bgub/fig-tanstack-start";
+
+export const Route = createRootRouteWithContext<StartDataContext>()({
+  component: Document,
+});
+
+function Document() {
+  return (
+    <html lang="en">
+      <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <HeadContent />
+      </head>
+      <body>
+        <Outlet />
+        <StartScripts />
+      </body>
+    </html>
+  );
+}
+```
+
+## Add the first route
+
+Create `src/routes/index.tsx`. The `on` mixin listens for native clicks, and `useState` keeps the count between renders.
+
+```tsx
+import { useState } from "@bgub/fig";
+import { on } from "@bgub/fig-dom";
+import { createFileRoute } from "@tanstack/solid-router";
+
+export const Route = createFileRoute("/")({ component: Counter });
+
+function Counter() {
+  const [count, setCount] = useState(0);
+  return (
+    <button mix={on("click", () => setCount(n => n + 1))}>
+      Count: {count}
+    </button>
+  );
+}
+```
+
+## Try it out
+
+Run `pnpm exec vite` and open the URL it prints. Check that the initial HTML contains the counter and that clicking it increments the count. In a second terminal run `pnpm exec tsc --noEmit` and `pnpm exec vite build`.
+
+Explore [generated file routes](../../packages/fig-tanstack-router/README.md#recommended-generated-file-routes), [data resources](../../docs/5-data.md), and [server functions](../../packages/fig-tanstack-start/README.md#server-functions). The [complete demo](../demo-tanstack-start) shows how these fit together.
