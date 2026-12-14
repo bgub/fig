@@ -1,6 +1,8 @@
 import {
   choose,
+  createSelectionForm,
   type MultipleSelection,
+  sameValues,
   usePopupSelection,
 } from "../internal/selection.ts";
 import {
@@ -33,7 +35,6 @@ import {
   expectHost,
   expectPopupId,
 } from "../internal/diagnostics.ts";
-import { createFormReset } from "../internal/form-reset.ts";
 import { usePartIds } from "../internal/ids.ts";
 import {
   createListbox,
@@ -357,8 +358,20 @@ export function useCombobox<Value = unknown>(
   const trackers = useMemo(
     () => ({
       anchored: false,
+      committed: values,
+      notified: undefined as readonly Value[] | undefined,
+      resetting: false,
       scrollTo: undefined as { value: unknown } | undefined,
     }),
+    [],
+  );
+  const formReset = useMemo(
+    () =>
+      createSelectionForm(() => {
+        trackers.resetting = true;
+        selection.reset();
+        query.reset();
+      }),
     [],
   );
   const setHighlighted = useStableEvent(
@@ -389,6 +402,7 @@ export function useCombobox<Value = unknown>(
         selection.propose((current) => (multiple ? current : [])),
       );
       if (!accepted) return;
+      if (!multiple) trackers.notified = [];
       requestOpen(true, event, node);
     },
   );
@@ -400,33 +414,51 @@ export function useCombobox<Value = unknown>(
       inputUnavailable(popup.anchor())
     )
       return;
+    const before = trackers.committed;
+    const previous = selection.current();
     const nextValue = option.value as Value;
+    const nextSelection = choose(previous, nextValue, multiple);
     const nextInput = option.textValue ?? option.node.textContent?.trim() ?? "";
     const accepted = requestChanges(
       createChangeDetails(event, option.node),
-      selection.propose((current) => choose(current, nextValue, multiple)),
+      selection.propose(() => nextSelection),
       query.propose(() => (multiple ? "" : nextInput)),
     );
     if (!accepted) return;
+    if (!sameValues(previous, nextSelection) && trackers.committed === before) {
+      trackers.notified = nextSelection;
+      formReset.notify();
+    }
     if (!multiple) setOpen(false);
   });
   const remove = useStableEvent((item: Value, _signal: AbortSignal) => {
     if (disabled || readOnly || inputUnavailable(popup.anchor())) return;
-    selection.request(
-      (current) => current.filter((value) => !sameValue(item, value)),
-      createChangeDetails(null),
-    );
+    const before = trackers.committed;
+    const previous = selection.current();
+    const nextSelection = previous.filter((value) => !sameValue(item, value));
+    if (
+      selection.request(() => nextSelection, createChangeDetails(null)) &&
+      !sameValues(previous, nextSelection) &&
+      trackers.committed === before
+    ) {
+      trackers.notified = nextSelection;
+      formReset.notify();
+    }
   });
-  const formReset = useMemo(
-    () =>
-      createFormReset(() => {
-        selection.reset();
-        query.reset();
-      }),
-    [],
-  );
 
   useBeforePaint((signal) => {
+    if (!sameValues(trackers.committed, values)) {
+      trackers.committed = values;
+      if (
+        !trackers.resetting &&
+        (trackers.notified === undefined ||
+          !sameValues(trackers.notified, values))
+      ) {
+        formReset.notify();
+      }
+    }
+    trackers.notified = undefined;
+    trackers.resetting = false;
     if (options.inline) {
       if (trackers.anchored) {
         popup.anchor()?.style.removeProperty("anchor-name");

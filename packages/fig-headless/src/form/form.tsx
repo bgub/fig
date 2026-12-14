@@ -9,10 +9,14 @@ import {
 import { on } from "@bgub/fig-dom";
 import type { FieldParts } from "../field/field.tsx";
 import { expectHost } from "../internal/diagnostics.ts";
+import { FORM_CHANGE_EVENT } from "../internal/form-change.ts";
 import { bindPart } from "../internal/parts.ts";
 
 declare const __FIG_DEV__: boolean | undefined;
 const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
+const IDLE = 0;
+const VALIDATING = 1;
+const SUBMITTING = 2;
 
 export interface FormOptions {
   /** Validation and focus order, including controls in child components. */
@@ -52,7 +56,7 @@ const formRoot = /* @__PURE__ */ createMixin(
           event.preventDefault();
           handlers.submit(event);
         }),
-        on("reset", (event) => handlers.reset(event)),
+        on("reset", handlers.reset),
       ],
     };
   },
@@ -63,8 +67,9 @@ export function useForm(options: FormOptions): FormParts {
   const [validationMessage, setMessage] = useState<string | null>(null);
   const tracker = useMemo(
     () => ({
-      phase: "idle" as "idle" | "validating" | "submitting",
+      phase: IDLE,
       sequence: 0,
+      pendingReset: null as Promise<void> | null,
     }),
     [],
   );
@@ -74,25 +79,31 @@ export function useForm(options: FormOptions): FormParts {
       setMessage(null);
       const form = event?.currentTarget;
       if (!(form instanceof HTMLFormElement)) {
-        tracker.phase = "idle";
+        tracker.phase = IDLE;
         setSubmitting(false);
         return;
       }
       setSubmitting(true);
+      const waitReset = async () => {
+        while (tracker.pendingReset) await tracker.pendingReset;
+      };
       try {
         // Capture the submitter before a pending render disables its button.
-        const submitter = event?.submitter ?? undefined;
+        const submitter = event!.submitter ?? undefined;
         const data = new FormData(form, submitter);
-        const skipValidation =
-          (submitter instanceof HTMLButtonElement ||
-            submitter instanceof HTMLInputElement) &&
-          submitter.formNoValidate;
-        if (!skipValidation) {
-          tracker.phase = "validating";
+        if (
+          !(
+            (submitter instanceof HTMLButtonElement ||
+              submitter instanceof HTMLInputElement) &&
+            submitter.formNoValidate
+          )
+        ) {
+          tracker.phase = VALIDATING;
           const fields = options.fields ?? [];
           const valid = await Promise.all(
             fields.map((field) => field.validate(signal)),
           );
+          await waitReset();
           if (signal.aborted || !form.isConnected) return;
           const first = valid.indexOf(false);
           if (first !== -1) {
@@ -101,44 +112,43 @@ export function useForm(options: FormOptions): FormParts {
           }
           if (!form.reportValidity()) return;
           const message = await options.validate?.(data, signal);
+          await waitReset();
           if (signal.aborted || !form.isConnected) return;
           if (message) {
             setMessage(message);
             return;
           }
         }
-        tracker.phase = "submitting";
+        tracker.phase = SUBMITTING;
         await options.onSubmit(data, signal);
       } catch (error) {
+        await waitReset();
         if (!signal.aborted)
           setMessage(
-            error instanceof Error
-              ? error.message || "Submission failed"
-              : "Submission failed",
+            (error instanceof Error && error.message) || "Submission failed",
           );
       } finally {
         if (!signal.aborted) {
-          tracker.phase = "idle";
+          tracker.phase = IDLE;
           setSubmitting(false);
         }
       }
     },
   );
   const bind = useMemo(() => {
-    const signals = new WeakSet<AbortSignal>();
+    let bound: AbortSignal | undefined;
     const onInput = () => {
-      if (tracker.phase === "submitting") return;
-      if (tracker.phase === "validating") {
+      if (tracker.phase === SUBMITTING) return;
+      if (tracker.phase === VALIDATING) {
         tracker.sequence++;
         void run(null);
-        return;
-      }
-      setMessage(null);
+      } else setMessage(null);
     };
     return (node: HTMLElement, signal: AbortSignal) => {
-      if (signals.has(signal)) return;
-      signals.add(signal);
+      if (bound === signal) return;
+      bound = signal;
       node.addEventListener("input", onInput, { capture: true, signal });
+      node.addEventListener(FORM_CHANGE_EVENT, onInput, { signal });
     };
   }, []);
   const handlers: FormHandlers = {
@@ -149,11 +159,31 @@ export function useForm(options: FormOptions): FormParts {
     },
     reset(event) {
       const token = ++tracker.sequence;
-      queueMicrotask(() => {
-        if (!event.defaultPrevented && tracker.sequence === token) {
-          void run(null);
-        }
+      let release: (() => void) | undefined;
+      const pending = new Promise<void>((resolve) => {
+        release = resolve;
       });
+      tracker.pendingReset = pending;
+      const target = event.currentTarget as Node;
+      const doc = target.ownerDocument!;
+      const root = target.getRootNode();
+      const bubbleTarget =
+        root === doc ? (doc.defaultView ?? doc) : root !== target ? root : null;
+      const settle = () => {
+        if (!release) return;
+        const done = release;
+        release = undefined;
+        bubbleTarget?.removeEventListener("reset", onBubble);
+        if (tracker.pendingReset === pending) tracker.pendingReset = null;
+        if (!event.defaultPrevented && tracker.sequence === token)
+          void run(null);
+        done();
+      };
+      const onBubble = (bubbled: Event) => {
+        if (bubbled === event) settle();
+      };
+      bubbleTarget?.addEventListener("reset", onBubble);
+      queueMicrotask(settle);
     },
   };
   return { submitting, validationMessage, root: () => formRoot(handlers) };

@@ -177,3 +177,218 @@ test("number field preserves decimal and negative typing and clears badInput", a
   await expect(bad).toHaveValue("");
   expect(errors()).toEqual([]);
 });
+
+for (const order of ["field-first", "number-first"] as const) {
+  test(`number field blur normalization preserves submit and async blur errors (${order})`, async ({
+    page,
+  }) => {
+    const errors = collectBrowserErrors(page);
+    const input = page.locator(`[data-blur-input="${order}"]`);
+    const next = page.locator(`[data-blur-next="${order}"]`);
+    const error = page.locator(`[data-blur-error="${order}"]`);
+    const output = page.locator(`[data-blur-output="${order}"]`);
+
+    // 1a. Type 1.00, Enter (starts submit validation), Tab while pending -> resolves valid -> submits without stealing focus.
+    await input.click();
+    await input.pressSequentially("1.00");
+    await input.press("Enter");
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (key) => window.__headlessFormTest.blurResolvers[key].length,
+          order,
+        ),
+      )
+      .toBe(1);
+    await page.keyboard.press("Tab");
+    await expect(next).toBeFocused();
+    await expect(input).toHaveValue("1");
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (key) => window.__headlessFormTest.blurResolvers[key].length,
+          order,
+        ),
+      )
+      .toBe(2);
+    await page.evaluate((key) => {
+      window.__headlessFormTest.blurResolvers[key][1]!(null);
+    }, order);
+    await expect(output).toHaveText("1:amount=1.00");
+    await expect(next).toBeFocused();
+
+    // 1b. Type 1.00, Enter, Tab while pending -> resolves invalid -> focuses input and displays error.
+    await input.click();
+    await input.selectText();
+    await input.pressSequentially("1.00");
+    await input.press("Enter");
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (key) => window.__headlessFormTest.blurResolvers[key].length,
+          order,
+        ),
+      )
+      .toBe(3);
+    await page.keyboard.press("Tab");
+    await expect(next).toBeFocused();
+    await expect(input).toHaveValue("1");
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (key) => window.__headlessFormTest.blurResolvers[key].length,
+          order,
+        ),
+      )
+      .toBe(4);
+    await page.evaluate((key) => {
+      window.__headlessFormTest.blurResolvers[key][3]!("Must be even");
+    }, order);
+    await expect(output).toHaveText("1:amount=1.00");
+    await expect(input).toBeFocused();
+    await expect(error).toHaveText("Must be even");
+
+    // 2. Ordinary blur after typing 1.00 with async error displays the error.
+    await input.selectText();
+    await input.pressSequentially("2.00");
+    await expect(error).toHaveCount(0);
+    await page.keyboard.press("Tab");
+    await expect(input).toHaveValue("2");
+    await expect
+      .poll(() =>
+        page.evaluate(
+          (key) => window.__headlessFormTest.blurResolvers[key].length,
+          order,
+        ),
+      )
+      .toBe(5);
+    await page.evaluate((key) => {
+      window.__headlessFormTest.blurResolvers[key][4]!("Async blur error");
+    }, order);
+    await expect(error).toHaveText("Async blur error");
+    expect(errors()).toEqual([]);
+  });
+}
+
+test("select and combobox changes cancel in-flight form validation without aborting onSubmit", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const submit = page.locator("[data-selection-submit]");
+  const output = page.locator("[data-selection-output]");
+
+  // 1. Submit with ["a"], toggle "b" on multi-Select while validation is pending -> stale ["a"] is not submitted.
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await page.getByRole("combobox", { name: "Choices" }).click();
+  await page.getByRole("option", { name: "Beta" }).click();
+  await expect(submit).toBeEnabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.selectionSignals[0]!.aborted,
+    ),
+  ).toBe(true);
+  await page.evaluate(() => {
+    window.__headlessFormTest.selectionResolvers[0]!(null);
+  });
+  await expect(output).toHaveText("0:");
+
+  // 2. Submit again, toggle "t2" on multi-Combobox while validation is pending -> stale ["t1"] is not submitted.
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  const tags = page.getByRole("combobox", { name: "Labels" });
+  await tags.click();
+  await page.getByRole("option", { name: "t2" }).click();
+  await expect(submit).toBeEnabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.selectionSignals[1]!.aborted,
+    ),
+  ).toBe(true);
+  await page.evaluate(() => {
+    window.__headlessFormTest.selectionResolvers[1]!(null);
+  });
+  await expect(output).toHaveText("0:");
+
+  // 3. Submit cleanly with fresh selections, and keep in-flight onSubmit alive when toggling during submitting.
+  await page.evaluate(() => {
+    window.__headlessFormTest.selectionSubmitAsync = true;
+  });
+  await submit.click();
+  await page.evaluate(() => {
+    window.__headlessFormTest.selectionResolvers[2]!(null);
+  });
+  await expect(output).toHaveText("1:fruit=a&fruit=b&tag=t1&tag=t2");
+  await expect(submit).toBeDisabled();
+  await tags.click();
+  await page.getByRole("option", { name: "t1" }).click();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.selectionSubmitSignals[0]!.aborted,
+    ),
+  ).toBe(false);
+  await expect(submit).toBeDisabled();
+  await page.evaluate(() => {
+    window.__headlessFormTest.selectionSubmitResolvers[0]!();
+  });
+  await expect(submit).toBeEnabled();
+  expect(errors()).toEqual([]);
+});
+
+test("synchronous form.reset races validation safely while honoring preventDefault", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const submit = page.locator("[data-reset-submit]");
+  const output = page.locator("[data-reset-output]");
+
+  // 1. resolveValidation(null); form.reset() synchronously -> onSubmit is NOT called.
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await page.evaluate(() => {
+    window.__headlessFormTest.resolveResetAndReset(false);
+  });
+  await expect(submit).toBeEnabled();
+  await expect(output).toHaveText("0:");
+
+  // 2. Prevented reset + resolveValidation(null); form.reset() -> onSubmit IS called.
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await page.evaluate(() => {
+    window.__headlessFormTest.resolveResetAndReset(true);
+  });
+  await expect(output).toHaveText("1:item=initial");
+  await expect(submit).toBeEnabled();
+
+  // 3. Prevented vs uncanceled reset during async submitting.
+  await page.evaluate(() => {
+    window.__headlessFormTest.resetSubmitAsync = true;
+  });
+  await submit.click();
+  await expect(output).toHaveText("2:item=initial");
+  await expect(submit).toBeDisabled();
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>(
+      "[data-reset-race-form]",
+    )!;
+    form.addEventListener("reset", (e) => e.preventDefault(), { once: true });
+    form.reset();
+  });
+  await expect(submit).toBeDisabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.resetSubmitSignals.at(-1)!.aborted,
+    ),
+  ).toBe(false);
+
+  await page.evaluate(() => {
+    document.querySelector<HTMLFormElement>("[data-reset-race-form]")!.reset();
+  });
+  await expect(submit).toBeEnabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.resetSubmitSignals.at(-1)!.aborted,
+    ),
+  ).toBe(true);
+  expect(errors()).toEqual([]);
+});

@@ -1,7 +1,38 @@
 import { useMemo } from "@bgub/fig";
 import type { ChangeDetails } from "./changes.ts";
 import { useControllableValue } from "./controllable-value.ts";
+import { createFormReset } from "./form-reset.ts";
+import { FORM_CHANGE_EVENT } from "./form-change.ts";
 import { sameValue } from "./parts.ts";
+
+export function createSelectionForm(onReset: () => void) {
+  const reset = createFormReset(onReset);
+  const nodes = new Map<HTMLElement, AbortSignal>();
+  function bind(node: HTMLElement, signal: AbortSignal) {
+    reset.bind(node, signal);
+    if (nodes.get(node) === signal) return;
+    nodes.set(node, signal);
+    signal.addEventListener(
+      "abort",
+      () => {
+        if (nodes.get(node) === signal) nodes.delete(node);
+      },
+      { once: true },
+    );
+  }
+  function notify() {
+    const seen = new Set<HTMLFormElement>();
+    for (const node of nodes.keys()) {
+      const form =
+        "form" in node ? (node as HTMLInputElement).form : node.closest("form");
+      if (form !== null && !seen.has(form)) {
+        seen.add(form);
+        form.dispatchEvent(new Event(FORM_CHANGE_EVENT));
+      }
+    }
+  }
+  return { bind, notify };
+}
 
 export interface MultipleSelection<Value> {
   multiple: true;

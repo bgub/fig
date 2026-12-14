@@ -555,7 +555,7 @@ Field checks native constraints on a participating native control (`input`, `tex
 
 ## Form
 
-`useForm` and `Form` attach `root()` to a native form. The root disables automatic submit-time validation so it can snapshot FormData with the submitter, run the supplied `fields` in parallel, and focus the first failure in array order. It then calls native `reportValidity()` and the optional form-wide `validate(data, signal)`. A returned message blocks submission and becomes `validationMessage`. Otherwise the form calls `onSubmit(data, signal)`. The `submitting` flag covers validation and submission. A subsequent submission, uncanceled reset, or unmount supersedes validation and in-flight submission; descendant input events cancel only the validation phase and do not abort an already-running `onSubmit`.
+`useForm` and `Form` attach `root()` to a native form. The root disables automatic submit-time validation so it can snapshot FormData with the submitter, run the supplied `fields` in parallel, and focus the first failure in array order. It then calls native `reportValidity()` and the optional form-wide `validate(data, signal)`. A returned message blocks submission and becomes `validationMessage`. Otherwise the form calls `onSubmit(data, signal)`. The `submitting` flag covers validation and submission. A subsequent submission, uncanceled reset, or unmount supersedes validation and in-flight submission; uncanceled resets cancel in-flight validation before queued continuations can invoke `onSubmit`. Descendant input events and associated Select or Combobox selection changes cancel only the validation phase (and clear idle form validation messages) without aborting an already-running `onSubmit`.
 
 ## Number Field
 

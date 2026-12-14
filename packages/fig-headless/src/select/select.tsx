@@ -1,6 +1,8 @@
 import {
   choose,
+  createSelectionForm,
   type MultipleSelection,
+  sameValues,
   usePopupSelection,
 } from "../internal/selection.ts";
 import {
@@ -24,7 +26,6 @@ import {
   createChangeDetails,
 } from "../internal/changes.ts";
 import { expectHost } from "../internal/diagnostics.ts";
-import { createFormReset } from "../internal/form-reset.ts";
 import { usePartIds } from "../internal/ids.ts";
 import {
   createListbox,
@@ -295,7 +296,29 @@ export function useSelect<Value = unknown>(
   });
   const labels = useMemo(() => new WeakMap<HTMLElement, PartReference>(), []);
   const trigger = useMemo(() => createPartSlot(registrationChanged), []);
-  const formReset = useMemo(() => createFormReset(selection.reset), []);
+  const navigation = useMemo<{
+    committed: readonly Value[];
+    notified: readonly Value[] | undefined;
+    open: boolean;
+    resetting: boolean;
+    scrollTo?: { value: unknown };
+  }>(
+    () => ({
+      committed: values,
+      notified: undefined,
+      open: false,
+      resetting: false,
+    }),
+    [],
+  );
+  const formReset = useMemo(
+    () =>
+      createSelectionForm(() => {
+        navigation.resetting = true;
+        selection.reset();
+      }),
+    [],
+  );
   const select = useStableEvent((option: ListboxOption, event: Event) => {
     if (
       disabled ||
@@ -304,26 +327,31 @@ export function useSelect<Value = unknown>(
       trigger.node()?.matches(":disabled")
     )
       return;
-    if (
-      !selection.request(
-        (current) => choose(current, option.value as Value, multiple),
-        createChangeDetails(event, option.node),
-      )
-    )
+    const before = navigation.committed;
+    const previous = selection.current();
+    const next = choose(previous, option.value as Value, multiple);
+    if (!selection.request(() => next, createChangeDetails(event, option.node)))
       return;
+    if (!sameValues(previous, next) && navigation.committed === before) {
+      navigation.notified = next;
+      formReset.notify();
+    }
     if (!multiple) popover.setOpen(false);
   });
   const remove = useStableEvent((item: Value, _signal: AbortSignal) => {
     if (disabled || readOnly || trigger.node()?.matches(":disabled")) return;
-    selection.request(
-      (current) => current.filter((value) => !sameValue(item, value)),
-      createChangeDetails(null),
-    );
+    const before = navigation.committed;
+    const previous = selection.current();
+    const next = previous.filter((value) => !sameValue(item, value));
+    if (
+      selection.request(() => next, createChangeDetails(null)) &&
+      !sameValues(previous, next) &&
+      navigation.committed === before
+    ) {
+      navigation.notified = next;
+      formReset.notify();
+    }
   });
-  const navigation = useMemo<{ open: boolean; scrollTo?: { value: unknown } }>(
-    () => ({ open: false }),
-    [],
-  );
   const setHighlighted = useStableEvent(
     (next: unknown, scroll: boolean | undefined) => {
       if (scroll !== undefined)
@@ -335,6 +363,18 @@ export function useSelect<Value = unknown>(
   );
 
   useBeforePaint((signal) => {
+    if (!sameValues(navigation.committed, values)) {
+      navigation.committed = values;
+      if (
+        !navigation.resetting &&
+        (navigation.notified === undefined ||
+          !sameValues(navigation.notified, values))
+      ) {
+        formReset.notify();
+      }
+    }
+    navigation.notified = undefined;
+    navigation.resetting = false;
     const opening = popover.open && !navigation.open;
     navigation.open = popover.open;
     const mounted = registry.options();
@@ -405,7 +445,7 @@ export function useSelect<Value = unknown>(
     bindHiddenInput: formReset.bind,
     bindTrigger: (node, signal) => {
       trigger.bind(node, signal);
-      if (multiple) formReset.bind(node, signal);
+      formReset.bind(node, signal);
     },
     disabled,
     multiple,

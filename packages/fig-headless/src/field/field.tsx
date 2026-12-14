@@ -216,6 +216,8 @@ export function useField(options: FieldOptions = {}): FieldParts {
       const node = control();
       tracker.snapshot = controlSnapshot(node);
       if (ownSignal.aborted || externalSignal?.aborted) {
+        tracker.latest = undefined;
+        if (!ownSignal.aborted) setValidating(false);
         return Promise.resolve(false);
       }
       if (!validate) {
@@ -249,6 +251,10 @@ export function useField(options: FieldOptions = {}): FieldParts {
       if (!options.validate) return finish(true, null);
 
       const value = node.value;
+      const numeric =
+        node instanceof HTMLInputElement && node.type === "number"
+          ? node.valueAsNumber
+          : Number.NaN;
       const controller = externalSignal ? new AbortController() : undefined;
       const onOwnAbort = () => controller?.abort();
       const onExternalAbort = () => {
@@ -291,7 +297,8 @@ export function useField(options: FieldOptions = {}): FieldParts {
       if (typeof result === "string" || result === null) {
         release();
         if (activeSignal.aborted) return onAborted();
-        if (node !== control() || node.value !== value) {
+        if (node !== control() || !sameValidatedValue(node, value, numeric)) {
+          if (!ownSignal.aborted) setValidating(false);
           return Promise.resolve(false);
         }
         return finish(!result, result || null);
@@ -316,7 +323,8 @@ export function useField(options: FieldOptions = {}): FieldParts {
           if (message === abortedCheck || activeSignal.aborted) {
             return await onAborted();
           }
-          if (node !== control() || node.value !== value) return false;
+          if (node !== control() || !sameValidatedValue(node, value, numeric))
+            return false;
           setMessage(message || null);
           return !message;
         } catch (error) {
@@ -505,6 +513,19 @@ function abortable<T>(
       },
     );
   });
+}
+
+function sameValidatedValue(
+  node: FieldControl,
+  value: string,
+  numeric: number,
+): boolean {
+  return (
+    !node.validity.badInput &&
+    (node.value === value ||
+      (Number.isFinite(numeric) &&
+        (node as HTMLInputElement).valueAsNumber === numeric))
+  );
 }
 
 function controlSnapshot(node: HTMLElement | undefined): string | null {

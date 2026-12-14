@@ -3,8 +3,10 @@ import { type FigNode, useState } from "@bgub/fig";
 import { createRoot, on } from "@bgub/fig-dom";
 import { act } from "@bgub/fig-dom/test-utils";
 import { expect, it, vi, onTestFinished } from "vitest";
+import { useCombobox } from "../combobox/combobox.tsx";
 import { useField, type FieldOptions } from "../field/field.tsx";
 import { useNumberField } from "../number-field/number-field.tsx";
+import { useSelect } from "../select/select.tsx";
 import { useForm, type FormOptions } from "./form.tsx";
 
 async function setup(options: FieldOptions, formOptions: FormOptions) {
@@ -778,4 +780,591 @@ it("keeps existing error and aria-describedby visible while an async re-check is
   );
   await act(() => fieldApi.clearValidation());
   expect(container.querySelector("[data-error]")).toBeNull();
+});
+
+it.each(["field-first", "number-first"] as const)(
+  "preserves submit and async blur errors across NumberField blur normalization (%s)",
+  async (order) => {
+    const save = vi.fn();
+    const resolvers: ((message: string | null) => void)[] = [];
+    function Example(): FigNode {
+      const count = useNumberField({ name: "count" });
+      const field = useField({
+        validationMode: "onBlur",
+        validate: () =>
+          new Promise<string | null>((resolve) => {
+            resolvers.push(resolve);
+          }),
+      });
+      const form = useForm({ fields: [field], onSubmit: save });
+      return (
+        <div>
+          <form mix={form.root()}>
+            <label mix={field.label()}>Count</label>
+            <input
+              data-count=""
+              mix={
+                order === "field-first"
+                  ? [field.control(), count.input()]
+                  : [count.input(), field.control()]
+              }
+            />
+            {field.invalid && (
+              <p data-err="" mix={field.error()}>
+                {field.validationMessage}
+              </p>
+            )}
+            <button type="submit">Save</button>
+          </form>
+          <button type="button" data-outside="">
+            Outside
+          </button>
+        </div>
+      );
+    }
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    onTestFinished(async () => {
+      await act(() => root.unmount());
+      container.remove();
+    });
+    await act(() => root.render(<Example />));
+
+    const form = container.querySelector("form")!;
+    const input = container.querySelector<HTMLInputElement>("[data-count]")!;
+    const outside =
+      container.querySelector<HTMLButtonElement>("[data-outside]")!;
+
+    // Scenario 1a: Submit with "1.00", then blur while pending -> resolves valid -> submits without stealing focus.
+    await act(() => {
+      input.focus();
+      input.value = "1.00";
+      input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    });
+    await act(() =>
+      form.dispatchEvent(
+        new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+      ),
+    );
+    expect(resolvers).toHaveLength(1);
+    await act(() => {
+      outside.focus();
+    });
+    expect(input.value).toBe("1");
+    expect(resolvers).toHaveLength(2);
+    expect(document.activeElement).toBe(outside);
+    await act(() => resolvers[1]!(null));
+    expect(save).toHaveBeenCalledOnce();
+    expect(save.mock.calls[0]?.[0].get("count")).toBe("1.00");
+    expect(document.activeElement).toBe(outside);
+
+    // Scenario 1b: Submit with "1.00", then blur while pending -> resolves invalid -> focuses input & shows error.
+    await act(() => {
+      input.focus();
+      input.value = "1.00";
+      input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    });
+    await act(() =>
+      form.dispatchEvent(
+        new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+      ),
+    );
+    await act(() => {
+      outside.focus();
+    });
+    expect(input.value).toBe("1");
+    expect(resolvers).toHaveLength(4);
+    await act(() => resolvers[3]!("Must be whole"));
+    expect(save).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(input);
+    expect(container.querySelector("[data-err]")?.textContent).toBe(
+      "Must be whole",
+    );
+
+    // Scenario 2: Ordinary blur after typing "1.00" with async error displays the error.
+    await act(() => {
+      input.focus();
+      input.value = "2.00";
+      input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    });
+    expect(container.querySelector("[data-err]")).toBeNull();
+    await act(() => {
+      outside.focus();
+    });
+    expect(input.value).toBe("2");
+    expect(resolvers).toHaveLength(5);
+    await act(() => resolvers[4]!("Blur error"));
+    expect(container.querySelector("[data-err]")?.textContent).toBe(
+      "Blur error",
+    );
+  },
+);
+
+it("cancels in-flight validation and clears idle messages on Select and Combobox changes without aborting onSubmit", async () => {
+  let resolveValidate!: (message: string | null) => void;
+  let validateSignal!: AbortSignal;
+  let finishSubmit!: () => void;
+  let submitSignal!: AbortSignal;
+  let validateMode: "pending" | "error" | "pass" = "pending";
+  let submitMode: "sync" | "pending" = "sync";
+  const save = vi.fn((data: FormData, signal: AbortSignal) => {
+    submitSignal = signal;
+    if (submitMode === "pending") {
+      return new Promise<void>((resolve) => {
+        finishSubmit = resolve;
+      });
+    }
+    return undefined;
+  });
+  const inputEvents = vi.fn();
+
+  function Example(): FigNode {
+    const select = useSelect<string>({
+      multiple: true,
+      name: "fruit",
+      defaultValue: ["a"],
+      defaultOpen: true,
+    });
+    const singleSelect = useSelect<string>({
+      name: "kind",
+      defaultValue: "x",
+      defaultOpen: true,
+    });
+    const combo = useCombobox<string>({
+      multiple: true,
+      name: "tag",
+      defaultValue: ["t1"],
+      defaultOpen: true,
+    });
+    const comboField = useField({
+      validate: (value) => (value === "bad" ? "Bad query" : null),
+    });
+    const form = useForm({
+      fields: [comboField],
+      validate: (_data, signal) => {
+        validateSignal = signal;
+        if (validateMode === "error") return "Form error";
+        if (validateMode === "pass") return null;
+        return new Promise<string | null>((resolve) => {
+          resolveValidate = resolve;
+        });
+      },
+      onSubmit: save,
+    });
+    return (
+      <form mix={form.root()}>
+        <button type="button" aria-label="Fruit" mix={select.trigger()}>
+          Fruit
+        </button>
+        <div aria-label="Fruit" mix={select.popup()}>
+          <div data-select-a="" mix={select.option("a")}>
+            A
+          </div>
+          <div data-select-b="" mix={select.option("b")}>
+            B
+          </div>
+        </div>
+        {select.value.map((item) => (
+          <input key={item} mix={select.hiddenInput(item)} />
+        ))}
+        <button
+          type="button"
+          data-remove-select-a=""
+          mix={on("click", () => select.remove("a"))}
+        >
+          Remove A
+        </button>
+
+        <button type="button" aria-label="Kind" mix={singleSelect.trigger()}>
+          Kind
+        </button>
+        <div aria-label="Kind" mix={singleSelect.popup()}>
+          <div data-kind-x="" mix={singleSelect.option("x")}>
+            X
+          </div>
+          <div data-kind-y="" mix={singleSelect.option("y")}>
+            Y
+          </div>
+        </div>
+        <input mix={singleSelect.hiddenInput()} />
+
+        <label mix={comboField.label()}>Tags</label>
+        <input
+          data-combo-input=""
+          mix={[on("input", inputEvents), comboField.control(), combo.input()]}
+        />
+        <div mix={combo.popup()}>
+          <div data-combo-t1="" mix={combo.option("t1")}>
+            t1
+          </div>
+          <div data-combo-t2="" mix={combo.option("t2")}>
+            t2
+          </div>
+        </div>
+        {combo.value.map((item) => (
+          <input key={item} mix={combo.hiddenInput(item)} />
+        ))}
+        <button
+          type="button"
+          data-remove-combo-t1=""
+          mix={on("click", () => combo.remove("t1"))}
+        >
+          Remove t1
+        </button>
+
+        <output>{form.validationMessage}</output>
+        <button type="submit" disabled={form.submitting}>
+          Save
+        </button>
+      </form>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const form = container.querySelector("form")!;
+  const submitBtn = container.querySelector<HTMLButtonElement>(
+    'button[type="submit"]',
+  )!;
+  const output = container.querySelector("output")!;
+  const submit = () =>
+    act(() =>
+      form.dispatchEvent(
+        new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+      ),
+    );
+  const click = (selector: string) =>
+    act(() =>
+      container
+        .querySelector<HTMLElement>(selector)!
+        .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })),
+    );
+
+  // 1. Toggling multi-Select during async form validation cancels validation so stale ["a"] is never submitted.
+  await submit();
+  expect(validateSignal.aborted).toBe(false);
+  expect(submitBtn.disabled).toBe(true);
+  await click("[data-select-b]");
+  expect(validateSignal.aborted).toBe(true);
+  expect(submitBtn.disabled).toBe(false);
+  await act(() => resolveValidate(null));
+  expect(save).not.toHaveBeenCalled();
+
+  // 2. Toggling multi-Combobox during async form validation cancels validation without firing input on the textbox.
+  await submit();
+  expect(validateSignal.aborted).toBe(false);
+  await click("[data-combo-t2]");
+  expect(validateSignal.aborted).toBe(true);
+  expect(inputEvents).not.toHaveBeenCalled();
+  await act(() => resolveValidate(null));
+  expect(save).not.toHaveBeenCalled();
+
+  // 3. Single-Select change during async validation cancels validation.
+  await submit();
+  expect(validateSignal.aborted).toBe(false);
+  await click("[data-kind-y]");
+  expect(validateSignal.aborted).toBe(true);
+  await act(() => resolveValidate(null));
+  expect(save).not.toHaveBeenCalled();
+
+  // 4. remove() on Select and Combobox cancels in-flight validation too.
+  await submit();
+  await click("[data-remove-select-a]");
+  expect(validateSignal.aborted).toBe(true);
+  await act(() => resolveValidate(null));
+  expect(save).not.toHaveBeenCalled();
+
+  await submit();
+  await click("[data-remove-combo-t1]");
+  expect(validateSignal.aborted).toBe(true);
+  await act(() => resolveValidate(null));
+  expect(save).not.toHaveBeenCalled();
+
+  // 4b. Single-Combobox option selection cancels in-flight validation too.
+  let singleComboSignal!: AbortSignal;
+  let resolveSingleCombo!: (message: string | null) => void;
+  const singleComboSave = vi.fn();
+  function SingleComboForm(): FigNode {
+    const combo = useCombobox<string>({
+      name: "single",
+      defaultValue: "one",
+      defaultOpen: true,
+    });
+    const form = useForm({
+      validate: (_data, signal) => {
+        singleComboSignal = signal;
+        return new Promise<string | null>((resolve) => {
+          resolveSingleCombo = resolve;
+        });
+      },
+      onSubmit: singleComboSave,
+    });
+    return (
+      <form mix={form.root()}>
+        <input aria-label="Single" mix={combo.input()} />
+        <div mix={combo.popup()}>
+          <div data-sc-one="" mix={combo.option("one")}>
+            One
+          </div>
+          <div data-sc-two="" mix={combo.option("two")}>
+            Two
+          </div>
+        </div>
+        <input mix={combo.hiddenInput()} />
+      </form>
+    );
+  }
+  const scContainer = document.createElement("div");
+  document.body.append(scContainer);
+  const scRoot = createRoot(scContainer);
+  onTestFinished(async () => {
+    await act(() => scRoot.unmount());
+    scContainer.remove();
+  });
+  await act(() => scRoot.render(<SingleComboForm />));
+  const scForm = scContainer.querySelector("form")!;
+  await act(() =>
+    scForm.dispatchEvent(
+      new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+    ),
+  );
+  expect(singleComboSignal.aborted).toBe(false);
+  await act(() =>
+    scContainer
+      .querySelector<HTMLElement>("[data-sc-two]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })),
+  );
+  expect(singleComboSignal.aborted).toBe(true);
+  await act(() => resolveSingleCombo(null));
+  expect(singleComboSave).not.toHaveBeenCalled();
+
+  // 5. Idle form-level validationMessage clears when Select or Combobox changes.
+  validateMode = "error";
+  await submit();
+  expect(output.textContent).toBe("Form error");
+  await click("[data-select-a]");
+  expect(output.textContent).toBe("");
+
+  await submit();
+  expect(output.textContent).toBe("Form error");
+  await click("[data-combo-t1]");
+  expect(output.textContent).toBe("");
+
+  // 6. Changing Select or Combobox during an already-running onSubmit does NOT abort onSubmit.
+  validateMode = "pass";
+  submitMode = "pending";
+  await submit();
+  expect(save).toHaveBeenCalledOnce();
+  expect(submitSignal.aborted).toBe(false);
+  expect(submitBtn.disabled).toBe(true);
+  await click("[data-select-b]");
+  await click("[data-combo-t2]");
+  expect(submitSignal.aborted).toBe(false);
+  expect(submitBtn.disabled).toBe(true);
+  await act(() => finishSubmit());
+  expect(submitBtn.disabled).toBe(false);
+});
+
+it("cancels validation synchronously before queued continuations on uncanceled reset while honoring prevented reset", async () => {
+  let resolveValidation!: (message: string | null) => void;
+  let finishSubmit!: () => void;
+  let submitSignal!: AbortSignal;
+  let validationMode: "pending" | "pass" = "pending";
+  let submitMode: "sync" | "pending" = "sync";
+  let preventBefore = false;
+  let preventAfter = false;
+  let stopPropAfter = false;
+
+  const save = vi.fn((_data: FormData, signal: AbortSignal) => {
+    submitSignal = signal;
+    if (submitMode === "pending") {
+      return new Promise<void>((resolve) => {
+        finishSubmit = resolve;
+      });
+    }
+    return undefined;
+  });
+
+  function Example(): FigNode {
+    const form = useForm({
+      validate: () => {
+        if (validationMode === "pass") return null;
+        return new Promise<string | null>((resolve) => {
+          resolveValidation = resolve;
+        });
+      },
+      onSubmit: save,
+    });
+    return (
+      <form
+        mix={[
+          on("reset", (event) => {
+            if (preventBefore) event.preventDefault();
+          }),
+          form.root(),
+          on("reset", (event) => {
+            if (stopPropAfter) event.stopPropagation();
+            if (preventAfter) event.preventDefault();
+          }),
+        ]}
+      >
+        <input aria-label="Name" name="name" defaultValue="init" />
+        <button type="submit" disabled={form.submitting}>
+          Save
+        </button>
+      </form>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const form = container.querySelector("form")!;
+  const submitBtn = container.querySelector("button")!;
+  const submit = () =>
+    act(() =>
+      form.dispatchEvent(
+        new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+      ),
+    );
+
+  // 1. Uncanceled reset immediately after resolveValidation(null) prevents onSubmit.
+  await submit();
+  await act(() => {
+    resolveValidation(null);
+    form.reset();
+  });
+  expect(save).not.toHaveBeenCalled();
+  expect(submitBtn.disabled).toBe(false);
+
+  // 2. Uncanceled reset with stopPropagation() still prevents onSubmit.
+  stopPropAfter = true;
+  await submit();
+  await act(() => {
+    resolveValidation(null);
+    form.reset();
+  });
+  expect(save).not.toHaveBeenCalled();
+  expect(submitBtn.disabled).toBe(false);
+  stopPropAfter = false;
+
+  // 3. Prevented reset (listener AFTER form.root()) allows onSubmit to run.
+  preventAfter = true;
+  await submit();
+  await act(() => {
+    resolveValidation(null);
+    form.reset();
+  });
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(submitSignal.aborted).toBe(false);
+  preventAfter = false;
+
+  // 4. Prevented reset (listener BEFORE form.root()) allows onSubmit to run.
+  preventBefore = true;
+  await submit();
+  await act(() => {
+    resolveValidation(null);
+    form.reset();
+  });
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(submitSignal.aborted).toBe(false);
+  preventBefore = false;
+
+  // 5. Prevented reset with stopPropagation() allows onSubmit to run.
+  preventAfter = true;
+  stopPropAfter = true;
+  await submit();
+  await act(() => {
+    resolveValidation(null);
+    form.reset();
+  });
+  expect(save).toHaveBeenCalledTimes(3);
+  preventAfter = false;
+  stopPropAfter = false;
+
+  // 6. Prevented reset during submitting keeps onSubmit alive; uncanceled reset aborts it.
+  validationMode = "pass";
+  submitMode = "pending";
+  await submit();
+  expect(save).toHaveBeenCalledTimes(4);
+  expect(submitSignal.aborted).toBe(false);
+  expect(submitBtn.disabled).toBe(true);
+
+  preventAfter = true;
+  await act(() => form.reset());
+  expect(submitSignal.aborted).toBe(false);
+  expect(submitBtn.disabled).toBe(true);
+
+  preventAfter = false;
+  await act(() => form.reset());
+  expect(submitSignal.aborted).toBe(true);
+  expect(submitBtn.disabled).toBe(false);
+  await act(() => finishSubmit());
+
+  // 7. Detached form reset still honors prevented vs uncanceled reset during submitting.
+  await submit();
+  expect(submitSignal.aborted).toBe(false);
+  container.remove();
+  preventAfter = true;
+  await act(() => form.reset());
+  expect(submitSignal.aborted).toBe(false);
+  preventAfter = false;
+  await act(() => form.reset());
+  expect(submitSignal.aborted).toBe(true);
+  await act(() => finishSubmit());
+});
+
+it("clears validating when field.validate is called with a pre-aborted signal while pending", async () => {
+  let fieldApi!: ReturnType<typeof useField>;
+  function Example(): FigNode {
+    const field = useField({
+      validate: () => new Promise<string | null>(() => {}),
+    });
+    fieldApi = field;
+    return (
+      <form>
+        <label mix={field.label()}>Name</label>
+        <input mix={field.control()} />
+        <span data-validating="">{String(field.validating)}</span>
+      </form>
+    );
+  }
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  await act(() => {
+    void fieldApi.validate();
+  });
+  expect(container.querySelector("[data-validating]")!.textContent).toBe(
+    "true",
+  );
+
+  let result = true;
+  await act(async () => {
+    result = await fieldApi.validate(AbortSignal.abort());
+  });
+  expect(result).toBe(false);
+  expect(container.querySelector("[data-validating]")!.textContent).toBe(
+    "false",
+  );
 });
