@@ -1089,6 +1089,47 @@ test("first selection cancels validation on Form B when trigger/input belongs to
     window.__headlessFormTest.splitFormBResolvers[3]!(null);
   });
   await expect(outputB).toHaveText("1:splitSelect=one&splitTag=t1");
+
+  // 5. Resolving Form B validation then resetting Form A a microtask later still aborts Form B before onSubmit.
+  await page.locator("[data-split-select-trigger]").click();
+  await page.locator("[data-split-select-opt-one]").click();
+  await page.locator("[data-split-combo-input]").click();
+  await page.locator("[data-split-combo-opt-t1]").click();
+  await submitB.click();
+  await expect(submitB).toBeDisabled();
+  await page.evaluate(async () => {
+    window.__headlessFormTest.splitFormBResolvers[4]!(null);
+    await Promise.resolve();
+    document.querySelector<HTMLFormElement>("[data-split-form-a]")!.reset();
+  });
+  await expect(submitB).toBeEnabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.splitFormBSignals[4]!.aborted,
+    ),
+  ).toBe(true);
+  await page.waitForTimeout(30);
+  await expect(outputB).toHaveText("1:splitSelect=one&splitTag=t1");
+
+  // 6. Synchronous formA.reset() followed immediately by formB.requestSubmit(skipValidationButton) submits empty.
+  await page.locator("[data-split-select-trigger]").click();
+  await page.locator("[data-split-select-opt-one]").click();
+  await page.locator("[data-split-combo-input]").click();
+  await page.locator("[data-split-combo-opt-t1]").click();
+  await page.evaluate(() => {
+    const formA = document.querySelector<HTMLFormElement>(
+      "[data-split-form-a]",
+    )!;
+    const formB = document.querySelector<HTMLFormElement>(
+      "[data-split-form-b]",
+    )!;
+    const skipButton = document.querySelector<HTMLButtonElement>(
+      "[data-split-form-b-skip]",
+    )!;
+    formA.reset();
+    formB.requestSubmit(skipButton);
+  });
+  await expect(outputB).toHaveText("2:");
   expect(errors()).toEqual([]);
 });
 
@@ -1175,5 +1216,60 @@ test("form.reset() inside formdata cancels submission on forms without validator
     form.requestSubmit();
   });
   await expect(output).toHaveText("1:item=edited");
+  expect(errors()).toEqual([]);
+});
+
+test("edits and selection removals inside formdata cancel stale submissions", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const input = page.locator("[data-formdata-edit-input]");
+  const output = page.locator("[data-formdata-edit-output]");
+
+  // 1. Mutating an empty required input and dispatching input inside formdata cancels stale item= submission.
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>(
+      "[data-formdata-edit-form]",
+    )!;
+    const field = document.querySelector<HTMLInputElement>(
+      "[data-formdata-edit-input]",
+    )!;
+    form.addEventListener(
+      "formdata",
+      () => {
+        field.value = "valid";
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      },
+      { once: true },
+    );
+    form.requestSubmit();
+  });
+  await expect(input).toHaveValue("valid");
+  await page.waitForTimeout(30);
+  await expect(output).toHaveText("0:");
+
+  // 2. Removing a selection inside formdata cancels stale fruit=apple submission (including formnovalidate).
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>(
+      "[data-formdata-edit-form]",
+    )!;
+    const skip = document.querySelector<HTMLButtonElement>(
+      "[data-formdata-edit-skip]",
+    )!;
+    form.addEventListener(
+      "formdata",
+      () => {
+        window.__headlessFormTest.removeFormDataFruit("apple");
+      },
+      { once: true },
+    );
+    form.requestSubmit(skip);
+  });
+  await page.waitForTimeout(30);
+  await expect(output).toHaveText("0:");
+
+  // 3. Clean submit after those edits submits the current state cleanly.
+  await page.locator("[data-formdata-edit-submit]").click();
+  await expect(output).toHaveText("1:item=valid");
   expect(errors()).toEqual([]);
 });

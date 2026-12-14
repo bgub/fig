@@ -2248,6 +2248,9 @@ it("cancels validation on Form B when first selection mounts hidden inputs on Fo
           <button type="submit" disabled={formB.submitting}>
             Save B
           </button>
+          <button type="submit" formnovalidate data-form-b-skip="">
+            Skip B
+          </button>
         </form>
         {select.value.map((item) => (
           <input
@@ -2306,6 +2309,8 @@ it("cancels validation on Form B when first selection mounts hidden inputs on Fo
 
   // 3. With both options selected, resetting Form A while Form B is validating aborts Form B's stale validation.
   const formA = container.querySelector<HTMLFormElement>("[data-form-a]")!;
+  const skipB =
+    container.querySelector<HTMLButtonElement>("[data-form-b-skip]")!;
   expect(new FormData(formB).getAll("splitSelect")).toEqual(["one"]);
   expect(new FormData(formB).getAll("splitTag")).toEqual(["t1"]);
   await submitB();
@@ -2317,6 +2322,51 @@ it("cancels validation on Form B when first selection mounts hidden inputs on Fo
   expect([...new FormData(formB)]).toEqual([]);
   await act(() => resolversB[2]!(null));
   expect(saveB).not.toHaveBeenCalled();
+
+  // 4. Resolving Form B validation then resetting Form A a microtask later still aborts Form B before onSubmit.
+  await act(() => {
+    container
+      .querySelector<HTMLElement>("[data-split-select-opt]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    container
+      .querySelector<HTMLElement>("[data-split-combo-opt]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+  });
+  expect(new FormData(formB).getAll("splitSelect")).toEqual(["one"]);
+  expect(new FormData(formB).getAll("splitTag")).toEqual(["t1"]);
+  await submitB();
+  await act(async () => {
+    resolversB[3]!(null);
+    await Promise.resolve();
+    formA.reset();
+  });
+  expect(signalsB[3]!.aborted).toBe(true);
+  expect([...new FormData(formB)]).toEqual([]);
+  expect(saveB).not.toHaveBeenCalled();
+
+  // 5. Synchronous formA.reset() followed immediately by formB submit (with formnovalidate) submits empty.
+  await act(() => {
+    container
+      .querySelector<HTMLElement>("[data-split-select-opt]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    container
+      .querySelector<HTMLElement>("[data-split-combo-opt]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+  });
+  expect(new FormData(formB).getAll("splitSelect")).toEqual(["one"]);
+  expect(new FormData(formB).getAll("splitTag")).toEqual(["t1"]);
+  await act(() => {
+    formA.reset();
+    formB.dispatchEvent(
+      new SubmitEvent("submit", {
+        bubbles: true,
+        cancelable: true,
+        submitter: skipB,
+      }),
+    );
+  });
+  expect(saveB).toHaveBeenCalledOnce();
+  expect([...saveB.mock.calls[0]![0]]).toEqual([]);
 });
 
 it("commits remove() and select() synchronously before immediate form submission", async () => {
@@ -2499,4 +2549,105 @@ it("cancels submission when form.reset() runs inside the formdata event", async 
   );
   expect(save).toHaveBeenCalledOnce();
   expect(save.mock.calls[0]?.[0].get("item")).toBe("edited");
+});
+
+it("cancels submission when formdata listeners mutate inputs or remove selections", async () => {
+  const save = vi.fn();
+  let removeFruit!: (item: string) => void;
+  const NativeFormData = globalThis.FormData;
+  class BrowserFormData extends NativeFormData {
+    constructor(form?: HTMLFormElement, submitter?: HTMLElement | null) {
+      super(form, submitter);
+      if (form) {
+        form.dispatchEvent(new Event("formdata", { bubbles: true }));
+      }
+    }
+  }
+  globalThis.FormData = BrowserFormData;
+  onTestFinished(() => {
+    globalThis.FormData = NativeFormData;
+  });
+
+  function Example(): FigNode {
+    const fruit = useSelect<string>({
+      multiple: true,
+      name: "fruit",
+      defaultValue: ["apple"],
+    });
+    removeFruit = (item) => fruit.remove(item);
+    const form = useForm({ onSubmit: save });
+    return (
+      <form mix={form.root()}>
+        <input aria-label="Item" name="item" required />
+        <button type="button" aria-label="Fruit" mix={fruit.trigger()}>
+          Fruit
+        </button>
+        <div aria-label="Fruit" mix={fruit.popup()}>
+          <div mix={fruit.option("apple")}>Apple</div>
+        </div>
+        {fruit.value.map((item) => (
+          <input key={item} mix={fruit.hiddenInput(item)} />
+        ))}
+        <button type="submit">Save</button>
+        <button type="submit" formnovalidate data-skip="">
+          Skip
+        </button>
+      </form>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const form = container.querySelector("form")!;
+  const input =
+    container.querySelector<HTMLInputElement>('input[name="item"]')!;
+  const skip = container.querySelector<HTMLButtonElement>("[data-skip]")!;
+
+  // 1. Mutating an empty required input and dispatching input inside formdata cancels stale submission.
+  form.addEventListener(
+    "formdata",
+    () => {
+      input.value = "valid";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    },
+    { once: true },
+  );
+  await act(() =>
+    form.dispatchEvent(
+      new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+    ),
+  );
+  expect(input.value).toBe("valid");
+  expect(save).not.toHaveBeenCalled();
+
+  // 2. Removing a selection inside formdata cancels submission (even with formnovalidate).
+  form.addEventListener("formdata", () => removeFruit("apple"), { once: true });
+  await act(() =>
+    form.dispatchEvent(
+      new SubmitEvent("submit", {
+        bubbles: true,
+        cancelable: true,
+        submitter: skip,
+      }),
+    ),
+  );
+  expect(save).not.toHaveBeenCalled();
+  expect(new NativeFormData(form).getAll("fruit")).toEqual([]);
+
+  // 3. Subsequent clean submission proceeds with the updated state.
+  await act(() =>
+    form.dispatchEvent(
+      new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+    ),
+  );
+  expect(save).toHaveBeenCalledOnce();
+  expect(save.mock.calls[0]?.[0].get("item")).toBe("valid");
+  expect(save.mock.calls[0]?.[0].getAll("fruit")).toEqual([]);
 });

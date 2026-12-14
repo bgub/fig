@@ -32,7 +32,6 @@ export function createFormReset(
     let current = forms.get(form);
     if (!current) {
       const controller = new AbortController();
-      const formSignal = controller.signal;
       current = [controller, 0];
       forms.set(form, current);
       form.addEventListener(
@@ -45,23 +44,22 @@ export function createFormReset(
           const pending = new Promise<void>((resolve) => {
             done = resolve;
           });
-          const set = pendingResets.get(form) ?? new Set<Promise<void>>();
-          pendingResets.set(form, set.add(pending));
-          const onAbort = () =>
-            queueMicrotask(() => {
-              if (!forms.has(form)) finish(false);
-            });
-          const finish = (run: boolean, sync = true) => {
+          const owners = new Set(forms.keys());
+          for (const owner of owners)
+            pendingResets.set(
+              owner,
+              (pendingResets.get(owner) ?? new Set()).add(pending),
+            );
+          const finish = (sync = true) => {
             if (!done) return;
             const resolve = done;
             done = undefined;
             clearTimeout(timer);
-            formSignal.removeEventListener("abort", onAbort);
-            set.delete(pending);
+            for (const owner of owners)
+              pendingResets.get(owner)?.delete(pending);
             flushers.delete(flushOne);
             try {
               if (
-                run &&
                 forms.has(form) &&
                 !event.defaultPrevented &&
                 allow?.() !== false
@@ -74,20 +72,19 @@ export function createFormReset(
             }
           };
           const flushOne = (sync: boolean) => {
-            if (!event.eventPhase) finish(true, sync);
+            if (!forms.has(form) || !event.eventPhase) finish(sync);
           };
           flushers.add(flushOne);
-          formSignal.addEventListener("abort", onAbort, { once: true });
           // The platform resets native values after dispatch. Cancellation is
           // final only then; during UI clicks microtasks flush mid-dispatch
           // while eventPhase is non-zero, so defer to a macrotask then.
           queueMicrotask(() => {
-            if (!forms.has(form)) finish(false);
-            else if (event.eventPhase) timer = setTimeout(finish, 0, true);
-            else finish(true);
+            if (forms.has(form) && event.eventPhase)
+              timer = setTimeout(finish, 0);
+            else finish();
           });
         },
-        { capture: true, signal: formSignal },
+        { capture: true, signal: controller.signal },
       );
     }
     current[1]++;
@@ -98,6 +95,7 @@ export function createFormReset(
       if (--current[1]) return;
       current[0].abort();
       forms.delete(form);
+      if (flushers.size) queueMicrotask(flush);
     };
     const entry: [HTMLFormElement, AbortSignal, () => void] = [
       form,

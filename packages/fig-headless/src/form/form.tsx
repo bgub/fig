@@ -94,6 +94,7 @@ export function useForm(options: FormOptions): FormParts {
         tracker.phase = IDLE;
         for (let reset = nextReset(); reset; reset = nextReset()) await reset;
         if (signal.aborted || !form.isConnected) return;
+        tracker.phase = VALIDATING;
         const data = new FormData(form, submitter);
         for (let reset = nextReset(); reset; reset = nextReset()) await reset;
         if (signal.aborted || !form.isConnected) return;
@@ -105,7 +106,6 @@ export function useForm(options: FormOptions): FormParts {
             submitter.formNoValidate
           )
         ) {
-          tracker.phase = VALIDATING;
           const fields = options.fields ?? [];
           if (fields.length > 0) {
             const valid = await Promise.all(

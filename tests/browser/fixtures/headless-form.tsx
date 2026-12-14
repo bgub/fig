@@ -44,6 +44,7 @@ interface HeadlessFormTestBridge {
   setMainCountValue: (next: number | null) => void;
   removeImmediateFruit: (item: string) => void;
   removeImmediateTag: (item: string) => void;
+  removeFormDataFruit: (item: string) => void;
 }
 
 declare global {
@@ -86,6 +87,7 @@ const bridge: HeadlessFormTestBridge = {
   setMainCountValue: () => {},
   removeImmediateFruit: () => {},
   removeImmediateTag: () => {},
+  removeFormDataFruit: () => {},
 };
 window.__headlessFormTest = bridge;
 
@@ -553,6 +555,9 @@ function SplitOwnerSelectionForm() {
         >
           Send Split B
         </button>
+        <button type="submit" formnovalidate data-split-form-b-skip="">
+          Skip Split B
+        </button>
         <span data-split-form-b-output="">
           {submitCountB}:{submittedB}
         </span>
@@ -686,6 +691,51 @@ function FormDataResetForm() {
   );
 }
 
+function FormDataEditForm() {
+  const [submitted, setSubmitted] = useState("");
+  const [submitCount, setSubmitCount] = useState(0);
+  const fruit = useSelect<string>({
+    multiple: true,
+    name: "fruit",
+    defaultValue: ["apple"],
+  });
+  bridge.removeFormDataFruit = (item) => fruit.remove(item);
+  const form = useForm({
+    onSubmit: (data) => {
+      setSubmitCount((n) => n + 1);
+      setSubmitted(serializeFormData(data));
+    },
+  });
+  return (
+    <form data-formdata-edit-form="" mix={form.root()}>
+      <input
+        aria-label="Required Item"
+        data-formdata-edit-input=""
+        name="item"
+        required
+      />
+      <button type="button" aria-label="Draft Produce" mix={fruit.trigger()}>
+        Draft Produce
+      </button>
+      <div aria-label="Draft Produce" mix={fruit.popup()}>
+        <div mix={fruit.option("apple")}>Draft Option</div>
+      </div>
+      {fruit.value.map((item) => (
+        <input key={item} mix={fruit.hiddenInput(item)} />
+      ))}
+      <button type="submit" data-formdata-edit-submit="">
+        Send Edit
+      </button>
+      <button type="submit" formnovalidate data-formdata-edit-skip="">
+        Skip Edit
+      </button>
+      <span data-formdata-edit-output="">
+        {submitCount}:{submitted}
+      </span>
+    </form>
+  );
+}
+
 function Example() {
   const [result, setResult] = useState("");
   const count = useNumberField({
@@ -807,6 +857,7 @@ function Example() {
       <OnChangeResetForm />
       <ImmediateSelectionSubmitForm />
       <FormDataResetForm />
+      <FormDataEditForm />
     </>
   );
 }

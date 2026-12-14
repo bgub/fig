@@ -220,13 +220,23 @@ it("passes the resetting form element to onReset across multiple form owners", a
   registry.bind(inputB, lifetime.signal);
 
   formA.reset();
-  await Promise.resolve();
+  const pendingA = waitFormResets(formA);
+  const pendingB = waitFormResets(formB);
+  expect(pendingA).not.toBeNull();
+  expect(pendingB).not.toBeNull();
+  await pendingB;
   expect(reset).toHaveBeenCalledTimes(1);
   expect(reset).toHaveBeenLastCalledWith(formA);
+  expect(waitFormResets(formA)).toBeNull();
+  expect(waitFormResets(formB)).toBeNull();
 
   formB.reset();
-  await Promise.resolve();
+  const pendingFromB = waitFormResets(formA);
+  expect(pendingFromB).not.toBeNull();
+  await pendingFromB;
   expect(reset).toHaveBeenCalledTimes(2);
   expect(reset).toHaveBeenLastCalledWith(formB);
+  expect(waitFormResets(formA)).toBeNull();
+  expect(waitFormResets(formB)).toBeNull();
   lifetime.abort();
 });
