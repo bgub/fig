@@ -1368,3 +1368,214 @@ it("clears validating when field.validate is called with a pre-aborted signal wh
     "false",
   );
 });
+
+it("cancels validation for external form-associated Combobox and controlled multi-Select cleared to empty", async () => {
+  const resolvers: ((message: string | null) => void)[] = [];
+  const signals: AbortSignal[] = [];
+  let finishSubmit!: () => void;
+  let submitSignal!: AbortSignal;
+  let submitAsync = false;
+  let setSelected = (_next: readonly string[]) => {};
+  const save = vi.fn((_data: FormData, signal: AbortSignal) => {
+    submitSignal = signal;
+    if (submitAsync) {
+      return new Promise<void>((resolve) => {
+        finishSubmit = resolve;
+      });
+    }
+    return undefined;
+  });
+
+  function Example(): FigNode {
+    const [selected, setSelectedState] = useState<readonly string[]>(["one"]);
+    setSelected = setSelectedState;
+    const combo = useCombobox<string>({
+      name: "extCombo",
+      defaultValue: "a",
+      defaultInputValue: "Alpha",
+      defaultOpen: true,
+    });
+    const select = useSelect<string>({
+      multiple: true,
+      name: "extSelect",
+      value: selected,
+      onValueChange: setSelectedState,
+    });
+    const form = useForm({
+      validate: (_data, signal) => {
+        signals.push(signal);
+        return new Promise<string | null>((resolve) => {
+          resolvers.push(resolve);
+        });
+      },
+      onSubmit: save,
+    });
+    return (
+      <div>
+        <form id="external-form-owner" mix={form.root()}>
+          <button type="submit" disabled={form.submitting}>
+            Save
+          </button>
+        </form>
+        <input
+          form="external-form-owner"
+          aria-label="External Combo"
+          data-ext-combo=""
+          mix={combo.input()}
+        />
+        <div mix={combo.popup()}>
+          <div data-ext-opt-a="" mix={combo.option("a")}>
+            Alpha
+          </div>
+          <div data-ext-opt-b="" mix={combo.option("b")}>
+            Beta
+          </div>
+        </div>
+        <input form="external-form-owner" mix={combo.hiddenInput()} />
+        <button
+          type="button"
+          aria-label="External Select"
+          mix={select.trigger()}
+        >
+          External Select
+        </button>
+        <div aria-label="External Select" mix={select.popup()}>
+          <div mix={select.option("one")}>One</div>
+        </div>
+        {select.value.map((item) => (
+          <input
+            key={item}
+            form="external-form-owner"
+            mix={select.hiddenInput(item)}
+          />
+        ))}
+      </div>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const form = container.querySelector("form")!;
+  const comboInput =
+    container.querySelector<HTMLInputElement>("[data-ext-combo]")!;
+  const submit = () =>
+    act(() =>
+      form.dispatchEvent(
+        new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+      ),
+    );
+
+  // 1. External Combobox: typing clears selection "a" and cancels pending validation.
+  await submit();
+  expect(signals[0]!.aborted).toBe(false);
+  await act(() => {
+    comboInput.value = "Al";
+    comboInput.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  });
+  expect(signals[0]!.aborted).toBe(true);
+  await act(() => resolvers[0]!(null));
+  expect(save).not.toHaveBeenCalled();
+
+  // 2. Controlled multi-Select with trigger outside form and only hidden inputs associated via form="owner":
+  // clearing ["one"] -> [] unmounts the last hidden input before useBeforePaint, yet still cancels validation.
+  await submit();
+  expect(signals[1]!.aborted).toBe(false);
+  await act(() => setSelected([]));
+  expect(signals[1]!.aborted).toBe(true);
+  await act(() => resolvers[1]!(null));
+  expect(save).not.toHaveBeenCalled();
+
+  // 3. Re-select "b" and verify typing to clear during in-flight onSubmit does NOT abort onSubmit.
+  await act(() =>
+    container
+      .querySelector<HTMLElement>("[data-ext-opt-b]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })),
+  );
+  submitAsync = true;
+  await submit();
+  await act(() => resolvers[2]!(null));
+  expect(save).toHaveBeenCalledOnce();
+  expect(save.mock.calls[0]?.[0].get("extCombo")).toBe("b");
+  expect(submitSignal.aborted).toBe(false);
+  await act(() => {
+    comboInput.value = "Be";
+    comboInput.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  });
+  expect(submitSignal.aborted).toBe(false);
+  await act(() => finishSubmit());
+});
+
+it("handles native stopPropagation reset and queued microtask reset with Fig stopPropagation", async () => {
+  let resolveValidation!: (message: string | null) => void;
+  let figStopProp = false;
+  const save = vi.fn();
+
+  function Example(): FigNode {
+    const form = useForm({
+      validate: () =>
+        new Promise<string | null>((resolve) => {
+          resolveValidation = resolve;
+        }),
+      onSubmit: save,
+    });
+    return (
+      <form
+        mix={[
+          form.root(),
+          on("reset", (event) => {
+            if (figStopProp) event.stopPropagation();
+          }),
+        ]}
+      >
+        <input aria-label="Item" name="item" defaultValue="init" />
+        <button type="submit" disabled={form.submitting}>
+          Save
+        </button>
+      </form>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const form = container.querySelector("form")!;
+  const submit = () =>
+    act(() =>
+      form.dispatchEvent(
+        new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+      ),
+    );
+
+  // 1. Native form.addEventListener("reset", e => e.stopPropagation()): reset during validation blocks onSubmit.
+  form.addEventListener("reset", (event) => event.stopPropagation(), {
+    once: true,
+  });
+  await submit();
+  await act(() => {
+    form.reset();
+    resolveValidation(null);
+  });
+  expect(save).not.toHaveBeenCalled();
+
+  // 2. Fig on("reset", e => e.stopPropagation()) + resolveValidation(null); queueMicrotask(() => form.reset()).
+  figStopProp = true;
+  await submit();
+  await act(() => {
+    resolveValidation(null);
+    queueMicrotask(() => form.reset());
+  });
+  expect(save).not.toHaveBeenCalled();
+});

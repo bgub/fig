@@ -392,3 +392,252 @@ test("synchronous form.reset races validation safely while honoring preventDefau
   ).toBe(true);
   expect(errors()).toEqual([]);
 });
+
+test("external form-associated combobox and cleared controlled multi-select cancel pending validation", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const submit = page.locator("[data-ext-submit]");
+  const output = page.locator("[data-ext-output]");
+  const comboInput = page.locator("[data-ext-combo-input]");
+
+  // 1. External Combobox (form="owner" outside <form>): submit "a", type to clear during async validation -> stale "a" is NOT submitted.
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await comboInput.click();
+  await comboInput.press("Backspace");
+  await expect(submit).toBeEnabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.extValidationSignals[0]!.aborted,
+    ),
+  ).toBe(true);
+  await page.evaluate(() => {
+    window.__headlessFormTest.extValidationResolvers[0]!(null);
+  });
+  await expect(output).toHaveText("0:");
+
+  // 2. Controlled multi-Select with trigger outside <form> and only hidden inputs associated via form="owner":
+  // submit ["one"], change controlled value to [] during async validation -> stale "one" is NOT submitted.
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await page.locator("[data-ext-clear-select]").click();
+  await expect(submit).toBeEnabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.extValidationSignals[1]!.aborted,
+    ),
+  ).toBe(true);
+  await page.evaluate(() => {
+    window.__headlessFormTest.extValidationResolvers[1]!(null);
+  });
+  await expect(output).toHaveText("0:");
+
+  // 3. Re-select "b" and verify typing to clear during an already-running onSubmit does NOT abort onSubmit.
+  await comboInput.click();
+  await page.getByRole("option", { name: "Beta" }).click();
+  await page.evaluate(() => {
+    window.__headlessFormTest.extSubmitAsync = true;
+  });
+  await submit.click();
+  await page.evaluate(() => {
+    window.__headlessFormTest.extValidationResolvers[2]!(null);
+  });
+  await expect(output).toHaveText("1:extCombo=b");
+  await expect(submit).toBeDisabled();
+  await comboInput.click();
+  await comboInput.press("Backspace");
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.extSubmitSignals[0]!.aborted,
+    ),
+  ).toBe(false);
+  await page.evaluate(() => {
+    window.__headlessFormTest.extSubmitResolvers[0]!();
+  });
+  await expect(submit).toBeEnabled();
+  expect(errors()).toEqual([]);
+});
+
+test("stopped resets and native reset-button clicks honor preventDefault and cancel validation accurately", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const qty = page.locator("[data-reset-qty]");
+  const qtyValue = page.locator("[data-reset-qty-value]");
+  const submit = page.locator("[data-reset-btn-submit]");
+  const resetBtn = page.locator("[data-reset-btn-reset]");
+  const output = page.locator("[data-reset-btn-output]");
+
+  // 3. Native form.addEventListener("reset", e => e.stopPropagation()): reset during validation blocks onSubmit.
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>(
+      "[data-reset-btn-form]",
+    )!;
+    form.addEventListener("reset", (e) => e.stopPropagation(), { once: true });
+    form.reset();
+    window.__headlessFormTest.resetBtnResolvers.pop()!(null);
+  });
+  await expect(submit).toBeEnabled();
+  await expect(output).toHaveText("0:");
+
+  // 4. Fig on("reset", e => e.stopPropagation()) + resolveValidation(null); queueMicrotask(() => form.reset()) -> onSubmit NOT called.
+  await page.evaluate(() => {
+    window.__headlessFormTest.figStopProp = true;
+  });
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await page.evaluate(() => {
+    window.__headlessFormTest.resolveBtnValidationAndQueuedReset();
+  });
+  await expect(submit).toBeEnabled();
+  await expect(output).toHaveText("0:");
+  await page.evaluate(() => {
+    window.__headlessFormTest.figStopProp = false;
+  });
+
+  // 5. Edit NumberField 1 -> 5, prevent reset via Fig on("reset", e => e.preventDefault()),
+  // click native <button type="reset"> -> NumberField stays 5 and pending validation is NOT aborted.
+  await qty.fill("5");
+  await expect(qty).toHaveValue("5");
+  await expect(qtyValue).toHaveText("5");
+  await page.evaluate(() => {
+    window.__headlessFormTest.figPreventReset = true;
+  });
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await resetBtn.click();
+  await expect(qty).toHaveValue("5");
+  await expect(qtyValue).toHaveText("5");
+  await expect(submit).toBeDisabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.resetBtnSignals.at(-1)!.aborted,
+    ),
+  ).toBe(false);
+  await page.evaluate(() => {
+    window.__headlessFormTest.resetBtnResolvers.pop()!(null);
+  });
+  await expect(output).toHaveText("1:qty=5");
+  await expect(qty).toHaveValue("5");
+  await expect(qtyValue).toHaveText("5");
+  await page.evaluate(() => {
+    window.__headlessFormTest.figPreventReset = false;
+  });
+
+  // 6. Prevent reset via window.addEventListener("reset", e => e.preventDefault()) + click native <button type="reset">
+  // -> NumberField stays 5 AND pending validation/submission is NOT aborted.
+  await page.evaluate(() => {
+    window.addEventListener("reset", (e) => e.preventDefault(), { once: true });
+  });
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await resetBtn.click();
+  await expect(qty).toHaveValue("5");
+  await expect(qtyValue).toHaveText("5");
+  await expect(submit).toBeDisabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.resetBtnSignals.at(-1)!.aborted,
+    ),
+  ).toBe(false);
+  await page.evaluate(() => {
+    window.__headlessFormTest.resetBtnResolvers.pop()!(null);
+  });
+  await expect(output).toHaveText("2:qty=5");
+  await expect(qty).toHaveValue("5");
+  await expect(qtyValue).toHaveText("5");
+
+  // Also verify in-flight onSubmit is NOT aborted by a window-prevented <button type="reset"> click.
+  await page.evaluate(() => {
+    window.__headlessFormTest.resetBtnSubmitAsync = true;
+    window.addEventListener("reset", (e) => e.preventDefault(), { once: true });
+  });
+  await submit.click();
+  await expect(output).toHaveText("3:qty=5");
+  await expect(submit).toBeDisabled();
+  await resetBtn.click();
+  await expect(qty).toHaveValue("5");
+  await expect(qtyValue).toHaveText("5");
+  await expect(submit).toBeDisabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.resetBtnSubmitSignals.at(-1)!.aborted,
+    ),
+  ).toBe(false);
+  await page.evaluate(() => {
+    window.__headlessFormTest.resetBtnSubmitResolvers.pop()!();
+    window.__headlessFormTest.resetBtnSubmitAsync = false;
+  });
+  await expect(submit).toBeEnabled();
+
+  // 7a. Unprevented <button type="reset"> click (without stopPropagation) -> NumberField resets to 1 & validation canceled.
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await resetBtn.click();
+  await expect(qty).toHaveValue("1");
+  await expect(qtyValue).toHaveText("1");
+  await expect(submit).toBeEnabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.resetBtnSignals.at(-1)!.aborted,
+    ),
+  ).toBe(true);
+  await page.evaluate(() => {
+    window.__headlessFormTest.resetBtnResolvers.pop()!(null);
+  });
+  await expect(output).toHaveText("3:qty=5");
+
+  // 7b. Unprevented <button type="reset"> click WITH native stopPropagation -> NumberField resets to 1 & validation canceled.
+  await qty.fill("5");
+  await expect(qty).toHaveValue("5");
+  await expect(qtyValue).toHaveText("5");
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>(
+      "[data-reset-btn-form]",
+    )!;
+    form.addEventListener("reset", (e) => e.stopPropagation(), { once: true });
+  });
+  await resetBtn.click();
+  await expect(qty).toHaveValue("1");
+  await expect(qtyValue).toHaveText("1");
+  await expect(submit).toBeEnabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.resetBtnSignals.at(-1)!.aborted,
+    ),
+  ).toBe(true);
+  await page.evaluate(() => {
+    window.__headlessFormTest.resetBtnResolvers.pop()!(null);
+  });
+  await expect(output).toHaveText("3:qty=5");
+
+  // 7c. Unprevented <button type="reset"> click WITH Fig on("reset", stopPropagation) -> NumberField resets to 1 & validation canceled.
+  await qty.fill("5");
+  await expect(qty).toHaveValue("5");
+  await expect(qtyValue).toHaveText("5");
+  await page.evaluate(() => {
+    window.__headlessFormTest.figStopProp = true;
+  });
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await resetBtn.click();
+  await expect(qty).toHaveValue("1");
+  await expect(qtyValue).toHaveText("1");
+  await expect(submit).toBeEnabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.resetBtnSignals.at(-1)!.aborted,
+    ),
+  ).toBe(true);
+  await page.evaluate(() => {
+    window.__headlessFormTest.resetBtnResolvers.pop()!(null);
+    window.__headlessFormTest.figStopProp = false;
+  });
+  await expect(output).toHaveText("3:qty=5");
+  expect(errors()).toEqual([]);
+});

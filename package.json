@@ -82,7 +82,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "1 kB"
+      "limit": "1.15 kB"
     },
     {
       "path": "packages/fig-headless/dist/number-field.js",

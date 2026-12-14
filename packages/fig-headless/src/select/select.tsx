@@ -375,6 +375,7 @@ export function useSelect<Value = unknown>(
     }
     navigation.notified = undefined;
     navigation.resetting = false;
+    formReset.sync();
     const opening = popover.open && !navigation.open;
     navigation.open = popover.open;
     const mounted = registry.options();

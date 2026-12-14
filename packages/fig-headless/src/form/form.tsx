@@ -40,7 +40,6 @@ export interface FormProps extends FormOptions {
 
 interface FormHandlers {
   readonly bind: (node: HTMLElement, signal: AbortSignal) => void;
-  readonly reset: (event: Event) => void;
   readonly submit: (event: SubmitEvent) => void;
 }
 
@@ -50,14 +49,11 @@ const formRoot = /* @__PURE__ */ createMixin(
     return {
       novalidate: true,
       bind: bindPart(context, handlers.bind, handlers.bind),
-      mix: [
-        on("submit", (event) => {
-          if (event.defaultPrevented) return;
-          event.preventDefault();
-          handlers.submit(event);
-        }),
-        on("reset", handlers.reset),
-      ],
+      mix: on("submit", (event) => {
+        if (event.defaultPrevented) return;
+        event.preventDefault();
+        handlers.submit(event);
+      }),
     };
   },
 );
@@ -69,7 +65,7 @@ export function useForm(options: FormOptions): FormParts {
     () => ({
       phase: IDLE,
       sequence: 0,
-      pendingReset: null as Promise<void> | null,
+      pendingResets: new Set<Promise<void>>(),
     }),
     [],
   );
@@ -84,9 +80,9 @@ export function useForm(options: FormOptions): FormParts {
         return;
       }
       setSubmitting(true);
-      const waitReset = async () => {
-        while (tracker.pendingReset) await tracker.pendingReset;
-      };
+      const pendingResets = tracker.pendingResets;
+      const waitReset = () =>
+        pendingResets.size ? Promise.all(pendingResets) : Promise.resolve();
       try {
         // Capture the submitter before a pending render disables its button.
         const submitter = event!.submitter ?? undefined;
@@ -104,6 +100,7 @@ export function useForm(options: FormOptions): FormParts {
             fields.map((field) => field.validate(signal)),
           );
           await waitReset();
+          while (pendingResets.size) await Promise.all(pendingResets);
           if (signal.aborted || !form.isConnected) return;
           const first = valid.indexOf(false);
           if (first !== -1) {
@@ -113,6 +110,7 @@ export function useForm(options: FormOptions): FormParts {
           if (!form.reportValidity()) return;
           const message = await options.validate?.(data, signal);
           await waitReset();
+          while (pendingResets.size) await Promise.all(pendingResets);
           if (signal.aborted || !form.isConnected) return;
           if (message) {
             setMessage(message);
@@ -123,6 +121,7 @@ export function useForm(options: FormOptions): FormParts {
         await options.onSubmit(data, signal);
       } catch (error) {
         await waitReset();
+        while (pendingResets.size) await Promise.all(pendingResets);
         if (!signal.aborted)
           setMessage(
             (error instanceof Error && error.message) || "Submission failed",
@@ -147,8 +146,50 @@ export function useForm(options: FormOptions): FormParts {
     return (node: HTMLElement, signal: AbortSignal) => {
       if (bound === signal) return;
       bound = signal;
+      const onReset = (event: Event) => {
+        if (event.target !== event.currentTarget) return;
+        const token = tracker.sequence;
+        let release: (() => void) | undefined;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const pending = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        tracker.pendingResets.add(pending);
+        const doc = node.ownerDocument;
+        const root = node.getRootNode();
+        const bubbleTarget =
+          root === doc
+            ? (doc?.defaultView ?? doc)
+            : root !== node
+              ? root
+              : null;
+        const finish = (abort: boolean) => {
+          if (!release) return;
+          const done = release;
+          release = undefined;
+          clearTimeout(timer);
+          bubbleTarget?.removeEventListener("reset", onBubble);
+          signal.removeEventListener("abort", onAbort);
+          tracker.pendingResets.delete(pending);
+          if (abort && !event.defaultPrevented && tracker.sequence === token)
+            void run(null);
+          done();
+        };
+        const onAbort = () => finish(false);
+        const onBubble = (bubbled: Event) => {
+          if (bubbled === event) finish(true);
+        };
+        bubbleTarget?.addEventListener("reset", onBubble);
+        signal.addEventListener("abort", onAbort, { once: true });
+        queueMicrotask(() => {
+          if (!release) return;
+          if (event.eventPhase) timer = setTimeout(() => finish(true), 0);
+          else finish(true);
+        });
+      };
       node.addEventListener("input", onInput, { capture: true, signal });
       node.addEventListener(FORM_CHANGE_EVENT, onInput, { signal });
+      node.addEventListener("reset", onReset, { capture: true, signal });
     };
   }, []);
   const handlers: FormHandlers = {
@@ -156,34 +197,6 @@ export function useForm(options: FormOptions): FormParts {
     submit(event) {
       tracker.sequence++;
       void run(event);
-    },
-    reset(event) {
-      const token = ++tracker.sequence;
-      let release: (() => void) | undefined;
-      const pending = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      tracker.pendingReset = pending;
-      const target = event.currentTarget as Node;
-      const doc = target.ownerDocument!;
-      const root = target.getRootNode();
-      const bubbleTarget =
-        root === doc ? (doc.defaultView ?? doc) : root !== target ? root : null;
-      const settle = () => {
-        if (!release) return;
-        const done = release;
-        release = undefined;
-        bubbleTarget?.removeEventListener("reset", onBubble);
-        if (tracker.pendingReset === pending) tracker.pendingReset = null;
-        if (!event.defaultPrevented && tracker.sequence === token)
-          void run(null);
-        done();
-      };
-      const onBubble = (bubbled: Event) => {
-        if (bubbled === event) settle();
-      };
-      bubbleTarget?.addEventListener("reset", onBubble);
-      queueMicrotask(settle);
     },
   };
   return { submitting, validationMessage, root: () => formRoot(handlers) };

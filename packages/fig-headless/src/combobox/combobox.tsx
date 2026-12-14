@@ -396,13 +396,18 @@ export function useCombobox<Value = unknown>(
         return;
       }
       if (next === query.current()) return;
+      const before = trackers.committed;
+      const previous = selection.current();
       const accepted = requestChanges(
         createChangeDetails(event, node),
         query.propose(() => next),
         selection.propose((current) => (multiple ? current : [])),
       );
       if (!accepted) return;
-      if (!multiple) trackers.notified = [];
+      if (!multiple && previous.length > 0 && trackers.committed === before) {
+        trackers.notified = [];
+        formReset.notify();
+      }
       requestOpen(true, event, node);
     },
   );
@@ -459,6 +464,7 @@ export function useCombobox<Value = unknown>(
     }
     trackers.notified = undefined;
     trackers.resetting = false;
+    formReset.sync();
     if (options.inline) {
       if (trackers.anchored) {
         popup.anchor()?.style.removeProperty("anchor-name");

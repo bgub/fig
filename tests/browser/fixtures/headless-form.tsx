@@ -22,6 +22,19 @@ interface HeadlessFormTestBridge {
   resetSubmitSignals: AbortSignal[];
   resetSubmitAsync: boolean;
   resolveResetAndReset: (prevent: boolean) => void;
+  extValidationResolvers: ((message: string | null) => void)[];
+  extValidationSignals: AbortSignal[];
+  extSubmitResolvers: (() => void)[];
+  extSubmitSignals: AbortSignal[];
+  extSubmitAsync: boolean;
+  resetBtnResolvers: ((message: string | null) => void)[];
+  resetBtnSignals: AbortSignal[];
+  resetBtnSubmitResolvers: (() => void)[];
+  resetBtnSubmitSignals: AbortSignal[];
+  resetBtnSubmitAsync: boolean;
+  figStopProp: boolean;
+  figPreventReset: boolean;
+  resolveBtnValidationAndQueuedReset: () => void;
 }
 
 declare global {
@@ -42,6 +55,19 @@ const bridge: HeadlessFormTestBridge = {
   resetSubmitSignals: [],
   resetSubmitAsync: false,
   resolveResetAndReset: () => {},
+  extValidationResolvers: [],
+  extValidationSignals: [],
+  extSubmitResolvers: [],
+  extSubmitSignals: [],
+  extSubmitAsync: false,
+  resetBtnResolvers: [],
+  resetBtnSignals: [],
+  resetBtnSubmitResolvers: [],
+  resetBtnSubmitSignals: [],
+  resetBtnSubmitAsync: false,
+  figStopProp: false,
+  figPreventReset: false,
+  resolveBtnValidationAndQueuedReset: () => {},
 };
 window.__headlessFormTest = bridge;
 
@@ -221,6 +247,143 @@ function ResetRaceForm() {
   );
 }
 
+function ExternalSelectionForm() {
+  const [submitted, setSubmitted] = useState("");
+  const [submitCount, setSubmitCount] = useState(0);
+  const [selected, setSelected] = useState<readonly string[]>(["one"]);
+  const combo = useCombobox<string>({
+    name: "extCombo",
+    defaultValue: "a",
+    defaultInputValue: "Alpha",
+  });
+  const select = useSelect<string>({
+    multiple: true,
+    name: "extSelect",
+    value: selected,
+    onValueChange: setSelected,
+  });
+  const form = useForm({
+    validate: (_data, signal) => {
+      bridge.extValidationSignals.push(signal);
+      return new Promise<string | null>((resolve) => {
+        bridge.extValidationResolvers.push(resolve);
+      });
+    },
+    onSubmit: (data, signal) => {
+      bridge.extSubmitSignals.push(signal);
+      setSubmitCount((n) => n + 1);
+      setSubmitted(serializeFormData(data));
+      if (bridge.extSubmitAsync) {
+        return new Promise<void>((resolve) => {
+          bridge.extSubmitResolvers.push(resolve);
+        });
+      }
+      return undefined;
+    },
+  });
+  return (
+    <section>
+      <form id="external-owner" data-ext-form="" mix={form.root()}>
+        <button type="submit" data-ext-submit="" disabled={form.submitting}>
+          Send External
+        </button>
+        <span data-ext-output="">
+          {submitCount}:{submitted}
+        </span>
+      </form>
+      <input
+        form="external-owner"
+        aria-label="External Combo"
+        data-ext-combo-input=""
+        mix={combo.input()}
+      />
+      <div mix={combo.popup()}>
+        <div mix={combo.option("a")}>Alpha</div>
+        <div mix={combo.option("b")}>Beta</div>
+      </div>
+      <input form="external-owner" mix={combo.hiddenInput()} />
+      <button type="button" aria-label="External Select" mix={select.trigger()}>
+        External Select
+      </button>
+      <div aria-label="External Select" mix={select.popup()}>
+        <div mix={select.option("one")}>One</div>
+      </div>
+      {select.value.map((item) => (
+        <input
+          key={item}
+          form="external-owner"
+          mix={select.hiddenInput(item)}
+        />
+      ))}
+      <button
+        type="button"
+        data-ext-clear-select=""
+        mix={on("click", () => setSelected([]))}
+      >
+        Clear External Select
+      </button>
+    </section>
+  );
+}
+
+function ResetButtonForm() {
+  const [submitted, setSubmitted] = useState("");
+  const [submitCount, setSubmitCount] = useState(0);
+  const qty = useNumberField({ name: "qty", defaultValue: 1 });
+  const form = useForm({
+    validate: (_data, signal) => {
+      bridge.resetBtnSignals.push(signal);
+      if (bridge.resetBtnSubmitAsync) return null;
+      return new Promise<string | null>((resolve) => {
+        bridge.resetBtnResolvers.push(resolve);
+      });
+    },
+    onSubmit: (data, signal) => {
+      bridge.resetBtnSubmitSignals.push(signal);
+      setSubmitCount((n) => n + 1);
+      setSubmitted(serializeFormData(data));
+      if (bridge.resetBtnSubmitAsync) {
+        return new Promise<void>((resolve) => {
+          bridge.resetBtnSubmitResolvers.push(resolve);
+        });
+      }
+      return undefined;
+    },
+  });
+  return (
+    <form
+      data-reset-btn-form=""
+      bind={(node) => {
+        const formEl = node as HTMLFormElement;
+        bridge.resolveBtnValidationAndQueuedReset = () => {
+          const resolve = bridge.resetBtnResolvers.pop();
+          resolve?.(null);
+          queueMicrotask(() => formEl.reset());
+        };
+      }}
+      mix={[
+        form.root(),
+        on("reset", (event) => {
+          if (bridge.figStopProp) event.stopPropagation();
+          if (bridge.figPreventReset) event.preventDefault();
+        }),
+      ]}
+    >
+      <input aria-label="Reset Qty" data-reset-qty="" mix={qty.input()} />
+      <span data-reset-qty-value="">{qty.value ?? "empty"}</span>
+      <button type="submit" data-reset-btn-submit="" disabled={form.submitting}>
+        Submit Qty
+      </button>
+      <button type="reset" data-reset-btn-reset="">
+        Restore Qty
+      </button>
+      <span data-reset-btn-output="">
+        {submitCount}:{submitted}
+      </span>
+    </form>
+  );
+}
+
 function Example() {
   const [result, setResult] = useState("");
   const count = useNumberField({
@@ -325,6 +488,8 @@ function Example() {
       <BlurNormForm order="number-first" />
       <SelectionRaceForm />
       <ResetRaceForm />
+      <ExternalSelectionForm />
+      <ResetButtonForm />
     </>
   );
 }

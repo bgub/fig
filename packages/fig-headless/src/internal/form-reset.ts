@@ -3,58 +3,64 @@ export function createFormReset(
   onReset: () => void,
   onSchedule?: () => () => boolean,
 ) {
-  const forms = new Map<
-    HTMLFormElement,
-    { controller: AbortController; count: number }
-  >();
+  const forms = new Map<HTMLFormElement, [AbortController, number]>();
   const inputs = new Map<
     HTMLElement,
-    { form: HTMLFormElement; signal: AbortSignal; release: () => void }
+    [HTMLFormElement, AbortSignal, () => void]
   >();
 
   function bind(node: HTMLElement, signal: AbortSignal): void {
     const previous = inputs.get(node);
-    const nextForm =
+    const form =
       "form" in node ? (node as HTMLInputElement).form : node.closest("form");
-    if (previous?.signal === signal && previous.form === nextForm) return;
-    previous?.release();
-    if (nextForm === null) return;
-    const form = nextForm;
-    let registration = forms.get(form);
-    if (registration === undefined) {
-      const controller = new AbortController();
-      registration = { controller, count: 0 };
-      forms.set(form, registration);
+    if (previous?.[1] === signal && previous[0] === form) return;
+    previous?.[2]();
+    if (!form) return;
+    const registration = forms.get(form);
+    const current: [AbortController, number] = registration ?? [
+      new AbortController(),
+      0,
+    ];
+    if (!registration) {
+      forms.set(form, current);
       form.addEventListener(
         "reset",
         (event) => {
+          if (event.target !== event.currentTarget) return;
           const allow = onSchedule?.();
-          // The platform resets native values after dispatch. Cancellation is
-          // final only then; this delay is about the reset event, not rebinding.
-          queueMicrotask(() => {
+          const finish = () => {
             if (
               forms.has(form) &&
               !event.defaultPrevented &&
               allow?.() !== false
             )
               onReset();
-          });
+          };
+          // The platform resets native values after dispatch. Cancellation is
+          // final only then; during UI clicks microtasks flush mid-dispatch
+          // while eventPhase is non-zero, so defer to a macrotask then.
+          queueMicrotask(() =>
+            event.eventPhase ? setTimeout(finish) : finish(),
+          );
         },
-        { signal: controller.signal },
+        { capture: true, signal: current[0].signal },
       );
     }
-    registration.count++;
-    const entry = { form, signal, release };
-    inputs.set(node, entry);
-    const current = registration;
-    function release(): void {
+    current[1]++;
+    const release = () => {
       if (inputs.get(node) !== entry) return;
       inputs.delete(node);
       signal.removeEventListener("abort", release);
-      if (--current.count > 0) return;
-      current.controller.abort();
+      if (--current[1]) return;
+      current[0].abort();
       forms.delete(form);
-    }
+    };
+    const entry: [HTMLFormElement, AbortSignal, () => void] = [
+      form,
+      signal,
+      release,
+    ];
+    inputs.set(node, entry);
     signal.addEventListener("abort", release, { once: true });
   }
   return { bind };

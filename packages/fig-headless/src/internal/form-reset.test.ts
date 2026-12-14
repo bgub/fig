@@ -106,3 +106,34 @@ it("falls back to closest form for non-form-associated elements", async () => {
   expect(reset).toHaveBeenCalledOnce();
   lifetime.abort();
 });
+
+it("still delivers reset when a native listener calls stopPropagation", async () => {
+  const form = document.createElement("form");
+  const input = document.createElement("input");
+  form.append(input);
+  document.body.append(form);
+  const reset = vi.fn();
+  const registry = createFormReset(reset);
+  const lifetime = new AbortController();
+  registry.bind(input, lifetime.signal);
+  form.addEventListener("reset", (event) => event.stopPropagation());
+  form.reset();
+  await Promise.resolve();
+  expect(reset).toHaveBeenCalledOnce();
+  lifetime.abort();
+});
+
+it("ignores reset events dispatched on descendants", async () => {
+  const form = document.createElement("form");
+  const input = document.createElement("input");
+  form.append(input);
+  document.body.append(form);
+  const reset = vi.fn();
+  const registry = createFormReset(reset);
+  const lifetime = new AbortController();
+  registry.bind(input, lifetime.signal);
+  input.dispatchEvent(new Event("reset", { bubbles: true, cancelable: true }));
+  await Promise.resolve();
+  expect(reset).not.toHaveBeenCalled();
+  lifetime.abort();
+});
