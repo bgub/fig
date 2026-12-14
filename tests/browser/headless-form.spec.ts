@@ -1273,3 +1273,134 @@ test("edits and selection removals inside formdata cancel stale submissions", as
   await expect(output).toHaveText("1:item=valid");
   expect(errors()).toEqual([]);
 });
+
+test("split-owner Combobox reset followed immediately by input commits Form B and aborts queued validation", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const submitB = page.locator("[data-split-form-b-submit]");
+  const outputB = page.locator("[data-split-form-b-output]");
+  const comboInput = page.locator("[data-split-combo-input]");
+
+  // 1. Select t1, then synchronously formA.reset() + input + formB.requestSubmit(skip) -> submits empty.
+  await comboInput.click();
+  await page.locator("[data-split-combo-opt-t1]").click();
+  await page.evaluate(() => {
+    const formA = document.querySelector<HTMLFormElement>(
+      "[data-split-form-a]",
+    )!;
+    const formB = document.querySelector<HTMLFormElement>(
+      "[data-split-form-b]",
+    )!;
+    const skipB = document.querySelector<HTMLButtonElement>(
+      "[data-split-form-b-skip]",
+    )!;
+    const input = document.querySelector<HTMLInputElement>(
+      "[data-split-combo-input]",
+    )!;
+    formA.reset();
+    input.value = "x";
+    input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    formB.requestSubmit(skipB);
+  });
+  await expect(comboInput).toHaveValue("x");
+  await expect(outputB).toHaveText("1:");
+
+  // 2. Select t1, start Form B validation, resolve + microtask + formA.reset() + input -> aborts without onSubmit.
+  await comboInput.fill("");
+  await comboInput.click();
+  await page.locator("[data-split-combo-opt-t1]").click();
+  await submitB.click();
+  await expect(submitB).toBeDisabled();
+  await page.evaluate(async () => {
+    const formA = document.querySelector<HTMLFormElement>(
+      "[data-split-form-a]",
+    )!;
+    const input = document.querySelector<HTMLInputElement>(
+      "[data-split-combo-input]",
+    )!;
+    window.__headlessFormTest.splitFormBResolvers[0]!(null);
+    await Promise.resolve();
+    formA.reset();
+    input.value = "y";
+    input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  });
+  await expect(submitB).toBeEnabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.splitFormBSignals[0]!.aborted,
+    ),
+  ).toBe(true);
+  await page.waitForTimeout(30);
+  await expect(outputB).toHaveText("1:");
+  expect(errors()).toEqual([]);
+});
+
+test("split-owner Combobox with defaultValue restores Form B after removal on immediate submit and queued validation", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const submitB = page.locator("[data-split-default-submit]");
+  const outputB = page.locator("[data-split-default-output]");
+
+  // 1. Remove default "red" (unmounting Form B hidden input), then formA.reset() + immediate submit B -> submits tag=red.
+  await page.evaluate(() => {
+    window.__headlessFormTest.removeSplitDefaultTag("red");
+  });
+  await page.evaluate(() => {
+    const formA = document.querySelector<HTMLFormElement>(
+      "[data-split-default-form-a]",
+    )!;
+    const formB = document.querySelector<HTMLFormElement>(
+      "[data-split-default-form-b]",
+    )!;
+    const skipB = document.querySelector<HTMLButtonElement>(
+      "[data-split-default-skip]",
+    )!;
+    formA.reset();
+    formB.requestSubmit(skipB);
+  });
+  await expect(outputB).toHaveText("1:tag=red");
+
+  // 2. Remove default "red", start Form B validation, resolve + microtask + formA.reset() -> aborts without onSubmit.
+  await page.evaluate(() => {
+    window.__headlessFormTest.removeSplitDefaultTag("red");
+  });
+  await submitB.click();
+  await expect(submitB).toBeDisabled();
+  await page.evaluate(async () => {
+    const formA = document.querySelector<HTMLFormElement>(
+      "[data-split-default-form-a]",
+    )!;
+    window.__headlessFormTest.splitDefaultResolvers[0]!(null);
+    await Promise.resolve();
+    formA.reset();
+  });
+  await expect(submitB).toBeEnabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.splitDefaultSignals[0]!.aborted,
+    ),
+  ).toBe(true);
+  await page.waitForTimeout(30);
+  await expect(outputB).toHaveText("1:tag=red");
+  expect(errors()).toEqual([]);
+});
+
+test("single-select Combobox autosave submits empty tag on first real keystroke", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const input = page.locator("[data-autosave-input]");
+  const output = page.locator("[data-autosave-output]");
+
+  await input.click();
+  await input.press("Backspace");
+  await expect(input).toHaveValue("Re");
+  await expect(output).toHaveText("1:tag=");
+
+  await input.pressSequentially("a");
+  await expect(input).toHaveValue("Rea");
+  await expect(output).toHaveText("2:tag=");
+  expect(errors()).toEqual([]);
+});

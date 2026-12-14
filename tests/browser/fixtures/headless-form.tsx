@@ -41,6 +41,9 @@ interface HeadlessFormTestBridge {
   emptyExtSignals: AbortSignal[];
   splitFormBResolvers: ((message: string | null) => void)[];
   splitFormBSignals: AbortSignal[];
+  splitDefaultResolvers: ((message: string | null) => void)[];
+  splitDefaultSignals: AbortSignal[];
+  removeSplitDefaultTag: (item: string) => void;
   setMainCountValue: (next: number | null) => void;
   removeImmediateFruit: (item: string) => void;
   removeImmediateTag: (item: string) => void;
@@ -84,6 +87,9 @@ const bridge: HeadlessFormTestBridge = {
   emptyExtSignals: [],
   splitFormBResolvers: [],
   splitFormBSignals: [],
+  splitDefaultResolvers: [],
+  splitDefaultSignals: [],
+  removeSplitDefaultTag: () => {},
   setMainCountValue: () => {},
   removeImmediateFruit: () => {},
   removeImmediateTag: () => {},
@@ -736,6 +742,115 @@ function FormDataEditForm() {
   );
 }
 
+function SplitDefaultResetForm() {
+  const [submittedB, setSubmittedB] = useState("");
+  const [submitCountB, setSubmitCountB] = useState(0);
+  const combo = useCombobox<string>({
+    multiple: true,
+    name: "tag",
+    defaultValue: ["red"],
+  });
+  bridge.removeSplitDefaultTag = (item) => combo.remove(item);
+  const formA = useForm({ onSubmit: () => {} });
+  const formB = useForm({
+    validate: (_data, signal) => {
+      bridge.splitDefaultSignals.push(signal);
+      return new Promise<string | null>((resolve) => {
+        bridge.splitDefaultResolvers.push(resolve);
+      });
+    },
+    onSubmit: (data) => {
+      setSubmitCountB((n) => n + 1);
+      setSubmittedB(serializeFormData(data));
+    },
+  });
+  return (
+    <section>
+      <form
+        id="split-default-a"
+        data-split-default-form-a=""
+        mix={formA.root()}
+      >
+        <input
+          aria-label="Split Default Combo"
+          data-split-default-combo-input=""
+          mix={combo.input()}
+        />
+      </form>
+      <div mix={combo.popup()}>
+        <div mix={combo.option("red")}>red</div>
+      </div>
+      <form
+        id="split-default-b"
+        data-split-default-form-b=""
+        mix={formB.root()}
+      >
+        <button
+          type="submit"
+          data-split-default-submit=""
+          disabled={formB.submitting}
+        >
+          Send Split Default B
+        </button>
+        <button type="submit" formnovalidate data-split-default-skip="">
+          Skip Split Default B
+        </button>
+        <span data-split-default-output="">
+          {submitCountB}:{submittedB}
+        </span>
+      </form>
+      {combo.value.map((item) => (
+        <input
+          key={item}
+          form="split-default-b"
+          mix={combo.hiddenInput(item)}
+        />
+      ))}
+    </section>
+  );
+}
+
+function SingleComboAutosaveForm() {
+  const [submitted, setSubmitted] = useState("");
+  const [submitCount, setSubmitCount] = useState(0);
+  const tag = useCombobox<string>({
+    name: "tag",
+    defaultValue: "red",
+    defaultInputValue: "Red",
+  });
+  const form = useForm({
+    onSubmit: (data) => {
+      setSubmitCount((n) => n + 1);
+      setSubmitted(serializeFormData(data));
+    },
+  });
+  return (
+    <form
+      data-autosave-form=""
+      mix={[
+        form.root(),
+        on("input", (event) => {
+          const target = event.currentTarget;
+          if (target instanceof HTMLFormElement) target.requestSubmit();
+        }),
+      ]}
+    >
+      <input
+        aria-label="Autosave Tag"
+        data-autosave-input=""
+        mix={tag.input()}
+      />
+      <div mix={tag.popup()}>
+        <div mix={tag.option("red")}>Red</div>
+      </div>
+      <input mix={tag.hiddenInput()} />
+      <span data-autosave-output="">
+        {submitCount}:{submitted}
+      </span>
+    </form>
+  );
+}
+
 function Example() {
   const [result, setResult] = useState("");
   const count = useNumberField({
@@ -858,6 +973,8 @@ function Example() {
       <ImmediateSelectionSubmitForm />
       <FormDataResetForm />
       <FormDataEditForm />
+      <SplitDefaultResetForm />
+      <SingleComboAutosaveForm />
     </>
   );
 }

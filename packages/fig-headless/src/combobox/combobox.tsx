@@ -179,7 +179,7 @@ const comboboxInputMixin = /* @__PURE__ */ createMixin(
       bind: bindPart(context, state.registry, state.bindInput),
       "data-open": state.open ? "" : undefined,
       "data-readonly": readOnly ? "" : undefined,
-      disabled: disabled ? true : undefined,
+      disabled: disabled || undefined,
       mix: [
         on("click", (event) => {
           if (event.defaultPrevented) return;
@@ -215,14 +215,15 @@ const comboboxInputMixin = /* @__PURE__ */ createMixin(
           ) {
             return;
           }
-          if (event.key === "Escape" && state.open && !state.inline) {
+          const { key } = event;
+          if (key === "Escape" && state.open && !state.inline) {
             event.preventDefault();
             state.requestOpen(false, event, currentElement(event));
             return;
           }
           const moved =
-            event.key === "ArrowDown" || event.key === "ArrowUp"
-              ? state.registry.move(state.highlighted, event.key)
+            key === "ArrowDown" || key === "ArrowUp"
+              ? state.registry.move(state.highlighted, key)
               : undefined;
           if (moved !== undefined) {
             event.preventDefault();
@@ -230,7 +231,7 @@ const comboboxInputMixin = /* @__PURE__ */ createMixin(
             state.requestOpen(true, event, currentElement(event));
             return;
           }
-          if (event.key !== "Enter" || !state.open) return;
+          if (key !== "Enter" || !state.open) return;
           const option = state.registry.option(state.highlighted);
           if (option === undefined) return;
           // Enter means accepting the highlighted option, even when readonly
@@ -239,7 +240,7 @@ const comboboxInputMixin = /* @__PURE__ */ createMixin(
           if (!readOnly) state.select(option, event);
         }),
       ],
-      readonly: readOnly ? true : undefined,
+      readonly: readOnly || undefined,
       role: "combobox",
       value: state.inputValue,
     };
@@ -303,7 +304,7 @@ const comboboxHiddenInputMixin = /* @__PURE__ */ createMixin(
     if (__DEV__) expectHost(context, "combobox hidden input", "input");
     return {
       bind: bindPart(context, state.registry, state.bindHiddenInput),
-      disabled: state.disabled ? true : undefined,
+      disabled: state.disabled || undefined,
       name: context.props.name ?? state.name,
       type: "hidden",
       value: context.props.value ?? formValue,
@@ -388,30 +389,37 @@ export function useCombobox<Value = unknown>(
   );
   const changeInput = useStableEvent(
     (next: string, event: Event, node: HTMLInputElement) => {
-      formReset.flush(false);
-      if (
-        event.defaultPrevented ||
-        disabled ||
-        readOnly ||
-        inputUnavailable(node)
-      ) {
-        node.value = query.current();
-        requestReconcile();
-        return;
-      }
-      if (next === query.current()) {
-        trackers.editToken++;
-        return;
-      }
+      const flushed = formReset.flush(false);
+      const run = () => {
+        if (
+          event.defaultPrevented ||
+          disabled ||
+          readOnly ||
+          inputUnavailable(node)
+        ) {
+          node.value = query.current();
+          if (!flushed) requestReconcile();
+          return false;
+        }
+        if (next === query.current()) {
+          trackers.editToken++;
+          return false;
+        }
+        return requestChanges(
+          createChangeDetails(event, node),
+          query.propose(() => next),
+          selection.propose(() => nextSelection),
+        );
+      };
       const before = formReset.committed();
       const previous = selection.current();
       const nextSelection = multiple ? previous : [];
-      const accepted = requestChanges(
-        createChangeDetails(event, node),
-        query.propose(() => next),
-        selection.propose((current) => (multiple ? current : [])),
-      );
-      if (!accepted) return;
+      if (
+        !(flushed || (!multiple && previous.length > 0)
+          ? flushSync(run)
+          : run())
+      )
+        return;
       trackers.editToken++;
       formReset.changed(before, previous, nextSelection);
       requestOpen(true, event, node);

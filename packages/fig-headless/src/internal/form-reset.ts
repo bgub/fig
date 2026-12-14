@@ -1,13 +1,9 @@
 import { flushSync } from "@bgub/fig-dom";
 
-const pendingResets = /* @__PURE__ */ new WeakMap<
-  HTMLFormElement,
-  Set<Promise<void>>
->();
+const pendingResets = /* @__PURE__ */ new Set<Promise<void>>();
 
-export function waitFormResets(form: HTMLFormElement): Promise<void> | null {
-  const set = pendingResets.get(form);
-  return set?.size ? Promise.all(set).then(() => {}) : null;
+export function waitFormResets(): Promise<void> | null {
+  return pendingResets.size ? Promise.all(pendingResets).then(() => {}) : null;
 }
 
 /** Listens once per form, following committed host/form ownership. */
@@ -20,7 +16,7 @@ export function createFormReset(
     HTMLElement,
     [HTMLFormElement, AbortSignal, () => void]
   >();
-  const flushers = new Set<(sync: boolean) => void>();
+  const flushers = new Set<(sync: boolean) => boolean>();
 
   function bind(node: HTMLElement, signal: AbortSignal): void {
     const previous = inputs.get(node);
@@ -44,19 +40,13 @@ export function createFormReset(
           const pending = new Promise<void>((resolve) => {
             done = resolve;
           });
-          const owners = new Set(forms.keys());
-          for (const owner of owners)
-            pendingResets.set(
-              owner,
-              (pendingResets.get(owner) ?? new Set()).add(pending),
-            );
-          const finish = (sync = true) => {
-            if (!done) return;
+          pendingResets.add(pending);
+          const finish = (sync = true): boolean => {
+            if (!done) return false;
             const resolve = done;
             done = undefined;
             clearTimeout(timer);
-            for (const owner of owners)
-              pendingResets.get(owner)?.delete(pending);
+            pendingResets.delete(pending);
             flushers.delete(flushOne);
             try {
               if (
@@ -66,14 +56,15 @@ export function createFormReset(
               ) {
                 if (sync) flushSync(() => onReset(form));
                 else onReset(form);
+                return true;
               }
+              return false;
             } finally {
               resolve();
             }
           };
-          const flushOne = (sync: boolean) => {
-            if (!forms.has(form) || !event.eventPhase) finish(sync);
-          };
+          const flushOne = (sync: boolean): boolean =>
+            !forms.has(form) || !event.eventPhase ? finish(sync) : false;
           flushers.add(flushOne);
           // The platform resets native values after dispatch. Cancellation is
           // final only then; during UI clicks microtasks flush mid-dispatch
@@ -105,8 +96,10 @@ export function createFormReset(
     inputs.set(node, entry);
     signal.addEventListener("abort", release, { once: true });
   }
-  function flush(sync = true): void {
-    for (const run of new Set(flushers)) run(sync);
+  function flush(sync = true): boolean {
+    let ran = false;
+    for (const run of new Set(flushers)) if (run(sync)) ran = true;
+    return ran;
   }
   return { bind, flush };
 }

@@ -2651,3 +2651,249 @@ it("cancels submission when formdata listeners mutate inputs or remove selection
   expect(save.mock.calls[0]?.[0].get("item")).toBe("valid");
   expect(save.mock.calls[0]?.[0].getAll("fruit")).toEqual([]);
 });
+
+it("commits split-owner Combobox resets synchronously on immediate input and restores defaultValue onto Form B", async () => {
+  const resolversB: ((message: string | null) => void)[] = [];
+  const signalsB: AbortSignal[] = [];
+  const saveB = vi.fn();
+  let removeDefaultTag!: (item: string) => void;
+
+  function Example(): FigNode {
+    const emptyCombo = useCombobox<string>({
+      multiple: true,
+      name: "tag",
+      defaultValue: [],
+      defaultOpen: true,
+    });
+    const defaultCombo = useCombobox<string>({
+      multiple: true,
+      name: "defaultTag",
+      defaultValue: ["red"],
+      defaultOpen: true,
+    });
+    removeDefaultTag = (item) => defaultCombo.remove(item);
+    const formA = useForm({ onSubmit: vi.fn() });
+    const formB = useForm({
+      validate: (_data, signal) => {
+        signalsB.push(signal);
+        return new Promise<string | null>((resolve) => {
+          resolversB.push(resolve);
+        });
+      },
+      onSubmit: saveB,
+    });
+    return (
+      <div>
+        <form id="r8-form-a" data-r8-form-a="" mix={formA.root()}>
+          <input
+            aria-label="Split Empty Combo"
+            data-r8-empty-input=""
+            mix={emptyCombo.input()}
+          />
+          <input
+            aria-label="Split Default Combo"
+            data-r8-default-input=""
+            mix={defaultCombo.input()}
+          />
+        </form>
+        <div mix={emptyCombo.popup()}>
+          <div data-r8-empty-red="" mix={emptyCombo.option("red")}>
+            red
+          </div>
+        </div>
+        <div mix={defaultCombo.popup()}>
+          <div data-r8-default-red="" mix={defaultCombo.option("red")}>
+            red
+          </div>
+        </div>
+        <form id="r8-form-b" data-r8-form-b="" mix={formB.root()}>
+          <button type="submit" disabled={formB.submitting}>
+            Save B
+          </button>
+          <button type="submit" formnovalidate data-r8-form-b-skip="">
+            Skip B
+          </button>
+        </form>
+        {emptyCombo.value.map((item) => (
+          <input
+            key={`empty-${item}`}
+            form="r8-form-b"
+            mix={emptyCombo.hiddenInput(item)}
+          />
+        ))}
+        {defaultCombo.value.map((item) => (
+          <input
+            key={`default-${item}`}
+            form="r8-form-b"
+            mix={defaultCombo.hiddenInput(item)}
+          />
+        ))}
+      </div>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const formA = container.querySelector<HTMLFormElement>("[data-r8-form-a]")!;
+  const formB = container.querySelector<HTMLFormElement>("[data-r8-form-b]")!;
+  const skipB = container.querySelector<HTMLButtonElement>(
+    "[data-r8-form-b-skip]",
+  )!;
+  const emptyInput = container.querySelector<HTMLInputElement>(
+    "[data-r8-empty-input]",
+  )!;
+  const submitB = (submitter?: HTMLElement) =>
+    formB.dispatchEvent(
+      new SubmitEvent("submit", {
+        bubbles: true,
+        cancelable: true,
+        submitter,
+      }),
+    );
+
+  // Remove defaultTag first so we isolate the emptyCombo split-owner case.
+  await act(() => removeDefaultTag("red"));
+  expect([...new FormData(formB)]).toEqual([]);
+
+  // R8 #1a: select "red" on emptyCombo, then synchronously formA.reset() + input + formB submit (formnovalidate).
+  await act(() =>
+    container
+      .querySelector<HTMLElement>("[data-r8-empty-red]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })),
+  );
+  expect(new FormData(formB).getAll("tag")).toEqual(["red"]);
+  await act(() => {
+    formA.reset();
+    emptyInput.value = "ri";
+    emptyInput.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    submitB(skipB);
+  });
+  expect(emptyInput.value).toBe("ri");
+  expect(saveB).toHaveBeenCalledTimes(1);
+  expect(saveB.mock.calls[0]![0].getAll("tag")).toEqual([]);
+
+  // R8 #1b: same when input value equals reset query ("") (early-return path in changeInput).
+  await act(() =>
+    container
+      .querySelector<HTMLElement>("[data-r8-empty-red]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })),
+  );
+  expect(new FormData(formB).getAll("tag")).toEqual(["red"]);
+  await act(() => {
+    formA.reset();
+    emptyInput.value = "";
+    emptyInput.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    submitB(skipB);
+  });
+  expect(saveB).toHaveBeenCalledTimes(2);
+  expect(saveB.mock.calls[1]![0].getAll("tag")).toEqual([]);
+
+  // R8 #1c: queued validation on Form B aborts without calling onSubmit when formA.reset() + input runs.
+  await act(() =>
+    container
+      .querySelector<HTMLElement>("[data-r8-empty-red]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })),
+  );
+  await act(() => submitB());
+  expect(signalsB[0]!.aborted).toBe(false);
+  await act(async () => {
+    resolversB[0]!(null);
+    await Promise.resolve();
+    formA.reset();
+    emptyInput.value = "ri";
+    emptyInput.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  });
+  expect(signalsB[0]!.aborted).toBe(true);
+  expect(saveB).toHaveBeenCalledTimes(2);
+
+  // R8 #2a: defaultValue: ["red"] removed (Form B hidden input unmounted) -> formA.reset() + immediate submit B submits defaultTag=red.
+  await act(() => removeDefaultTag("red"));
+  expect([...new FormData(formB)]).toEqual([]);
+  await act(() => {
+    formA.reset();
+    submitB(skipB);
+  });
+  expect(saveB).toHaveBeenCalledTimes(3);
+  expect(saveB.mock.calls[2]![0].getAll("defaultTag")).toEqual(["red"]);
+
+  // R8 #2b: defaultValue: ["red"] removed -> queued validation on Form B aborts when formA.reset() restores it.
+  await act(() => removeDefaultTag("red"));
+  expect([...new FormData(formB)]).toEqual([]);
+  await act(() => submitB());
+  expect(signalsB[1]!.aborted).toBe(false);
+  await act(async () => {
+    resolversB[1]!(null);
+    await Promise.resolve();
+    formA.reset();
+  });
+  expect(signalsB[1]!.aborted).toBe(true);
+  expect(new FormData(formB).getAll("defaultTag")).toEqual(["red"]);
+  expect(saveB).toHaveBeenCalledTimes(3);
+});
+
+it("commits single-select Combobox clearing synchronously before bubbling input autosave submits", async () => {
+  const submissions: string[] = [];
+
+  function Example(): FigNode {
+    const tag = useCombobox<string>({
+      name: "tag",
+      defaultValue: "red",
+      defaultInputValue: "Red",
+    });
+    const form = useForm({
+      onSubmit: (data) => {
+        const value = data.get("tag");
+        submissions.push(typeof value === "string" ? value : "");
+      },
+    });
+    return (
+      <form mix={form.root()}>
+        <div
+          mix={on("input", (event) => {
+            const owner = (event.currentTarget as HTMLElement).closest("form");
+            owner?.dispatchEvent(
+              new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+            );
+          })}
+        >
+          <input aria-label="Single Tag" data-single-tag="" mix={tag.input()} />
+          <div mix={tag.popup()}>
+            <div mix={tag.option("red")}>Red</div>
+          </div>
+          <input mix={tag.hiddenInput()} />
+        </div>
+      </form>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const input = container.querySelector<HTMLInputElement>("[data-single-tag]")!;
+  expect(
+    container.querySelector<HTMLInputElement>('input[type="hidden"]')!.value,
+  ).toBe("red");
+
+  await act(() => {
+    input.value = "Re";
+    input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  });
+  expect(input.value).toBe("Re");
+  expect(
+    container.querySelector<HTMLInputElement>('input[type="hidden"]')!.value,
+  ).toBe("");
+  expect(submissions).toEqual([""]);
+});

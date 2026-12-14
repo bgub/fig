@@ -26,28 +26,25 @@ export function createSelectionForm<Value>(
     removedForms.delete(form);
     onReset();
   }, onSchedule);
-  const nodes = new Map<
-    HTMLElement,
-    { signal: AbortSignal; form: HTMLFormElement | null }
-  >();
+  const nodes = new Map<HTMLElement, [AbortSignal, HTMLFormElement | null]>();
   function bind(node: HTMLElement, signal: AbortSignal) {
     reset.bind(node, signal);
     const form = ownerForm(node);
     const existing = nodes.get(node);
-    if (existing?.signal === signal) {
-      if (existing.form !== null && existing.form !== form)
-        removedForms.add(existing.form);
-      existing.form = form;
+    if (existing?.[0] === signal) {
+      if (existing[1] !== null && existing[1] !== form)
+        removedForms.add(existing[1]);
+      existing[1] = form;
       return;
     }
-    const entry = { signal, form };
+    const entry: [AbortSignal, HTMLFormElement | null] = [signal, form];
     nodes.set(node, entry);
     signal.addEventListener(
       "abort",
       () => {
         if (nodes.get(node) !== entry) return;
         nodes.delete(node);
-        const detachedForm = ownerForm(node) ?? entry.form;
+        const detachedForm = ownerForm(node) ?? entry[1];
         if (detachedForm !== null) removedForms.add(detachedForm);
       },
       { once: true },
@@ -89,11 +86,10 @@ export function createSelectionForm<Value>(
             : undefined,
       );
     }
-    notified = undefined;
-    notifiedForms = undefined;
+    notified = notifiedForms = undefined;
     resettingForms.clear();
     removedForms.clear();
-    for (const [node, entry] of nodes) entry.form = ownerForm(node);
+    for (const [node, entry] of nodes) entry[1] = ownerForm(node);
   }
   return {
     bind,

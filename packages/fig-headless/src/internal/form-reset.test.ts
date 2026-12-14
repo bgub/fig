@@ -143,26 +143,26 @@ it("tracks pending resets via waitFormResets and resolves cleanly on settle or u
   const input = document.createElement("input");
   form.append(input);
   document.body.append(form);
-  expect(waitFormResets(form)).toBeNull();
+  expect(waitFormResets()).toBeNull();
   const reset = vi.fn();
   const registry = createFormReset(reset);
   const lifetime = new AbortController();
   registry.bind(input, lifetime.signal);
   form.reset();
-  const pending = waitFormResets(form);
+  const pending = waitFormResets();
   expect(pending).not.toBeNull();
   await pending;
   expect(reset).toHaveBeenCalledOnce();
-  expect(waitFormResets(form)).toBeNull();
+  expect(waitFormResets()).toBeNull();
 
   // Unmounting while a reset is pending resolves without calling onReset.
   form.reset();
-  const pendingUnmount = waitFormResets(form);
+  const pendingUnmount = waitFormResets();
   expect(pendingUnmount).not.toBeNull();
   lifetime.abort();
   await pendingUnmount;
   expect(reset).toHaveBeenCalledOnce();
-  expect(waitFormResets(form)).toBeNull();
+  expect(waitFormResets()).toBeNull();
 });
 
 it("flushes settled resets synchronously while honoring preventDefault and mid-dispatch phase", async () => {
@@ -179,16 +179,17 @@ it("flushes settled resets synchronously while honoring preventDefault and mid-d
   form.addEventListener(
     "reset",
     () => {
-      registry.flush();
+      expect(registry.flush()).toBe(false);
       expect(reset).not.toHaveBeenCalled();
     },
     { once: true },
   );
   form.reset();
   expect(reset).not.toHaveBeenCalled();
-  registry.flush();
+  expect(registry.flush()).toBe(true);
+  expect(registry.flush()).toBe(false);
   expect(reset).toHaveBeenCalledOnce();
-  expect(waitFormResets(form)).toBeNull();
+  expect(waitFormResets()).toBeNull();
   await Promise.resolve();
   expect(reset).toHaveBeenCalledOnce();
 
@@ -197,9 +198,9 @@ it("flushes settled resets synchronously while honoring preventDefault and mid-d
     once: true,
   });
   form.reset();
-  registry.flush();
+  expect(registry.flush()).toBe(false);
   expect(reset).toHaveBeenCalledOnce();
-  expect(waitFormResets(form)).toBeNull();
+  expect(waitFormResets()).toBeNull();
   await Promise.resolve();
   expect(reset).toHaveBeenCalledOnce();
   lifetime.abort();
@@ -220,23 +221,19 @@ it("passes the resetting form element to onReset across multiple form owners", a
   registry.bind(inputB, lifetime.signal);
 
   formA.reset();
-  const pendingA = waitFormResets(formA);
-  const pendingB = waitFormResets(formB);
+  const pendingA = waitFormResets();
   expect(pendingA).not.toBeNull();
-  expect(pendingB).not.toBeNull();
-  await pendingB;
+  await pendingA;
   expect(reset).toHaveBeenCalledTimes(1);
   expect(reset).toHaveBeenLastCalledWith(formA);
-  expect(waitFormResets(formA)).toBeNull();
-  expect(waitFormResets(formB)).toBeNull();
+  expect(waitFormResets()).toBeNull();
 
   formB.reset();
-  const pendingFromB = waitFormResets(formA);
+  const pendingFromB = waitFormResets();
   expect(pendingFromB).not.toBeNull();
   await pendingFromB;
   expect(reset).toHaveBeenCalledTimes(2);
   expect(reset).toHaveBeenLastCalledWith(formB);
-  expect(waitFormResets(formA)).toBeNull();
-  expect(waitFormResets(formB)).toBeNull();
+  expect(waitFormResets()).toBeNull();
   lifetime.abort();
 });
