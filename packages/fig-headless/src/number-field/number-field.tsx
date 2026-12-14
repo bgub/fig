@@ -218,20 +218,21 @@ export function useNumberField(
     const node = raw instanceof HTMLInputElement ? raw : null;
     if (node) {
       if (__DEV__) assertControlLabel(node);
-      const changed = !Object.is(tracker.value, value);
-      const externalChange = changed && !Object.is(tracker.lastEdited, value);
+      const synced = options.value === undefined ? owner.current() : value;
+      const changed = !Object.is(tracker.value, synced);
+      const externalChange = changed && !Object.is(tracker.lastEdited, synced);
       const replaced = tracker.node !== null && tracker.node !== node;
       const focused = node.ownerDocument.activeElement === node;
       if (
         tracker.forceSync ||
         replaced ||
         (externalChange
-          ? !focused || !domMatches(node, value)
-          : !node.validity.badInput && (!focused || !domMatches(node, value)))
+          ? !focused || !domMatches(node, synced)
+          : !node.validity.badInput && (!focused || !domMatches(node, synced)))
       ) {
-        writeValue(node, value);
+        writeValue(node, synced);
       }
-      tracker.value = value;
+      tracker.value = synced;
       tracker.forceSync = false;
       tracker.lastEdited = undefined;
       const nextHost = readHostConstraints(node);
@@ -251,17 +252,21 @@ export function useNumberField(
   const edit = useStableEvent((event: Event) => {
     const node = event.currentTarget;
     if (!(node instanceof HTMLInputElement)) return;
+    reset.flush(false);
     if (event.defaultPrevented || node.readOnly || node.matches(":disabled")) {
       writeValue(node, owner.current());
       return;
     }
     if (node.validity.badInput) {
       tracker.editToken++;
+      tracker.forceSync = false;
+      tracker.lastEdited = owner.current();
       return;
     }
     const next = node.value === "" ? null : finite(node.valueAsNumber);
     if (owner.request(() => next, createChangeDetails(event, node))) {
       tracker.editToken++;
+      tracker.forceSync = false;
       tracker.lastEdited = next;
     } else {
       writeValue(node, owner.current());
@@ -281,6 +286,7 @@ export function useNumberField(
       isAnyStep(node.step)
     )
       return;
+    reset.flush();
     const current = node.valueAsNumber;
     if (
       direction > 0
@@ -298,16 +304,18 @@ export function useNumberField(
       node.dispatchEvent(new Event("input", { bubbles: true }));
   });
   const setValue = useStableEvent((next: number | null) => {
+    reset.flush();
     const normalized = finite(next);
     const current = owner.current();
     const accepted = owner.request(() => normalized, createChangeDetails(null));
     if (!accepted) return;
     tracker.editToken++;
     tracker.lastEdited = undefined;
+    const node = input.node();
     if (normalized === current) {
-      const node = input.node();
       if (node instanceof HTMLInputElement) writeValue(node, current);
     } else if (options.value === undefined) {
+      if (node instanceof HTMLInputElement) writeValue(node, normalized);
       tracker.forceSync = true;
     }
   });

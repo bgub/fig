@@ -20,6 +20,7 @@ export function createFormReset(
     HTMLElement,
     [HTMLFormElement, AbortSignal, () => void]
   >();
+  const flushers = new Set<(sync: boolean) => void>();
 
   function bind(node: HTMLElement, signal: AbortSignal): void {
     const previous = inputs.get(node);
@@ -51,25 +52,32 @@ export function createFormReset(
             queueMicrotask(() => {
               if (!forms.has(form)) finish(false);
             });
-          const finish = (run: boolean) => {
+          const finish = (run: boolean, sync = true) => {
             if (!done) return;
             const resolve = done;
             done = undefined;
             clearTimeout(timer);
             current[0].signal.removeEventListener("abort", onAbort);
             set.delete(pending);
+            flushers.delete(flushOne);
             try {
               if (
                 run &&
                 forms.has(form) &&
                 !event.defaultPrevented &&
                 allow?.() !== false
-              )
-                flushSync(onReset);
+              ) {
+                if (sync) flushSync(onReset);
+                else onReset();
+              }
             } finally {
               resolve();
             }
           };
+          const flushOne = (sync: boolean) => {
+            if (!event.eventPhase) finish(true, sync);
+          };
+          flushers.add(flushOne);
           current[0].signal.addEventListener("abort", onAbort, { once: true });
           // The platform resets native values after dispatch. Cancellation is
           // final only then; during UI clicks microtasks flush mid-dispatch
@@ -100,5 +108,8 @@ export function createFormReset(
     inputs.set(node, entry);
     signal.addEventListener("abort", release, { once: true });
   }
-  return { bind };
+  function flush(sync = true): void {
+    for (const run of Array.from(flushers)) run(sync);
+  }
+  return { bind, flush };
 }

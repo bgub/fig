@@ -21,7 +21,9 @@ interface HeadlessFormTestBridge {
   resetSubmitResolvers: (() => void)[];
   resetSubmitSignals: AbortSignal[];
   resetSubmitAsync: boolean;
+  resetRaceEvents: string[];
   resolveResetAndReset: (prevent: boolean) => void;
+  resolveResetAfterTicks: (ticks: number) => Promise<void>;
   extValidationResolvers: ((message: string | null) => void)[];
   extValidationSignals: AbortSignal[];
   extSubmitResolvers: (() => void)[];
@@ -37,6 +39,8 @@ interface HeadlessFormTestBridge {
   resolveBtnValidationAndQueuedReset: () => void;
   emptyExtResolvers: ((message: string | null) => void)[];
   emptyExtSignals: AbortSignal[];
+  splitFormBResolvers: ((message: string | null) => void)[];
+  splitFormBSignals: AbortSignal[];
   setMainCountValue: (next: number | null) => void;
 }
 
@@ -57,7 +61,9 @@ const bridge: HeadlessFormTestBridge = {
   resetSubmitResolvers: [],
   resetSubmitSignals: [],
   resetSubmitAsync: false,
+  resetRaceEvents: [],
   resolveResetAndReset: () => {},
+  resolveResetAfterTicks: async () => {},
   extValidationResolvers: [],
   extValidationSignals: [],
   extSubmitResolvers: [],
@@ -73,6 +79,8 @@ const bridge: HeadlessFormTestBridge = {
   resolveBtnValidationAndQueuedReset: () => {},
   emptyExtResolvers: [],
   emptyExtSignals: [],
+  splitFormBResolvers: [],
+  splitFormBSignals: [],
   setMainCountValue: () => {},
 };
 window.__headlessFormTest = bridge;
@@ -211,9 +219,11 @@ function ResetRaceForm() {
       });
     },
     onSubmit: (data, signal) => {
+      const serialized = serializeFormData(data);
+      bridge.resetRaceEvents.push(`submit:${serialized}`);
       bridge.resetSubmitSignals.push(signal);
       setSubmitCount((n) => n + 1);
-      setSubmitted(serializeFormData(data));
+      setSubmitted(serialized);
       if (bridge.resetSubmitAsync) {
         return new Promise<void>((resolve) => {
           bridge.resetSubmitResolvers.push(resolve);
@@ -238,6 +248,14 @@ function ResetRaceForm() {
           const resolve = bridge.resetValidationResolvers.pop();
           resolve?.(null);
           formEl.reset();
+        };
+        bridge.resolveResetAfterTicks = async (ticks) => {
+          const resolve = bridge.resetValidationResolvers.pop();
+          resolve?.(null);
+          for (let i = 0; i < ticks; i++) await Promise.resolve();
+          bridge.resetRaceEvents.push("reset-start");
+          formEl.reset();
+          bridge.resetRaceEvents.push("reset-end");
         };
       }}
       mix={form.root()}
@@ -470,6 +488,81 @@ function EmptyExternalSelectionForm() {
   );
 }
 
+function SplitOwnerSelectionForm() {
+  const [submittedB, setSubmittedB] = useState("");
+  const [submitCountB, setSubmitCountB] = useState(0);
+  const select = useSelect<string>({
+    multiple: true,
+    name: "splitSelect",
+    defaultValue: [],
+  });
+  const combo = useCombobox<string>({
+    multiple: true,
+    name: "splitTag",
+    defaultValue: [],
+  });
+  const formA = useForm({ onSubmit: () => {} });
+  const formB = useForm({
+    validate: (_data, signal) => {
+      bridge.splitFormBSignals.push(signal);
+      return new Promise<string | null>((resolve) => {
+        bridge.splitFormBResolvers.push(resolve);
+      });
+    },
+    onSubmit: (data) => {
+      setSubmitCountB((n) => n + 1);
+      setSubmittedB(serializeFormData(data));
+    },
+  });
+  return (
+    <section>
+      <form id="split-owner-a" data-split-form-a="" mix={formA.root()}>
+        <button
+          type="button"
+          aria-label="Split Owner Select"
+          data-split-select-trigger=""
+          mix={select.trigger()}
+        >
+          Split Owner Select
+        </button>
+        <input
+          aria-label="Split Owner Combo"
+          data-split-combo-input=""
+          mix={combo.input()}
+        />
+      </form>
+      <div aria-label="Split Owner Select" mix={select.popup()}>
+        <div data-split-select-opt-one="" mix={select.option("one")}>
+          Split One
+        </div>
+      </div>
+      <div mix={combo.popup()}>
+        <div data-split-combo-opt-t1="" mix={combo.option("t1")}>
+          Split Tag 1
+        </div>
+      </div>
+      <form id="split-owner-b" data-split-form-b="" mix={formB.root()}>
+        <button
+          type="submit"
+          data-split-form-b-submit=""
+          disabled={formB.submitting}
+        >
+          Send Split B
+        </button>
+        <span data-split-form-b-output="">
+          {submitCountB}:{submittedB}
+        </span>
+      </form>
+      {select.value.map((item) => (
+        <input key={item} form="split-owner-b" mix={select.hiddenInput(item)} />
+      ))}
+      {combo.value.map((item) => (
+        <input key={item} form="split-owner-b" mix={combo.hiddenInput(item)} />
+      ))}
+    </section>
+  );
+}
+
 function OnChangeResetForm() {
   const field = useField({
     validationMode: "onChange",
@@ -556,18 +649,22 @@ function Example() {
           Fruit
         </button>
         <div aria-label="Fruit" mix={fruit.popup()}>
-          <div mix={fruit.option("apple")}>Apple</div>
-          <div mix={fruit.option("pear")}>Pear</div>
+          <div data-main-fruit-apple="" mix={fruit.option("apple")}>
+            Apple
+          </div>
+          <div data-main-fruit-pear="" mix={fruit.option("pear")}>
+            Pear
+          </div>
         </div>
         {fruit.value.map((item) => (
           <input key={item} mix={fruit.hiddenInput(item)} />
         ))}
-        <input aria-label="Tags" mix={tags.input()} />
+        <input aria-label="Tags" data-main-tag-input="" mix={tags.input()} />
         <div mix={tags.popup()}>
           {["red", "ripe"]
             .filter((tag) => tag.startsWith(tags.inputValue))
             .map((tag) => (
-              <div key={tag} mix={tags.option(tag)}>
+              <div key={tag} data-main-tag={tag} mix={tags.option(tag)}>
                 {tag}
               </div>
             ))}
@@ -609,6 +706,7 @@ function Example() {
       <ExternalSelectionForm />
       <ResetButtonForm />
       <EmptyExternalSelectionForm />
+      <SplitOwnerSelectionForm />
       <OnChangeResetForm />
     </>
   );

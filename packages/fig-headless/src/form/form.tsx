@@ -81,26 +81,19 @@ export function useForm(options: FormOptions): FormParts {
         return;
       }
       const pendingResets = tracker.pendingResets;
-      const settleResets = async (yieldTick?: boolean) => {
-        if (yieldTick) await Promise.resolve();
-        for (
-          let controls = waitFormResets(form);
-          pendingResets.size || controls;
-          controls = waitFormResets(form)
-        ) {
-          await Promise.all(
-            controls ? [...pendingResets, controls] : pendingResets,
-          );
-        }
+      const nextReset = () => {
+        const controls = waitFormResets(form);
+        if (!pendingResets.size && !controls) return null;
+        return Promise.all(
+          controls ? [...pendingResets, controls] : pendingResets,
+        );
       };
       try {
         // Capture the submitter before a pending render disables its button.
         const submitter = event!.submitter ?? undefined;
         tracker.phase = IDLE;
-        if (pendingResets.size || waitFormResets(form)) {
-          await settleResets();
-          if (signal.aborted || !form.isConnected) return;
-        }
+        for (let reset = nextReset(); reset; reset = nextReset()) await reset;
+        if (signal.aborted || !form.isConnected) return;
         const data = new FormData(form, submitter);
         setSubmitting(true);
         if (
@@ -112,29 +105,38 @@ export function useForm(options: FormOptions): FormParts {
         ) {
           tracker.phase = VALIDATING;
           const fields = options.fields ?? [];
-          const valid = await Promise.all(
-            fields.map((field) => field.validate(signal)),
-          );
-          await settleResets(true);
-          if (signal.aborted || !form.isConnected) return;
-          const first = valid.indexOf(false);
-          if (first !== -1) {
-            fields[first]!.focus();
-            return;
+          if (fields.length > 0) {
+            const valid = await Promise.all(
+              fields.map((field) => field.validate(signal)),
+            );
+            await Promise.resolve();
+            for (let reset = nextReset(); reset; reset = nextReset())
+              await reset;
+            if (signal.aborted || !form.isConnected) return;
+            const first = valid.indexOf(false);
+            if (first !== -1) {
+              fields[first]!.focus();
+              return;
+            }
           }
           if (!form.reportValidity()) return;
-          const message = await options.validate?.(data, signal);
-          await settleResets(true);
-          if (signal.aborted || !form.isConnected) return;
-          if (message) {
-            setMessage(message);
-            return;
+          if (options.validate) {
+            const message = await options.validate(data, signal);
+            await Promise.resolve();
+            for (let reset = nextReset(); reset; reset = nextReset())
+              await reset;
+            if (signal.aborted || !form.isConnected) return;
+            if (message) {
+              setMessage(message);
+              return;
+            }
           }
         }
         tracker.phase = SUBMITTING;
         await options.onSubmit(data, signal);
       } catch (error) {
-        await settleResets(true);
+        await Promise.resolve();
+        for (let reset = nextReset(); reset; reset = nextReset()) await reset;
         if (!signal.aborted)
           setMessage(
             (error instanceof Error && error.message) || "Submission failed",

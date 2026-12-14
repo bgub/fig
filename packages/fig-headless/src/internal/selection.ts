@@ -11,12 +11,18 @@ function ownerForm(node: HTMLElement): HTMLFormElement | null {
     : node.closest("form");
 }
 
-export function createSelectionForm(
+export function createSelectionForm<Value>(
+  initial: readonly Value[],
   onReset: () => void,
   onSchedule?: () => () => boolean,
 ) {
+  let committed = initial;
+  let notified: readonly Value[] | undefined;
+  let notifiedForms: Set<HTMLFormElement> | undefined;
+  let resetting = false;
   const removedForms = new Set<HTMLFormElement>();
   const reset = createFormReset(() => {
+    resetting = true;
     removedForms.clear();
     onReset();
   }, onSchedule);
@@ -47,10 +53,10 @@ export function createSelectionForm(
       { once: true },
     );
   }
-  function notify(): boolean {
+  function notify(skip?: ReadonlySet<HTMLFormElement>): Set<HTMLFormElement> {
     const seen = new Set<HTMLFormElement>();
     const dispatch = (form: HTMLFormElement | null) => {
-      if (form !== null && !seen.has(form)) {
+      if (form !== null && !seen.has(form) && !skip?.has(form)) {
         seen.add(form);
         form.dispatchEvent(new Event(FORM_CHANGE_EVENT));
       }
@@ -58,13 +64,44 @@ export function createSelectionForm(
     for (const node of nodes.keys()) dispatch(ownerForm(node));
     for (const form of removedForms) dispatch(form);
     removedForms.clear();
-    return seen.size > 0;
+    return seen;
   }
-  function sync() {
+  function changed(
+    before: readonly Value[],
+    previous: readonly Value[],
+    next: readonly Value[],
+  ) {
+    if (sameValues(previous, next)) return;
+    resetting = false;
+    if (committed === before) {
+      notified = next;
+      notifiedForms = notify();
+    }
+  }
+  function commit(values: readonly Value[]) {
+    if (!sameValues(committed, values)) {
+      committed = values;
+      if (!resetting) {
+        notify(
+          notified !== undefined && sameValues(notified, values)
+            ? notifiedForms
+            : undefined,
+        );
+      }
+    }
+    notified = undefined;
+    notifiedForms = undefined;
+    resetting = false;
     removedForms.clear();
     for (const [node, entry] of nodes) entry.form = ownerForm(node);
   }
-  return { bind, notify, sync };
+  return {
+    bind,
+    changed,
+    commit,
+    committed: () => committed,
+    flush: reset.flush,
+  };
 }
 
 export interface MultipleSelection<Value> {

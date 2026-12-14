@@ -164,3 +164,43 @@ it("tracks pending resets via waitFormResets and resolves cleanly on settle or u
   expect(reset).toHaveBeenCalledOnce();
   expect(waitFormResets(form)).toBeNull();
 });
+
+it("flushes settled resets synchronously while honoring preventDefault and mid-dispatch phase", async () => {
+  const form = document.createElement("form");
+  const input = document.createElement("input");
+  form.append(input);
+  document.body.append(form);
+  const reset = vi.fn();
+  const registry = createFormReset(reset);
+  const lifetime = new AbortController();
+  registry.bind(input, lifetime.signal);
+
+  // Mid-dispatch flush is a no-op; post-dispatch flush settles synchronously once.
+  form.addEventListener(
+    "reset",
+    () => {
+      registry.flush();
+      expect(reset).not.toHaveBeenCalled();
+    },
+    { once: true },
+  );
+  form.reset();
+  expect(reset).not.toHaveBeenCalled();
+  registry.flush();
+  expect(reset).toHaveBeenCalledOnce();
+  expect(waitFormResets(form)).toBeNull();
+  await Promise.resolve();
+  expect(reset).toHaveBeenCalledOnce();
+
+  // Prevented reset is discarded by flush without calling onReset.
+  form.addEventListener("reset", (event) => event.preventDefault(), {
+    once: true,
+  });
+  form.reset();
+  registry.flush();
+  expect(reset).toHaveBeenCalledOnce();
+  expect(waitFormResets(form)).toBeNull();
+  await Promise.resolve();
+  expect(reset).toHaveBeenCalledOnce();
+  lifetime.abort();
+});

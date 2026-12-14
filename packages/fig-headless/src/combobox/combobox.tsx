@@ -2,7 +2,6 @@ import {
   choose,
   createSelectionForm,
   type MultipleSelection,
-  sameValues,
   usePopupSelection,
 } from "../internal/selection.ts";
 import {
@@ -358,10 +357,7 @@ export function useCombobox<Value = unknown>(
   const trackers = useMemo(
     () => ({
       anchored: false,
-      committed: values,
       editToken: 0,
-      notified: undefined as readonly Value[] | undefined,
-      resetting: false,
       scrollTo: undefined as { value: unknown } | undefined,
     }),
     [],
@@ -369,8 +365,8 @@ export function useCombobox<Value = unknown>(
   const formReset = useMemo(
     () =>
       createSelectionForm(
+        values,
         () => {
-          trackers.resetting = true;
           selection.reset();
           query.reset();
         },
@@ -392,6 +388,7 @@ export function useCombobox<Value = unknown>(
   );
   const changeInput = useStableEvent(
     (next: string, event: Event, node: HTMLInputElement) => {
+      formReset.flush(false);
       if (
         event.defaultPrevented ||
         disabled ||
@@ -406,8 +403,9 @@ export function useCombobox<Value = unknown>(
         trackers.editToken++;
         return;
       }
-      const before = trackers.committed;
+      const before = formReset.committed();
       const previous = selection.current();
+      const nextSelection = multiple ? previous : [];
       const accepted = requestChanges(
         createChangeDetails(event, node),
         query.propose(() => next),
@@ -415,9 +413,7 @@ export function useCombobox<Value = unknown>(
       );
       if (!accepted) return;
       trackers.editToken++;
-      if (!multiple && previous.length > 0 && trackers.committed === before) {
-        if (formReset.notify()) trackers.notified = [];
-      }
+      formReset.changed(before, previous, nextSelection);
       requestOpen(true, event, node);
     },
   );
@@ -429,11 +425,11 @@ export function useCombobox<Value = unknown>(
       inputUnavailable(popup.anchor())
     )
       return;
-    const before = trackers.committed;
-    const previous = selection.current();
-    const nextValue = option.value as Value;
-    const nextSelection = choose(previous, nextValue, multiple);
     const nextInput = option.textValue ?? option.node.textContent?.trim() ?? "";
+    formReset.flush();
+    const before = formReset.committed();
+    const previous = selection.current();
+    const nextSelection = choose(previous, option.value as Value, multiple);
     const accepted = requestChanges(
       createChangeDetails(event, option.node),
       selection.propose(() => nextSelection),
@@ -441,41 +437,23 @@ export function useCombobox<Value = unknown>(
     );
     if (!accepted) return;
     trackers.editToken++;
-    if (!sameValues(previous, nextSelection) && trackers.committed === before) {
-      if (formReset.notify()) trackers.notified = nextSelection;
-    }
+    formReset.changed(before, previous, nextSelection);
     if (!multiple) setOpen(false);
   });
   const remove = useStableEvent((item: Value, _signal: AbortSignal) => {
     if (disabled || readOnly || inputUnavailable(popup.anchor())) return;
-    const before = trackers.committed;
+    formReset.flush();
+    const before = formReset.committed();
     const previous = selection.current();
     const nextSelection = previous.filter((value) => !sameValue(item, value));
     if (selection.request(() => nextSelection, createChangeDetails(null))) {
       trackers.editToken++;
-      if (
-        !sameValues(previous, nextSelection) &&
-        trackers.committed === before
-      ) {
-        if (formReset.notify()) trackers.notified = nextSelection;
-      }
+      formReset.changed(before, previous, nextSelection);
     }
   });
 
   useBeforePaint((signal) => {
-    if (!sameValues(trackers.committed, values)) {
-      trackers.committed = values;
-      if (
-        !trackers.resetting &&
-        (trackers.notified === undefined ||
-          !sameValues(trackers.notified, values))
-      ) {
-        formReset.notify();
-      }
-    }
-    trackers.notified = undefined;
-    trackers.resetting = false;
-    formReset.sync();
+    formReset.commit(values);
     if (options.inline) {
       if (trackers.anchored) {
         popup.anchor()?.style.removeProperty("anchor-name");

@@ -905,3 +905,172 @@ test("form reset listener dynamically registering window reset preventer preserv
   await expect(submit).toBeEnabled();
   expect(errors()).toEqual([]);
 });
+
+test("delayed microtask form.reset after validation never lets onSubmit start after reset completes", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const submit = page.locator("[data-reset-submit]");
+  const item = page.getByLabel("Race Item");
+
+  for (const ticks of [0, 1, 2, 3]) {
+    await item.fill(`edited-${ticks}`);
+    await page.evaluate(() => {
+      window.__headlessFormTest.resetRaceEvents.length = 0;
+    });
+    await submit.click();
+    await expect(submit).toBeDisabled();
+    await page.evaluate(
+      (n) => window.__headlessFormTest.resolveResetAfterTicks(n),
+      ticks,
+    );
+    await expect(submit).toBeEnabled();
+    await page.waitForTimeout(20);
+    const events = await page.evaluate(() => [
+      ...window.__headlessFormTest.resetRaceEvents,
+    ]);
+    const submitIdx = events.findIndex((entry) => entry.startsWith("submit:"));
+    const resetIdx = events.indexOf("reset-start");
+    expect(resetIdx).toBeGreaterThanOrEqual(0);
+    if (submitIdx !== -1) {
+      expect(submitIdx).toBeLessThan(resetIdx);
+    }
+    if (ticks <= 1) {
+      expect(submitIdx).toBe(-1);
+    }
+  }
+  expect(errors()).toEqual([]);
+});
+
+test("immediate post-reset Select and Combobox edits drop cleared selections", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const fruit = page.getByRole("combobox", { name: "Fruit" });
+  const tags = page.locator("[data-main-tag-input]");
+  const output = page.locator("output");
+
+  // 1. Multi-Select: select Apple, then synchronously reset, select Pear, and submit -> ONLY Pear submits.
+  await fruit.click();
+  await page.locator("[data-main-fruit-apple]").click();
+  await expect(page.locator("[data-main-fruit-apple]")).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>("[data-main-form]")!;
+    const pear = document.querySelector<HTMLElement>("[data-main-fruit-pear]")!;
+    form.reset();
+    pear.click();
+    form.requestSubmit();
+  });
+  await expect(output).toHaveText("count=0.2&fruit=pear");
+  await page.keyboard.press("Escape");
+
+  // 2. Multi-Combobox: select red, then synchronously reset and type -> previous tag red is NOT retained.
+  await tags.fill("re");
+  await page.locator('[data-main-tag="red"]').click();
+  await expect(page.getByRole("button", { name: "Remove red" })).toBeVisible();
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>("[data-main-form]")!;
+    const input = document.querySelector<HTMLInputElement>(
+      "[data-main-tag-input]",
+    )!;
+    form.reset();
+    input.value = "ri";
+    input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  });
+  await expect(tags).toHaveValue("ri");
+  await expect(page.getByRole("button", { name: "Remove red" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(output).toHaveText("count=0.2");
+  expect(errors()).toEqual([]);
+});
+
+test("synchronous form.reset followed by NumberField setValue submits and validates the new value", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const count = page.getByRole("spinbutton", { name: "Count" });
+  const countValue = page.locator("[data-main-count-value]");
+  const countError = page.locator("[data-main-count-error]");
+  const output = page.locator("output");
+
+  // 1. Edit default 0.2 -> 0.8, then form.reset(); count.setValue(0.3); form.requestSubmit() -> submits 0.3.
+  await count.fill("0.8");
+  await expect(countValue).toHaveText("0.8");
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>("[data-main-form]")!;
+    form.reset();
+    window.__headlessFormTest.setMainCountValue(0.3);
+    form.requestSubmit();
+  });
+  await expect(count).toHaveValue("0.3");
+  await expect(countValue).toHaveText("0.3");
+  await expect(output).toHaveText("count=0.3");
+
+  // 2. Edit -> 0.8, then form.reset(); count.setValue(0); form.requestSubmit() -> caught by zero-value validation.
+  await count.fill("0.8");
+  await expect(countValue).toHaveText("0.8");
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>("[data-main-form]")!;
+    form.reset();
+    window.__headlessFormTest.setMainCountValue(0);
+    form.requestSubmit();
+  });
+  await expect(count).toHaveValue("0");
+  await expect(countValue).toHaveText("0");
+  await expect(count).toHaveAttribute("aria-invalid", "true");
+  await expect(countError).toHaveText("Choose more than zero");
+  await expect(output).toHaveText("count=0.3");
+  expect(errors()).toEqual([]);
+});
+
+test("first selection cancels validation on Form B when trigger/input belongs to Form A", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const submitB = page.locator("[data-split-form-b-submit]");
+  const outputB = page.locator("[data-split-form-b-output]");
+
+  // 1. Select trigger is inside Form A; hidden inputs target Form B -> first selection aborts Form B validation.
+  await submitB.click();
+  await expect(submitB).toBeDisabled();
+  await page.locator("[data-split-select-trigger]").click();
+  await page.locator("[data-split-select-opt-one]").click();
+  await expect(submitB).toBeEnabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.splitFormBSignals[0]!.aborted,
+    ),
+  ).toBe(true);
+  await page.evaluate(() => {
+    window.__headlessFormTest.splitFormBResolvers[0]!(null);
+  });
+  await expect(outputB).toHaveText("0:");
+
+  // 2. Combobox input is inside Form A; hidden inputs target Form B -> first selection aborts Form B validation.
+  await submitB.click();
+  await expect(submitB).toBeDisabled();
+  await page.locator("[data-split-combo-input]").click();
+  await page.locator("[data-split-combo-opt-t1]").click();
+  await expect(submitB).toBeEnabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.splitFormBSignals[1]!.aborted,
+    ),
+  ).toBe(true);
+  await page.evaluate(() => {
+    window.__headlessFormTest.splitFormBResolvers[1]!(null);
+  });
+  await expect(outputB).toHaveText("0:");
+
+  // 3. Subsequent Form B submission includes both mounted hidden inputs cleanly.
+  await submitB.click();
+  await expect(submitB).toBeDisabled();
+  await page.evaluate(() => {
+    window.__headlessFormTest.splitFormBResolvers[2]!(null);
+  });
+  await expect(outputB).toHaveText("1:splitSelect=one&splitTag=t1");
+  expect(errors()).toEqual([]);
+});

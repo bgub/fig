@@ -1972,3 +1972,335 @@ it("honors a window reset preventer dynamically added by a form reset listener d
   expect(save).toHaveBeenCalledOnce();
   expect(save.mock.calls[0]?.[0].get("item")).toBe("edited");
 });
+
+it("never runs onSubmit with stale data after a reset across microtask timings", async () => {
+  let resolveValidation!: (message: string | null) => void;
+  const events: string[] = [];
+
+  function Example(): FigNode {
+    const form = useForm({
+      validate: () =>
+        new Promise<string | null>((resolve) => {
+          resolveValidation = resolve;
+        }),
+      onSubmit: (data) => {
+        const value = data.get("item");
+        events.push(`submit:${typeof value === "string" ? value : ""}`);
+      },
+    });
+    return (
+      <form mix={form.root()}>
+        <input aria-label="Item" name="item" defaultValue="init" />
+        <button type="submit" disabled={form.submitting}>
+          Save
+        </button>
+      </form>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const form = container.querySelector("form")!;
+  const input = form.querySelector("input")!;
+  const submit = () =>
+    act(() =>
+      form.dispatchEvent(
+        new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+      ),
+    );
+
+  // Test 0, 1, 2, and 3 microtask ticks between resolveValidation(null) and form.reset().
+  for (const ticks of [0, 1, 2, 3]) {
+    events.length = 0;
+    input.value = `edited-${ticks}`;
+    await submit();
+    await act(async () => {
+      resolveValidation(null);
+      for (let i = 0; i < ticks; i++) await Promise.resolve();
+      events.push("reset-start");
+      form.reset();
+      events.push("reset-end");
+    });
+    const submitIdx = events.findIndex((entry) => entry.startsWith("submit:"));
+    const resetIdx = events.indexOf("reset-start");
+    // Reset must never complete before onSubmit starts.
+    if (submitIdx !== -1) {
+      expect(submitIdx).toBeLessThan(resetIdx);
+    }
+    if (ticks <= 1) {
+      expect(submitIdx).toBe(-1);
+    }
+  }
+});
+
+it("flushes deferred resets before synchronous post-reset Select, Combobox, and NumberField edits and submissions", async () => {
+  const submissions: string[] = [];
+  let setCount!: (next: number | null) => void;
+
+  function Example(): FigNode {
+    const count = useNumberField({
+      name: "count",
+      min: 0,
+      max: 10,
+      step: 1,
+      defaultValue: 2,
+    });
+    setCount = (next) => count.setValue(next);
+    const field = useField({
+      required: true,
+      validate: async (value) =>
+        value === "0" ? "Choose more than zero" : null,
+    });
+    const fruit = useSelect<string>({
+      multiple: true,
+      name: "fruit",
+      defaultOpen: true,
+    });
+    const tags = useCombobox<string>({
+      multiple: true,
+      name: "tag",
+      defaultOpen: true,
+    });
+    const form = useForm({
+      fields: [field],
+      onSubmit: (data) => {
+        submissions.push(
+          new URLSearchParams(
+            [...data].map(([key, value]) => [
+              key,
+              typeof value === "string" ? value : value.name,
+            ]),
+          ).toString(),
+        );
+      },
+    });
+    return (
+      <form mix={form.root()}>
+        <label mix={field.label()}>Count</label>
+        <input data-count="" mix={[field.control(), count.input()]} />
+        {field.invalid && (
+          <p data-count-error="" mix={field.error()}>
+            {field.validationMessage}
+          </p>
+        )}
+        <button type="button" aria-label="Fruit" mix={fruit.trigger()}>
+          Fruit
+        </button>
+        <div aria-label="Fruit" mix={fruit.popup()}>
+          <div data-apple="" mix={fruit.option("apple")}>
+            Apple
+          </div>
+          <div data-pear="" mix={fruit.option("pear")}>
+            Pear
+          </div>
+        </div>
+        {fruit.value.map((item) => (
+          <input key={item} mix={fruit.hiddenInput(item)} />
+        ))}
+        <input aria-label="Tags" data-tag-input="" mix={tags.input()} />
+        <div mix={tags.popup()}>
+          <div data-tag-red="" mix={tags.option("red")}>
+            red
+          </div>
+          <div data-tag-ripe="" mix={tags.option("ripe")}>
+            ripe
+          </div>
+        </div>
+        {tags.value.map((item) => (
+          <input key={item} mix={tags.hiddenInput(item)} />
+        ))}
+        <button type="submit">Save</button>
+      </form>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const form = container.querySelector("form")!;
+  const countInput = container.querySelector<HTMLInputElement>("[data-count]")!;
+  const tagInput =
+    container.querySelector<HTMLInputElement>("[data-tag-input]")!;
+  const submitEvent = () =>
+    form.dispatchEvent(
+      new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+    );
+
+  // 1. Multi-Select: select Apple, then synchronously reset + select Pear + submit -> submits ONLY Pear.
+  await act(() =>
+    container
+      .querySelector<HTMLElement>("[data-apple]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })),
+  );
+  await act(() => {
+    form.reset();
+    container
+      .querySelector<HTMLElement>("[data-pear]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    submitEvent();
+  });
+  expect(submissions).toEqual(["count=2&fruit=pear"]);
+
+  // 2. Multi-Combobox: select red, then synchronously reset + type into input -> previous tag red is cleared.
+  await act(() =>
+    container
+      .querySelector<HTMLElement>("[data-tag-red]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })),
+  );
+  expect(new FormData(form).getAll("tag")).toEqual(["red"]);
+  await act(() => {
+    form.reset();
+    tagInput.value = "ri";
+    tagInput.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  });
+  expect(tagInput.value).toBe("ri");
+  expect(new FormData(form).getAll("tag")).toEqual([]);
+
+  // 3. NumberField: edit to 8, then synchronously reset + setValue(3) + submit -> submits 3 (not 8).
+  await act(() => setCount(8));
+  expect(countInput.value).toBe("8");
+  await act(() => {
+    form.reset();
+    setCount(3);
+    submitEvent();
+  });
+  expect(countInput.value).toBe("3");
+  expect(submissions).toEqual(["count=2&fruit=pear", "count=3"]);
+
+  // 4. NumberField: edit to 8, then synchronously reset + setValue(0) + submit -> caught by zero validation.
+  await act(() => setCount(8));
+  await act(() => {
+    form.reset();
+    setCount(0);
+    submitEvent();
+  });
+  expect(countInput.value).toBe("0");
+  expect(container.querySelector("[data-count-error]")?.textContent).toBe(
+    "Choose more than zero",
+  );
+  expect(submissions).toEqual(["count=2&fruit=pear", "count=3"]);
+});
+
+it("cancels validation on Form B when first selection mounts hidden inputs on Form B while trigger/input belongs to Form A", async () => {
+  const resolversB: ((message: string | null) => void)[] = [];
+  const signalsB: AbortSignal[] = [];
+  const saveB = vi.fn();
+
+  function Example(): FigNode {
+    const select = useSelect<string>({
+      multiple: true,
+      name: "splitSelect",
+      defaultValue: [],
+      defaultOpen: true,
+    });
+    const combo = useCombobox<string>({
+      multiple: true,
+      name: "splitTag",
+      defaultValue: [],
+      defaultOpen: true,
+    });
+    const formA = useForm({ onSubmit: vi.fn() });
+    const formB = useForm({
+      validate: (_data, signal) => {
+        signalsB.push(signal);
+        return new Promise<string | null>((resolve) => {
+          resolversB.push(resolve);
+        });
+      },
+      onSubmit: saveB,
+    });
+    return (
+      <div>
+        <form id="split-form-a" data-form-a="" mix={formA.root()}>
+          <button
+            type="button"
+            aria-label="Split Select"
+            mix={select.trigger()}
+          >
+            Split Select
+          </button>
+          <input aria-label="Split Combo" mix={combo.input()} />
+        </form>
+        <div aria-label="Split Select" mix={select.popup()}>
+          <div data-split-select-opt="" mix={select.option("one")}>
+            One
+          </div>
+        </div>
+        <div mix={combo.popup()}>
+          <div data-split-combo-opt="" mix={combo.option("t1")}>
+            t1
+          </div>
+        </div>
+        <form id="split-form-b" data-form-b="" mix={formB.root()}>
+          <button type="submit" disabled={formB.submitting}>
+            Save B
+          </button>
+        </form>
+        {select.value.map((item) => (
+          <input
+            key={item}
+            form="split-form-b"
+            mix={select.hiddenInput(item)}
+          />
+        ))}
+        {combo.value.map((item) => (
+          <input key={item} form="split-form-b" mix={combo.hiddenInput(item)} />
+        ))}
+      </div>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const formB = container.querySelector<HTMLFormElement>("[data-form-b]")!;
+  const submitB = () =>
+    act(() =>
+      formB.dispatchEvent(
+        new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+      ),
+    );
+
+  // 1. Select first item while Form B is validating -> Form B's stale validation is aborted.
+  await submitB();
+  expect(signalsB[0]!.aborted).toBe(false);
+  await act(() =>
+    container
+      .querySelector<HTMLElement>("[data-split-select-opt]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })),
+  );
+  expect(signalsB[0]!.aborted).toBe(true);
+  await act(() => resolversB[0]!(null));
+  expect(saveB).not.toHaveBeenCalled();
+
+  // 2. Combobox first item while Form B is validating -> Form B's stale validation is aborted.
+  await submitB();
+  expect(signalsB[1]!.aborted).toBe(false);
+  await act(() =>
+    container
+      .querySelector<HTMLElement>("[data-split-combo-opt]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })),
+  );
+  expect(signalsB[1]!.aborted).toBe(true);
+  await act(() => resolversB[1]!(null));
+  expect(saveB).not.toHaveBeenCalled();
+});

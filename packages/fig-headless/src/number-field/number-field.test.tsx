@@ -550,3 +550,66 @@ it("preserves synchronous edits and post-reset stepping from max without deferre
   expect(output.textContent).toBe("3");
   expect(more.hasAttribute("aria-disabled")).toBe(false);
 });
+
+it("flushes pending resets before synchronous setValue/edit and updates DOM value immediately", async () => {
+  const changes: (number | null)[] = [];
+  let cancelNext = false;
+  let api!: ReturnType<typeof useNumberField>;
+  function Example() {
+    const count = useNumberField({
+      name: "count",
+      min: 0,
+      max: 1,
+      step: 0.1,
+      defaultValue: 0.2,
+      onValueChange: (value, details) => {
+        changes.push(value);
+        if (cancelNext) details.cancel();
+      },
+    });
+    api = count;
+    return (
+      <form>
+        <input aria-label="Count" mix={count.input()} />
+        <output>{count.value ?? "empty"}</output>
+      </form>
+    );
+  }
+  const { host } = await mount(<Example />);
+  const form = host.querySelector("form")!;
+  const input = host.querySelector("input")!;
+
+  await act(() => api.setValue(0.8));
+  expect(input.value).toBe("0.8");
+  changes.length = 0;
+
+  // Synchronous form.reset() + setValue(0.3) updates input.value immediately (before async render).
+  form.reset();
+  api.setValue(0.3);
+  expect(input.value).toBe("0.3");
+  expect(changes).toEqual([0.3]);
+  await act(() => {});
+  expect(input.value).toBe("0.3");
+  expect(host.querySelector("output")!.textContent).toBe("0.3");
+
+  // Synchronous form.reset() + setValue(0.3) back to pre-reset value still notifies change from 0.2 -> 0.3.
+  changes.length = 0;
+  await act(() => {
+    form.reset();
+    api.setValue(0.3);
+  });
+  expect(changes).toEqual([0.3]);
+  expect(input.value).toBe("0.3");
+
+  // Synchronous form.reset() + canceled input edit reverts to post-reset 0.2, not pre-reset 0.3.
+  changes.length = 0;
+  cancelNext = true;
+  await act(() => {
+    form.reset();
+    input.value = "0.9";
+    input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  });
+  expect(changes).toEqual([0.9]);
+  expect(input.value).toBe("0.2");
+  expect(host.querySelector("output")!.textContent).toBe("0.2");
+});
