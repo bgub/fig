@@ -95,6 +95,8 @@ export function useForm(options: FormOptions): FormParts {
         for (let reset = nextReset(); reset; reset = nextReset()) await reset;
         if (signal.aborted || !form.isConnected) return;
         const data = new FormData(form, submitter);
+        for (let reset = nextReset(); reset; reset = nextReset()) await reset;
+        if (signal.aborted || !form.isConnected) return;
         setSubmitting(true);
         if (
           !(

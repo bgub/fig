@@ -12,7 +12,7 @@ export function waitFormResets(form: HTMLFormElement): Promise<void> | null {
 
 /** Listens once per form, following committed host/form ownership. */
 export function createFormReset(
-  onReset: () => void,
+  onReset: (form: HTMLFormElement) => void,
   onSchedule?: () => () => boolean,
 ) {
   const forms = new Map<HTMLFormElement, [AbortController, number]>();
@@ -29,12 +29,11 @@ export function createFormReset(
     if (previous?.[1] === signal && previous[0] === form) return;
     previous?.[2]();
     if (!form) return;
-    const registration = forms.get(form);
-    const current: [AbortController, number] = registration ?? [
-      new AbortController(),
-      0,
-    ];
-    if (!registration) {
+    let current = forms.get(form);
+    if (!current) {
+      const controller = new AbortController();
+      const formSignal = controller.signal;
+      current = [controller, 0];
       forms.set(form, current);
       form.addEventListener(
         "reset",
@@ -57,7 +56,7 @@ export function createFormReset(
             const resolve = done;
             done = undefined;
             clearTimeout(timer);
-            current[0].signal.removeEventListener("abort", onAbort);
+            formSignal.removeEventListener("abort", onAbort);
             set.delete(pending);
             flushers.delete(flushOne);
             try {
@@ -67,8 +66,8 @@ export function createFormReset(
                 !event.defaultPrevented &&
                 allow?.() !== false
               ) {
-                if (sync) flushSync(onReset);
-                else onReset();
+                if (sync) flushSync(() => onReset(form));
+                else onReset(form);
               }
             } finally {
               resolve();
@@ -78,7 +77,7 @@ export function createFormReset(
             if (!event.eventPhase) finish(true, sync);
           };
           flushers.add(flushOne);
-          current[0].signal.addEventListener("abort", onAbort, { once: true });
+          formSignal.addEventListener("abort", onAbort, { once: true });
           // The platform resets native values after dispatch. Cancellation is
           // final only then; during UI clicks microtasks flush mid-dispatch
           // while eventPhase is non-zero, so defer to a macrotask then.
@@ -88,7 +87,7 @@ export function createFormReset(
             else finish(true);
           });
         },
-        { capture: true, signal: current[0].signal },
+        { capture: true, signal: formSignal },
       );
     }
     current[1]++;
@@ -109,7 +108,7 @@ export function createFormReset(
     signal.addEventListener("abort", release, { once: true });
   }
   function flush(sync = true): void {
-    for (const run of Array.from(flushers)) run(sync);
+    for (const run of new Set(flushers)) run(sync);
   }
   return { bind, flush };
 }

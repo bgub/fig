@@ -2303,4 +2303,200 @@ it("cancels validation on Form B when first selection mounts hidden inputs on Fo
   expect(signalsB[1]!.aborted).toBe(true);
   await act(() => resolversB[1]!(null));
   expect(saveB).not.toHaveBeenCalled();
+
+  // 3. With both options selected, resetting Form A while Form B is validating aborts Form B's stale validation.
+  const formA = container.querySelector<HTMLFormElement>("[data-form-a]")!;
+  expect(new FormData(formB).getAll("splitSelect")).toEqual(["one"]);
+  expect(new FormData(formB).getAll("splitTag")).toEqual(["t1"]);
+  await submitB();
+  expect(signalsB[2]!.aborted).toBe(false);
+  await act(() => {
+    formA.reset();
+  });
+  expect(signalsB[2]!.aborted).toBe(true);
+  expect([...new FormData(formB)]).toEqual([]);
+  await act(() => resolversB[2]!(null));
+  expect(saveB).not.toHaveBeenCalled();
+});
+
+it("commits remove() and select() synchronously before immediate form submission", async () => {
+  const submissions: string[] = [];
+  let removeFruit!: (item: string) => void;
+  let removeTag!: (item: string) => void;
+
+  function Example(): FigNode {
+    const fruit = useSelect<string>({
+      multiple: true,
+      name: "fruit",
+      defaultValue: ["apple"],
+      defaultOpen: true,
+    });
+    const tags = useCombobox<string>({
+      multiple: true,
+      name: "tag",
+      defaultValue: ["red"],
+      defaultOpen: true,
+    });
+    removeFruit = (item) => fruit.remove(item);
+    removeTag = (item) => tags.remove(item);
+    const form = useForm({
+      onSubmit: (data) => {
+        submissions.push(
+          new URLSearchParams(
+            [...data].map(([key, value]) => [
+              key,
+              typeof value === "string" ? value : value.name,
+            ]),
+          ).toString(),
+        );
+      },
+    });
+    return (
+      <form mix={form.root()}>
+        <button type="button" aria-label="Fruit" mix={fruit.trigger()}>
+          Fruit
+        </button>
+        <div aria-label="Fruit" mix={fruit.popup()}>
+          <div data-opt-apple="" mix={fruit.option("apple")}>
+            Apple
+          </div>
+          <div data-opt-pear="" mix={fruit.option("pear")}>
+            Pear
+          </div>
+        </div>
+        {fruit.value.map((item) => (
+          <input key={item} mix={fruit.hiddenInput(item)} />
+        ))}
+        <input aria-label="Tags" mix={tags.input()} />
+        <div mix={tags.popup()}>
+          <div data-opt-red="" mix={tags.option("red")}>
+            red
+          </div>
+          <div data-opt-ripe="" mix={tags.option("ripe")}>
+            ripe
+          </div>
+        </div>
+        {tags.value.map((item) => (
+          <input key={item} mix={tags.hiddenInput(item)} />
+        ))}
+        <button type="submit">Save</button>
+      </form>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const form = container.querySelector("form")!;
+  const submitEvent = () =>
+    form.dispatchEvent(
+      new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+    );
+
+  // 1. Without reset: remove() + immediate submit omits removed defaults.
+  await act(() => {
+    removeFruit("apple");
+    removeTag("red");
+    submitEvent();
+  });
+  expect(submissions).toEqual([""]);
+
+  // 2. With reset: form.reset() + remove() + immediate submit omits removed defaults.
+  await act(() => {
+    form.reset();
+    removeFruit("apple");
+    removeTag("red");
+    submitEvent();
+  });
+  expect(submissions).toEqual(["", ""]);
+
+  // 3. Without reset: option click + immediate submit includes newly selected values.
+  await act(() => {
+    container
+      .querySelector<HTMLElement>("[data-opt-pear]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    container
+      .querySelector<HTMLElement>("[data-opt-ripe]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    submitEvent();
+  });
+  expect(submissions).toEqual(["", "", "fruit=pear&tag=ripe"]);
+});
+
+it("cancels submission when form.reset() runs inside the formdata event", async () => {
+  const save = vi.fn();
+  const NativeFormData = globalThis.FormData;
+  // happy-dom's FormData constructor does not dispatch the HTML formdata event;
+  // mirror the browser contract so this unit test exercises the exact path.
+  class BrowserFormData extends NativeFormData {
+    constructor(form?: HTMLFormElement, submitter?: HTMLElement | null) {
+      super(form, submitter);
+      if (form) {
+        form.dispatchEvent(new Event("formdata", { bubbles: true }));
+      }
+    }
+  }
+  globalThis.FormData = BrowserFormData;
+  onTestFinished(() => {
+    globalThis.FormData = NativeFormData;
+  });
+
+  function Example(): FigNode {
+    const form = useForm({ onSubmit: save });
+    return (
+      <form mix={form.root()}>
+        <input aria-label="Item" name="item" defaultValue="initial" />
+        <button type="submit">Save</button>
+      </form>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const form = container.querySelector("form")!;
+  const input = container.querySelector<HTMLInputElement>("input")!;
+
+  // 1. Unprevented form.reset() inside formdata cancels submission before onSubmit runs.
+  input.value = "edited";
+  form.addEventListener("formdata", () => form.reset(), { once: true });
+  await act(() =>
+    form.dispatchEvent(
+      new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+    ),
+  );
+  expect(save).not.toHaveBeenCalled();
+  expect(input.value).toBe("initial");
+
+  // 2. Prevented form.reset() inside formdata allows submission to proceed.
+  input.value = "edited";
+  form.addEventListener(
+    "formdata",
+    () => {
+      form.addEventListener("reset", (event) => event.preventDefault(), {
+        once: true,
+      });
+      form.reset();
+    },
+    { once: true },
+  );
+  await act(() =>
+    form.dispatchEvent(
+      new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+    ),
+  );
+  expect(save).toHaveBeenCalledOnce();
+  expect(save.mock.calls[0]?.[0].get("item")).toBe("edited");
 });

@@ -19,7 +19,7 @@ import {
   useStableEvent,
   useState,
 } from "@bgub/fig";
-import { on } from "@bgub/fig-dom";
+import { flushSync, on } from "@bgub/fig-dom";
 import {
   type ChangeDetails,
   createChangeDetails,
@@ -287,12 +287,7 @@ export function useSelect<Value = unknown>(
     () => createListbox("select", registrationChanged),
     [],
   );
-  const popover = usePopover({
-    defaultOpen: options.defaultOpen,
-    id: options.id,
-    onOpenChange: options.onOpenChange,
-    open: options.open,
-  });
+  const popover = usePopover(options);
   const labels = useMemo(() => new WeakMap<HTMLElement, PartReference>(), []);
   const trigger = useMemo(() => createPartSlot(registrationChanged), []);
   const navigation = useMemo<{
@@ -308,14 +303,10 @@ export function useSelect<Value = unknown>(
   );
   const formReset = useMemo(
     () =>
-      createSelectionForm(
-        values,
-        () => selection.reset(),
-        () => {
-          const token = navigation.editToken;
-          return () => navigation.editToken === token;
-        },
-      ),
+      createSelectionForm(values, selection.reset, () => {
+        const token = navigation.editToken;
+        return () => navigation.editToken === token;
+      }),
     [],
   );
   const select = useStableEvent((option: ListboxOption, event: Event) => {
@@ -330,7 +321,11 @@ export function useSelect<Value = unknown>(
     const before = formReset.committed();
     const previous = selection.current();
     const next = choose(previous, option.value as Value, multiple);
-    if (!selection.request(() => next, createChangeDetails(event, option.node)))
+    if (
+      !flushSync(() =>
+        selection.request(() => next, createChangeDetails(event, option.node)),
+      )
+    )
       return;
     navigation.editToken++;
     formReset.changed(before, previous, next);
@@ -342,7 +337,9 @@ export function useSelect<Value = unknown>(
     const before = formReset.committed();
     const previous = selection.current();
     const next = previous.filter((value) => !sameValue(item, value));
-    if (selection.request(() => next, createChangeDetails(null))) {
+    if (
+      flushSync(() => selection.request(() => next, createChangeDetails(null)))
+    ) {
       navigation.editToken++;
       formReset.changed(before, previous, next);
     }

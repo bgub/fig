@@ -204,3 +204,29 @@ it("flushes settled resets synchronously while honoring preventDefault and mid-d
   expect(reset).toHaveBeenCalledOnce();
   lifetime.abort();
 });
+
+it("passes the resetting form element to onReset across multiple form owners", async () => {
+  const formA = document.createElement("form");
+  const formB = document.createElement("form");
+  const inputA = document.createElement("input");
+  const inputB = document.createElement("input");
+  formA.append(inputA);
+  formB.append(inputB);
+  document.body.append(formA, formB);
+  const reset = vi.fn();
+  const registry = createFormReset(reset);
+  const lifetime = new AbortController();
+  registry.bind(inputA, lifetime.signal);
+  registry.bind(inputB, lifetime.signal);
+
+  formA.reset();
+  await Promise.resolve();
+  expect(reset).toHaveBeenCalledTimes(1);
+  expect(reset).toHaveBeenLastCalledWith(formA);
+
+  formB.reset();
+  await Promise.resolve();
+  expect(reset).toHaveBeenCalledTimes(2);
+  expect(reset).toHaveBeenLastCalledWith(formB);
+  lifetime.abort();
+});

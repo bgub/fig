@@ -42,6 +42,8 @@ interface HeadlessFormTestBridge {
   splitFormBResolvers: ((message: string | null) => void)[];
   splitFormBSignals: AbortSignal[];
   setMainCountValue: (next: number | null) => void;
+  removeImmediateFruit: (item: string) => void;
+  removeImmediateTag: (item: string) => void;
 }
 
 declare global {
@@ -82,6 +84,8 @@ const bridge: HeadlessFormTestBridge = {
   splitFormBResolvers: [],
   splitFormBSignals: [],
   setMainCountValue: () => {},
+  removeImmediateFruit: () => {},
+  removeImmediateTag: () => {},
 };
 window.__headlessFormTest = bridge;
 
@@ -589,6 +593,99 @@ function OnChangeResetForm() {
   );
 }
 
+function ImmediateSelectionSubmitForm() {
+  const [submitted, setSubmitted] = useState("");
+  const [submitCount, setSubmitCount] = useState(0);
+  const fruit = useSelect<string>({
+    multiple: true,
+    name: "fruit",
+    defaultValue: ["apple"],
+  });
+  const tags = useCombobox<string>({
+    multiple: true,
+    name: "tag",
+    defaultValue: ["red"],
+  });
+  bridge.removeImmediateFruit = (item) => fruit.remove(item);
+  bridge.removeImmediateTag = (item) => tags.remove(item);
+  const form = useForm({
+    onSubmit: (data) => {
+      setSubmitCount((n) => n + 1);
+      setSubmitted(serializeFormData(data));
+    },
+  });
+  return (
+    <form data-immediate-remove-form="" mix={form.root()}>
+      <button
+        type="button"
+        aria-label="Quick Produce"
+        data-immediate-fruit-trigger=""
+        mix={fruit.trigger()}
+      >
+        Quick Produce
+      </button>
+      <div aria-label="Quick Produce" mix={fruit.popup()}>
+        <div data-immediate-fruit-apple="" mix={fruit.option("apple")}>
+          Choice A
+        </div>
+        <div data-immediate-fruit-pear="" mix={fruit.option("pear")}>
+          Choice B
+        </div>
+      </div>
+      {fruit.value.map((item) => (
+        <input key={item} mix={fruit.hiddenInput(item)} />
+      ))}
+      <input
+        aria-label="Quick Markers"
+        data-immediate-tag-input=""
+        mix={tags.input()}
+      />
+      <div mix={tags.popup()}>
+        <div data-immediate-tag-red="" mix={tags.option("red")}>
+          m1
+        </div>
+        <div data-immediate-tag-ripe="" mix={tags.option("ripe")}>
+          m2
+        </div>
+      </div>
+      {tags.value.map((item) => (
+        <input key={item} mix={tags.hiddenInput(item)} />
+      ))}
+      <button type="submit">Send Quick</button>
+      <span data-immediate-remove-output="">
+        {submitCount}:{submitted}
+      </span>
+    </form>
+  );
+}
+
+function FormDataResetForm() {
+  const [submitted, setSubmitted] = useState("");
+  const [submitCount, setSubmitCount] = useState(0);
+  const form = useForm({
+    onSubmit: (data) => {
+      setSubmitCount((n) => n + 1);
+      setSubmitted(serializeFormData(data));
+    },
+  });
+  return (
+    <form data-formdata-reset-form="" mix={form.root()}>
+      <input
+        aria-label="Draft Item"
+        data-formdata-reset-input=""
+        name="item"
+        defaultValue="initial"
+      />
+      <button type="submit" data-formdata-reset-submit="">
+        Send Draft
+      </button>
+      <span data-formdata-reset-output="">
+        {submitCount}:{submitted}
+      </span>
+    </form>
+  );
+}
+
 function Example() {
   const [result, setResult] = useState("");
   const count = useNumberField({
@@ -708,6 +805,8 @@ function Example() {
       <EmptyExternalSelectionForm />
       <SplitOwnerSelectionForm />
       <OnChangeResetForm />
+      <ImmediateSelectionSubmitForm />
+      <FormDataResetForm />
     </>
   );
 }

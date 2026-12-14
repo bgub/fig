@@ -19,11 +19,11 @@ export function createSelectionForm<Value>(
   let committed = initial;
   let notified: readonly Value[] | undefined;
   let notifiedForms: Set<HTMLFormElement> | undefined;
-  let resetting = false;
+  const resettingForms = new Set<HTMLFormElement>();
   const removedForms = new Set<HTMLFormElement>();
-  const reset = createFormReset(() => {
-    resetting = true;
-    removedForms.clear();
+  const reset = createFormReset((form) => {
+    resettingForms.add(form);
+    removedForms.delete(form);
     onReset();
   }, onSchedule);
   const nodes = new Map<
@@ -72,7 +72,7 @@ export function createSelectionForm<Value>(
     next: readonly Value[],
   ) {
     if (sameValues(previous, next)) return;
-    resetting = false;
+    resettingForms.clear();
     if (committed === before) {
       notified = next;
       notifiedForms = notify();
@@ -81,17 +81,17 @@ export function createSelectionForm<Value>(
   function commit(values: readonly Value[]) {
     if (!sameValues(committed, values)) {
       committed = values;
-      if (!resetting) {
-        notify(
-          notified !== undefined && sameValues(notified, values)
+      notify(
+        resettingForms.size
+          ? resettingForms
+          : notified !== undefined && sameValues(notified, values)
             ? notifiedForms
             : undefined,
-        );
-      }
+      );
     }
     notified = undefined;
     notifiedForms = undefined;
-    resetting = false;
+    resettingForms.clear();
     removedForms.clear();
     for (const [node, entry] of nodes) entry.form = ownerForm(node);
   }

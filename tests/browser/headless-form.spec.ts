@@ -1072,5 +1072,108 @@ test("first selection cancels validation on Form B when trigger/input belongs to
     window.__headlessFormTest.splitFormBResolvers[2]!(null);
   });
   await expect(outputB).toHaveText("1:splitSelect=one&splitTag=t1");
+
+  // 4. Resetting Form A while Form B is validating aborts Form B so stale splitSelect/splitTag are never submitted.
+  await submitB.click();
+  await expect(submitB).toBeDisabled();
+  await page.evaluate(() => {
+    document.querySelector<HTMLFormElement>("[data-split-form-a]")!.reset();
+  });
+  await expect(submitB).toBeEnabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.splitFormBSignals[3]!.aborted,
+    ),
+  ).toBe(true);
+  await page.evaluate(() => {
+    window.__headlessFormTest.splitFormBResolvers[3]!(null);
+  });
+  await expect(outputB).toHaveText("1:splitSelect=one&splitTag=t1");
+  expect(errors()).toEqual([]);
+});
+
+test("immediate submission after remove() and select() reflects synchronous hidden-input updates", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const output = page.locator("[data-immediate-remove-output]");
+
+  // 1. Without reset: remove() followed synchronously by form.requestSubmit() omits removed defaults.
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>(
+      "[data-immediate-remove-form]",
+    )!;
+    window.__headlessFormTest.removeImmediateFruit("apple");
+    window.__headlessFormTest.removeImmediateTag("red");
+    form.requestSubmit();
+  });
+  await expect(output).toHaveText("1:");
+
+  // 2. With reset: form.reset(); remove(); form.requestSubmit() omits removed defaults.
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>(
+      "[data-immediate-remove-form]",
+    )!;
+    form.reset();
+    window.__headlessFormTest.removeImmediateFruit("apple");
+    window.__headlessFormTest.removeImmediateTag("red");
+    form.requestSubmit();
+  });
+  await expect(output).toHaveText("2:");
+
+  // 3. Without reset: option click followed synchronously by form.requestSubmit() includes newly selected values.
+  await page.locator("[data-immediate-fruit-trigger]").click();
+  await page.locator("[data-immediate-tag-input]").click();
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>(
+      "[data-immediate-remove-form]",
+    )!;
+    document.querySelector<HTMLElement>("[data-immediate-fruit-pear]")!.click();
+    document.querySelector<HTMLElement>("[data-immediate-tag-ripe]")!.click();
+    form.requestSubmit();
+  });
+  await expect(output).toHaveText("3:fruit=pear&tag=ripe");
+  expect(errors()).toEqual([]);
+});
+
+test("form.reset() inside formdata cancels submission on forms without validators", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const input = page.locator("[data-formdata-reset-input]");
+  const output = page.locator("[data-formdata-reset-output]");
+
+  // 1. Unprevented form.reset() inside formdata cancels submission and resets the input.
+  await input.fill("edited");
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>(
+      "[data-formdata-reset-form]",
+    )!;
+    form.addEventListener("formdata", () => form.reset(), { once: true });
+    form.requestSubmit();
+  });
+  await expect(input).toHaveValue("initial");
+  await page.waitForTimeout(30);
+  await expect(output).toHaveText("0:");
+
+  // 2. Prevented form.reset() inside formdata allows submission to proceed.
+  await input.fill("edited");
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>(
+      "[data-formdata-reset-form]",
+    )!;
+    form.addEventListener(
+      "formdata",
+      () => {
+        form.addEventListener("reset", (event) => event.preventDefault(), {
+          once: true,
+        });
+        form.reset();
+      },
+      { once: true },
+    );
+    form.requestSubmit();
+  });
+  await expect(output).toHaveText("1:item=edited");
   expect(errors()).toEqual([]);
 });

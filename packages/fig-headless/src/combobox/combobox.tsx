@@ -19,7 +19,7 @@ import {
   useStableEvent,
   useState,
 } from "@bgub/fig";
-import { on } from "@bgub/fig-dom";
+import { flushSync, on } from "@bgub/fig-dom";
 import { createAnchoredPopup } from "../internal/anchored-popup.ts";
 import {
   type ChangeDetails,
@@ -430,12 +430,16 @@ export function useCombobox<Value = unknown>(
     const before = formReset.committed();
     const previous = selection.current();
     const nextSelection = choose(previous, option.value as Value, multiple);
-    const accepted = requestChanges(
-      createChangeDetails(event, option.node),
-      selection.propose(() => nextSelection),
-      query.propose(() => (multiple ? "" : nextInput)),
-    );
-    if (!accepted) return;
+    if (
+      !flushSync(() =>
+        requestChanges(
+          createChangeDetails(event, option.node),
+          selection.propose(() => nextSelection),
+          query.propose(() => (multiple ? "" : nextInput)),
+        ),
+      )
+    )
+      return;
     trackers.editToken++;
     formReset.changed(before, previous, nextSelection);
     if (!multiple) setOpen(false);
@@ -446,7 +450,11 @@ export function useCombobox<Value = unknown>(
     const before = formReset.committed();
     const previous = selection.current();
     const nextSelection = previous.filter((value) => !sameValue(item, value));
-    if (selection.request(() => nextSelection, createChangeDetails(null))) {
+    if (
+      flushSync(() =>
+        selection.request(() => nextSelection, createChangeDetails(null)),
+      )
+    ) {
       trackers.editToken++;
       formReset.changed(before, previous, nextSelection);
     }
