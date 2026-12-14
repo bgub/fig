@@ -488,3 +488,65 @@ it("prefers host name, min, max, and step props consistently over root options",
   expect(dec.getAttribute("aria-disabled")).toBe("true");
   expect(document.activeElement).toBe(dec);
 });
+
+it("preserves synchronous edits and post-reset stepping from max without deferred reset overwrite", async () => {
+  let api!: ReturnType<typeof useNumberField>;
+  function Example() {
+    const count = useNumberField({
+      name: "count",
+      min: 0,
+      max: 5,
+      step: 1,
+      defaultValue: 2,
+    });
+    api = count;
+    return (
+      <form>
+        <input aria-label="Count" mix={count.input()} />
+        <button data-more="" mix={count.increment()}>
+          More
+        </button>
+        <span data-value="">{count.value ?? "empty"}</span>
+      </form>
+    );
+  }
+  const { host } = await mount(<Example />);
+  const form = host.querySelector("form")!;
+  const input = host.querySelector("input")!;
+  const more = host.querySelector<HTMLButtonElement>("[data-more]")!;
+  const output = host.querySelector("[data-value]")!;
+
+  // 1. Synchronous setValue(3) immediately after form.reset() is preserved.
+  await act(() => {
+    input.value = "4";
+    input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  });
+  expect(output.textContent).toBe("4");
+  await act(() => {
+    form.reset();
+    api.setValue(3);
+  });
+  expect(input.value).toBe("3");
+  expect(output.textContent).toBe("3");
+
+  // 2. Same value as pre-reset (3) set synchronously after form.reset() is preserved.
+  await act(() => {
+    form.reset();
+    api.setValue(3);
+  });
+  expect(input.value).toBe("3");
+  expect(output.textContent).toBe("3");
+
+  // 3. Stepping up synchronously after form.reset() even when previously at max (aria-disabled).
+  await act(() => api.setValue(5));
+  expect(more.getAttribute("aria-disabled")).toBe("true");
+  await act(() => {
+    form.reset();
+    // Native form.reset() resets input.value to defaultValue ("2") before microtask runs.
+    input.value = "2";
+    more.click();
+  });
+  expect(input.value).toBe("3");
+  expect(output.textContent).toBe("3");
+  expect(more.hasAttribute("aria-disabled")).toBe(false);
+});

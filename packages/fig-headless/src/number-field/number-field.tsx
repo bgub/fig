@@ -89,7 +89,7 @@ const numberInput = /* @__PURE__ */ createMixin(
 interface StepButtonOptions {
   readonly disabled: boolean;
   readonly atBound: boolean;
-  readonly step: () => void;
+  readonly step: (event: Event) => void;
 }
 
 const stepButton = /* @__PURE__ */ createMixin(
@@ -106,11 +106,11 @@ const stepButton = /* @__PURE__ */ createMixin(
           : context.props["aria-disabled"],
       "data-disabled": blocked ? "" : undefined,
       mix: on("click", (event) => {
-        if (blocked) {
+        if (nativeDisabled) {
           event.preventDefault();
           return;
         }
-        if (!event.defaultPrevented) options.step();
+        if (!event.defaultPrevented) options.step(event);
       }),
     };
   },
@@ -182,6 +182,7 @@ export function useNumberField(
   const stepDisabled = locked || anyStep;
   const tracker = useMemo(
     () => ({
+      editToken: 0,
       forceSync: false,
       lastEdited: undefined as number | null | undefined,
       node: null as HTMLInputElement | null,
@@ -192,11 +193,17 @@ export function useNumberField(
   const input = useMemo(() => createPartSlot(reconcile), []);
   const reset = useMemo(
     () =>
-      createFormReset(() => {
-        tracker.forceSync = true;
-        tracker.lastEdited = undefined;
-        owner.reset();
-      }),
+      createFormReset(
+        () => {
+          tracker.forceSync = true;
+          tracker.lastEdited = undefined;
+          owner.reset();
+        },
+        () => {
+          const token = tracker.editToken;
+          return () => tracker.editToken === token;
+        },
+      ),
     [],
   );
   const bind = useMemo(
@@ -248,9 +255,13 @@ export function useNumberField(
       writeValue(node, owner.current());
       return;
     }
-    if (node.validity.badInput) return;
+    if (node.validity.badInput) {
+      tracker.editToken++;
+      return;
+    }
     const next = node.value === "" ? null : finite(node.valueAsNumber);
     if (owner.request(() => next, createChangeDetails(event, node))) {
+      tracker.editToken++;
       tracker.lastEdited = next;
     } else {
       writeValue(node, owner.current());
@@ -261,7 +272,7 @@ export function useNumberField(
     if (!(node instanceof HTMLInputElement) || node.validity.badInput) return;
     writeValue(node, owner.current());
   });
-  const step = useStableEvent((direction: number) => {
+  const step = useStableEvent((direction: number, event: Event) => {
     const node = input.node();
     if (
       !(node instanceof HTMLInputElement) ||
@@ -270,6 +281,15 @@ export function useNumberField(
       isAnyStep(node.step)
     )
       return;
+    const current = node.valueAsNumber;
+    if (
+      direction > 0
+        ? node.max !== "" && current >= Number(node.max)
+        : node.min !== "" && current <= Number(node.min)
+    ) {
+      event.preventDefault();
+      return;
+    }
     const previous = node.value;
     // Native stepping handles decimal precision, step base and range limits.
     if (direction < 0) node.stepDown(-direction);
@@ -282,6 +302,7 @@ export function useNumberField(
     const current = owner.current();
     const accepted = owner.request(() => normalized, createChangeDetails(null));
     if (!accepted) return;
+    tracker.editToken++;
     tracker.lastEdited = undefined;
     if (normalized === current) {
       const node = input.node();
@@ -298,13 +319,13 @@ export function useNumberField(
       stepButton({
         disabled: stepDisabled,
         atBound: value !== null && max !== undefined && value >= max,
-        step: () => step(1),
+        step: (event) => step(1, event),
       }),
     decrement: () =>
       stepButton({
         disabled: stepDisabled,
         atBound: value !== null && min !== undefined && value <= min,
-        step: () => step(-1),
+        step: (event) => step(-1, event),
       }),
   };
 }

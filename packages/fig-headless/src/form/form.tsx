@@ -10,6 +10,7 @@ import { on } from "@bgub/fig-dom";
 import type { FieldParts } from "../field/field.tsx";
 import { expectHost } from "../internal/diagnostics.ts";
 import { FORM_CHANGE_EVENT } from "../internal/form-change.ts";
+import { waitFormResets } from "../internal/form-reset.ts";
 import { bindPart } from "../internal/parts.ts";
 
 declare const __FIG_DEV__: boolean | undefined;
@@ -79,14 +80,29 @@ export function useForm(options: FormOptions): FormParts {
         setSubmitting(false);
         return;
       }
-      setSubmitting(true);
       const pendingResets = tracker.pendingResets;
-      const waitReset = () =>
-        pendingResets.size ? Promise.all(pendingResets) : Promise.resolve();
+      const settleResets = async (yieldTick?: boolean) => {
+        if (yieldTick) await Promise.resolve();
+        for (
+          let controls = waitFormResets(form);
+          pendingResets.size || controls;
+          controls = waitFormResets(form)
+        ) {
+          await Promise.all(
+            controls ? [...pendingResets, controls] : pendingResets,
+          );
+        }
+      };
       try {
         // Capture the submitter before a pending render disables its button.
         const submitter = event!.submitter ?? undefined;
+        tracker.phase = IDLE;
+        if (pendingResets.size || waitFormResets(form)) {
+          await settleResets();
+          if (signal.aborted || !form.isConnected) return;
+        }
         const data = new FormData(form, submitter);
+        setSubmitting(true);
         if (
           !(
             (submitter instanceof HTMLButtonElement ||
@@ -99,8 +115,7 @@ export function useForm(options: FormOptions): FormParts {
           const valid = await Promise.all(
             fields.map((field) => field.validate(signal)),
           );
-          await waitReset();
-          while (pendingResets.size) await Promise.all(pendingResets);
+          await settleResets(true);
           if (signal.aborted || !form.isConnected) return;
           const first = valid.indexOf(false);
           if (first !== -1) {
@@ -109,8 +124,7 @@ export function useForm(options: FormOptions): FormParts {
           }
           if (!form.reportValidity()) return;
           const message = await options.validate?.(data, signal);
-          await waitReset();
-          while (pendingResets.size) await Promise.all(pendingResets);
+          await settleResets(true);
           if (signal.aborted || !form.isConnected) return;
           if (message) {
             setMessage(message);
@@ -120,8 +134,7 @@ export function useForm(options: FormOptions): FormParts {
         tracker.phase = SUBMITTING;
         await options.onSubmit(data, signal);
       } catch (error) {
-        await waitReset();
-        while (pendingResets.size) await Promise.all(pendingResets);
+        await settleResets(true);
         if (!signal.aborted)
           setMessage(
             (error instanceof Error && error.message) || "Submission failed",
@@ -155,20 +168,11 @@ export function useForm(options: FormOptions): FormParts {
           release = resolve;
         });
         tracker.pendingResets.add(pending);
-        const doc = node.ownerDocument;
-        const root = node.getRootNode();
-        const bubbleTarget =
-          root === doc
-            ? (doc?.defaultView ?? doc)
-            : root !== node
-              ? root
-              : null;
         const finish = (abort: boolean) => {
           if (!release) return;
           const done = release;
           release = undefined;
           clearTimeout(timer);
-          bubbleTarget?.removeEventListener("reset", onBubble);
           signal.removeEventListener("abort", onAbort);
           tracker.pendingResets.delete(pending);
           if (abort && !event.defaultPrevented && tracker.sequence === token)
@@ -176,10 +180,6 @@ export function useForm(options: FormOptions): FormParts {
           done();
         };
         const onAbort = () => finish(false);
-        const onBubble = (bubbled: Event) => {
-          if (bubbled === event) finish(true);
-        };
-        bubbleTarget?.addEventListener("reset", onBubble);
         signal.addEventListener("abort", onAbort, { once: true });
         queueMicrotask(() => {
           if (!release) return;

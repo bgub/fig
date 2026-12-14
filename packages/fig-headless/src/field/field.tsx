@@ -360,7 +360,7 @@ export function useField(options: FieldOptions = {}): FieldParts {
   const reset = useMemo(
     () =>
       createFormReset(clearValidation, () => {
-        const token = ++tracker.token;
+        const token = tracker.token;
         return () => tracker.token === token;
       }),
     [],

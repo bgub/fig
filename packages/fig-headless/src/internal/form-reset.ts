@@ -1,3 +1,15 @@
+import { flushSync } from "@bgub/fig-dom";
+
+const pendingResets = /* @__PURE__ */ new WeakMap<
+  HTMLFormElement,
+  Set<Promise<void>>
+>();
+
+export function waitFormResets(form: HTMLFormElement): Promise<void> | null {
+  const set = pendingResets.get(form);
+  return set?.size ? Promise.all(set).then(() => {}) : null;
+}
+
 /** Listens once per form, following committed host/form ownership. */
 export function createFormReset(
   onReset: () => void,
@@ -28,20 +40,45 @@ export function createFormReset(
         (event) => {
           if (event.target !== event.currentTarget) return;
           const allow = onSchedule?.();
-          const finish = () => {
-            if (
-              forms.has(form) &&
-              !event.defaultPrevented &&
-              allow?.() !== false
-            )
-              onReset();
+          let done: (() => void) | undefined;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const pending = new Promise<void>((resolve) => {
+            done = resolve;
+          });
+          const set = pendingResets.get(form) ?? new Set<Promise<void>>();
+          pendingResets.set(form, set.add(pending));
+          const onAbort = () =>
+            queueMicrotask(() => {
+              if (!forms.has(form)) finish(false);
+            });
+          const finish = (run: boolean) => {
+            if (!done) return;
+            const resolve = done;
+            done = undefined;
+            clearTimeout(timer);
+            current[0].signal.removeEventListener("abort", onAbort);
+            set.delete(pending);
+            try {
+              if (
+                run &&
+                forms.has(form) &&
+                !event.defaultPrevented &&
+                allow?.() !== false
+              )
+                flushSync(onReset);
+            } finally {
+              resolve();
+            }
           };
+          current[0].signal.addEventListener("abort", onAbort, { once: true });
           // The platform resets native values after dispatch. Cancellation is
           // final only then; during UI clicks microtasks flush mid-dispatch
           // while eventPhase is non-zero, so defer to a macrotask then.
-          queueMicrotask(() =>
-            event.eventPhase ? setTimeout(finish) : finish(),
-          );
+          queueMicrotask(() => {
+            if (!forms.has(form)) finish(false);
+            else if (event.eventPhase) timer = setTimeout(finish, 0, true);
+            else finish(true);
+          });
         },
         { capture: true, signal: current[0].signal },
       );

@@ -359,6 +359,7 @@ export function useCombobox<Value = unknown>(
     () => ({
       anchored: false,
       committed: values,
+      editToken: 0,
       notified: undefined as readonly Value[] | undefined,
       resetting: false,
       scrollTo: undefined as { value: unknown } | undefined,
@@ -367,11 +368,17 @@ export function useCombobox<Value = unknown>(
   );
   const formReset = useMemo(
     () =>
-      createSelectionForm(() => {
-        trackers.resetting = true;
-        selection.reset();
-        query.reset();
-      }),
+      createSelectionForm(
+        () => {
+          trackers.resetting = true;
+          selection.reset();
+          query.reset();
+        },
+        () => {
+          const token = trackers.editToken;
+          return () => trackers.editToken === token;
+        },
+      ),
     [],
   );
   const setHighlighted = useStableEvent(
@@ -395,7 +402,10 @@ export function useCombobox<Value = unknown>(
         requestReconcile();
         return;
       }
-      if (next === query.current()) return;
+      if (next === query.current()) {
+        trackers.editToken++;
+        return;
+      }
       const before = trackers.committed;
       const previous = selection.current();
       const accepted = requestChanges(
@@ -404,9 +414,9 @@ export function useCombobox<Value = unknown>(
         selection.propose((current) => (multiple ? current : [])),
       );
       if (!accepted) return;
+      trackers.editToken++;
       if (!multiple && previous.length > 0 && trackers.committed === before) {
-        trackers.notified = [];
-        formReset.notify();
+        if (formReset.notify()) trackers.notified = [];
       }
       requestOpen(true, event, node);
     },
@@ -430,9 +440,9 @@ export function useCombobox<Value = unknown>(
       query.propose(() => (multiple ? "" : nextInput)),
     );
     if (!accepted) return;
+    trackers.editToken++;
     if (!sameValues(previous, nextSelection) && trackers.committed === before) {
-      trackers.notified = nextSelection;
-      formReset.notify();
+      if (formReset.notify()) trackers.notified = nextSelection;
     }
     if (!multiple) setOpen(false);
   });
@@ -441,13 +451,14 @@ export function useCombobox<Value = unknown>(
     const before = trackers.committed;
     const previous = selection.current();
     const nextSelection = previous.filter((value) => !sameValue(item, value));
-    if (
-      selection.request(() => nextSelection, createChangeDetails(null)) &&
-      !sameValues(previous, nextSelection) &&
-      trackers.committed === before
-    ) {
-      trackers.notified = nextSelection;
-      formReset.notify();
+    if (selection.request(() => nextSelection, createChangeDetails(null))) {
+      trackers.editToken++;
+      if (
+        !sameValues(previous, nextSelection) &&
+        trackers.committed === before
+      ) {
+        if (formReset.notify()) trackers.notified = nextSelection;
+      }
     }
   });
 

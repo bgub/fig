@@ -1579,3 +1579,396 @@ it("handles native stopPropagation reset and queued microtask reset with Fig sto
   });
   expect(save).not.toHaveBeenCalled();
 });
+
+it("cancels validation when adding the first selection to empty external Select or Multi-Combobox", async () => {
+  const resolvers: ((message: string | null) => void)[] = [];
+  const signals: AbortSignal[] = [];
+  const save = vi.fn();
+
+  function Example(): FigNode {
+    const select = useSelect<string>({
+      multiple: true,
+      name: "extSelect",
+      defaultValue: [],
+      defaultOpen: true,
+    });
+    const combo = useCombobox<string>({
+      multiple: true,
+      name: "extTag",
+      defaultValue: [],
+      defaultOpen: true,
+    });
+    const form = useForm({
+      validate: (_data, signal) => {
+        signals.push(signal);
+        return new Promise<string | null>((resolve) => {
+          resolvers.push(resolve);
+        });
+      },
+      onSubmit: save,
+    });
+    return (
+      <div>
+        <form id="empty-external-owner" mix={form.root()}>
+          <button type="submit" disabled={form.submitting}>
+            Save
+          </button>
+        </form>
+        <button
+          type="button"
+          aria-label="Empty External Select"
+          mix={select.trigger()}
+        >
+          Select
+        </button>
+        <div aria-label="Empty External Select" mix={select.popup()}>
+          <div data-ext-first-select="" mix={select.option("one")}>
+            One
+          </div>
+        </div>
+        {select.value.map((item) => (
+          <input
+            key={item}
+            form="empty-external-owner"
+            mix={select.hiddenInput(item)}
+          />
+        ))}
+        <input aria-label="Empty External Combo" mix={combo.input()} />
+        <div mix={combo.popup()}>
+          <div data-ext-first-combo="" mix={combo.option("t1")}>
+            t1
+          </div>
+        </div>
+        {combo.value.map((item) => (
+          <input
+            key={item}
+            form="empty-external-owner"
+            mix={combo.hiddenInput(item)}
+          />
+        ))}
+      </div>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const form = container.querySelector("form")!;
+  const submit = () =>
+    act(() =>
+      form.dispatchEvent(
+        new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+      ),
+    );
+
+  // 1. Empty external multi-Select -> select "one" during async validation cancels stale empty submit.
+  await submit();
+  expect(signals[0]!.aborted).toBe(false);
+  await act(() =>
+    container
+      .querySelector<HTMLElement>("[data-ext-first-select]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })),
+  );
+  expect(signals[0]!.aborted).toBe(true);
+  await act(() => resolvers[0]!(null));
+  expect(save).not.toHaveBeenCalled();
+
+  // 2. Empty external multi-Combobox -> select "t1" during async validation cancels stale submit.
+  await submit();
+  expect(signals[1]!.aborted).toBe(false);
+  await act(() =>
+    container
+      .querySelector<HTMLElement>("[data-ext-first-combo]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 })),
+  );
+  expect(signals[1]!.aborted).toBe(true);
+  await act(() => resolvers[1]!(null));
+  expect(save).not.toHaveBeenCalled();
+});
+
+it("waits for pending control resets before building FormData on immediate resubmit and preserves synchronous post-reset selections", async () => {
+  const submissions: string[] = [];
+
+  function Example(): FigNode {
+    const count = useNumberField({
+      name: "count",
+      min: 0,
+      max: 1,
+      step: 0.1,
+      defaultValue: 0.2,
+    });
+    const fruit = useSelect<string>({
+      multiple: true,
+      name: "fruit",
+      defaultOpen: true,
+    });
+    const tags = useCombobox<string>({
+      multiple: true,
+      name: "tag",
+      defaultOpen: true,
+    });
+    const form = useForm({
+      onSubmit: (data) => {
+        submissions.push(
+          new URLSearchParams(
+            [...data].map(([key, value]) => [
+              key,
+              typeof value === "string" ? value : value.name,
+            ]),
+          ).toString(),
+        );
+      },
+    });
+    return (
+      <form mix={form.root()}>
+        <input aria-label="Count" mix={count.input()} />
+        <button type="button" aria-label="Fruit" mix={fruit.trigger()}>
+          Fruit
+        </button>
+        <div aria-label="Fruit" mix={fruit.popup()}>
+          <div data-apple="" mix={fruit.option("apple")}>
+            Apple
+          </div>
+          <div data-pear="" mix={fruit.option("pear")}>
+            Pear
+          </div>
+        </div>
+        {fruit.value.map((item) => (
+          <input key={item} mix={fruit.hiddenInput(item)} />
+        ))}
+        <input aria-label="Tags" mix={tags.input()} />
+        <div mix={tags.popup()}>
+          <div data-tag-red="" mix={tags.option("red")}>
+            red
+          </div>
+        </div>
+        {tags.value.map((item) => (
+          <input key={item} mix={tags.hiddenInput(item)} />
+        ))}
+        <button
+          type="submit"
+          data-save=""
+          name="intent"
+          value="save"
+          disabled={form.submitting}
+        >
+          Save
+        </button>
+      </form>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const form = container.querySelector("form")!;
+  const saveBtn = container.querySelector<HTMLButtonElement>("[data-save]")!;
+
+  // Select Apple and red, then synchronously reset + submit.
+  await act(() => {
+    container
+      .querySelector<HTMLElement>("[data-apple]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    container
+      .querySelector<HTMLElement>("[data-tag-red]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+  });
+  await act(() => {
+    form.reset();
+    form.dispatchEvent(
+      new SubmitEvent("submit", {
+        bubbles: true,
+        cancelable: true,
+        submitter: saveBtn,
+      }),
+    );
+  });
+  expect(submissions).toEqual(["count=0.2&intent=save"]);
+
+  // Synchronous selection immediately after form.reset() is preserved (not overwritten by deferred reset).
+  await act(() => {
+    form.reset();
+    container
+      .querySelector<HTMLElement>("[data-pear]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+    container
+      .querySelector<HTMLElement>("[data-tag-red]")!
+      .dispatchEvent(new MouseEvent("click", { bubbles: true, button: 0 }));
+  });
+  expect(new FormData(form).getAll("fruit")).toEqual(["pear"]);
+  expect(new FormData(form).getAll("tag")).toEqual(["red"]);
+});
+
+it("does not let prevented resets suppress earlier unprevented resets or pending onChange validation", async () => {
+  function Example(): FigNode {
+    const count = useNumberField({
+      name: "count",
+      min: 0,
+      max: 1,
+      step: 0.1,
+      defaultValue: 0.2,
+    });
+    const submitField = useField({
+      required: true,
+      validate: (value) => (value === "0" ? "Choose more than zero" : null),
+    });
+    const changeField = useField({
+      validationMode: "onChange",
+      validate: (value) => (value === "bad" ? "Bad value" : null),
+    });
+    const form = useForm({
+      fields: [submitField],
+      onSubmit: vi.fn(),
+    });
+    return (
+      <form mix={form.root()}>
+        <label mix={submitField.label()}>Count</label>
+        <input data-count="" mix={[submitField.control(), count.input()]} />
+        {submitField.invalid && (
+          <p data-count-err="" mix={submitField.error()}>
+            {submitField.validationMessage}
+          </p>
+        )}
+        <label mix={changeField.label()}>Live</label>
+        <input data-live="" defaultValue="ok" mix={changeField.control()} />
+        {changeField.invalid && (
+          <p data-live-err="" mix={changeField.error()}>
+            {changeField.validationMessage}
+          </p>
+        )}
+        <button type="submit">Save</button>
+      </form>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const form = container.querySelector("form")!;
+  const countInput = container.querySelector<HTMLInputElement>("[data-count]")!;
+  const liveInput = container.querySelector<HTMLInputElement>("[data-live]")!;
+
+  // 1. Expose error on Count "0", then synchronously reset twice preventing only the 2nd reset.
+  await act(() => {
+    countInput.value = "0";
+    countInput.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  });
+  await act(() =>
+    form.dispatchEvent(
+      new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+    ),
+  );
+  expect(countInput.getAttribute("aria-invalid")).toBe("true");
+  expect(container.querySelector("[data-count-err]")?.textContent).toBe(
+    "Choose more than zero",
+  );
+
+  await act(() => {
+    form.reset();
+    form.addEventListener("reset", (event) => event.preventDefault(), {
+      once: true,
+    });
+    form.reset();
+  });
+  expect(countInput.value).toBe("0.2");
+  expect(countInput.hasAttribute("aria-invalid")).toBe(false);
+  expect(container.querySelector("[data-count-err]")).toBeNull();
+
+  // 2. Prevented reset during a pending onChange check does not suppress validation.
+  // Dispatch a cancelable reset event because happy-dom's form.reset() mutates input.value even when prevented.
+  await act(() => {
+    liveInput.value = "bad";
+    liveInput.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    form.addEventListener("reset", (event) => event.preventDefault(), {
+      once: true,
+    });
+    form.dispatchEvent(new Event("reset", { bubbles: true, cancelable: true }));
+  });
+  expect(liveInput.getAttribute("aria-invalid")).toBe("true");
+  expect(container.querySelector("[data-live-err]")?.textContent).toBe(
+    "Bad value",
+  );
+});
+
+it("honors a window reset preventer dynamically added by a form reset listener during dispatch", async () => {
+  let resolveValidation!: (message: string | null) => void;
+  let validateSignal!: AbortSignal;
+  const save = vi.fn();
+
+  function Example(): FigNode {
+    const form = useForm({
+      validate: (_data, signal) => {
+        validateSignal = signal;
+        return new Promise<string | null>((resolve) => {
+          resolveValidation = resolve;
+        });
+      },
+      onSubmit: save,
+    });
+    return (
+      <form mix={form.root()}>
+        <input aria-label="Item" name="item" defaultValue="init" />
+        <button type="submit" disabled={form.submitting}>
+          Save
+        </button>
+      </form>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const form = container.querySelector("form")!;
+  const input = form.querySelector("input")!;
+  input.value = "edited";
+
+  await act(() =>
+    form.dispatchEvent(
+      new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+    ),
+  );
+  expect(validateSignal.aborted).toBe(false);
+
+  form.addEventListener(
+    "reset",
+    () => {
+      window.addEventListener("reset", (event) => event.preventDefault(), {
+        once: true,
+      });
+    },
+    { once: true },
+  );
+  // Dispatch a cancelable reset event because happy-dom's form.reset() ignores preventDefault() on native inputs.
+  const resetEvent = new Event("reset", { bubbles: true, cancelable: true });
+  await act(() => form.dispatchEvent(resetEvent));
+  expect(resetEvent.defaultPrevented).toBe(true);
+  expect(input.value).toBe("edited");
+  expect(validateSignal.aborted).toBe(false);
+  await act(() => resolveValidation(null));
+  expect(save).toHaveBeenCalledOnce();
+  expect(save.mock.calls[0]?.[0].get("item")).toBe("edited");
+});

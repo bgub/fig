@@ -298,6 +298,7 @@ export function useSelect<Value = unknown>(
   const trigger = useMemo(() => createPartSlot(registrationChanged), []);
   const navigation = useMemo<{
     committed: readonly Value[];
+    editToken: number;
     notified: readonly Value[] | undefined;
     open: boolean;
     resetting: boolean;
@@ -305,6 +306,7 @@ export function useSelect<Value = unknown>(
   }>(
     () => ({
       committed: values,
+      editToken: 0,
       notified: undefined,
       open: false,
       resetting: false,
@@ -313,10 +315,16 @@ export function useSelect<Value = unknown>(
   );
   const formReset = useMemo(
     () =>
-      createSelectionForm(() => {
-        navigation.resetting = true;
-        selection.reset();
-      }),
+      createSelectionForm(
+        () => {
+          navigation.resetting = true;
+          selection.reset();
+        },
+        () => {
+          const token = navigation.editToken;
+          return () => navigation.editToken === token;
+        },
+      ),
     [],
   );
   const select = useStableEvent((option: ListboxOption, event: Event) => {
@@ -332,9 +340,9 @@ export function useSelect<Value = unknown>(
     const next = choose(previous, option.value as Value, multiple);
     if (!selection.request(() => next, createChangeDetails(event, option.node)))
       return;
+    navigation.editToken++;
     if (!sameValues(previous, next) && navigation.committed === before) {
-      navigation.notified = next;
-      formReset.notify();
+      if (formReset.notify()) navigation.notified = next;
     }
     if (!multiple) popover.setOpen(false);
   });
@@ -343,13 +351,11 @@ export function useSelect<Value = unknown>(
     const before = navigation.committed;
     const previous = selection.current();
     const next = previous.filter((value) => !sameValue(item, value));
-    if (
-      selection.request(() => next, createChangeDetails(null)) &&
-      !sameValues(previous, next) &&
-      navigation.committed === before
-    ) {
-      navigation.notified = next;
-      formReset.notify();
+    if (selection.request(() => next, createChangeDetails(null))) {
+      navigation.editToken++;
+      if (!sameValues(previous, next) && navigation.committed === before) {
+        if (formReset.notify()) navigation.notified = next;
+      }
     }
   });
   const setHighlighted = useStableEvent(

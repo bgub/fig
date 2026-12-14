@@ -35,6 +35,9 @@ interface HeadlessFormTestBridge {
   figStopProp: boolean;
   figPreventReset: boolean;
   resolveBtnValidationAndQueuedReset: () => void;
+  emptyExtResolvers: ((message: string | null) => void)[];
+  emptyExtSignals: AbortSignal[];
+  setMainCountValue: (next: number | null) => void;
 }
 
 declare global {
@@ -68,6 +71,9 @@ const bridge: HeadlessFormTestBridge = {
   figStopProp: false,
   figPreventReset: false,
   resolveBtnValidationAndQueuedReset: () => {},
+  emptyExtResolvers: [],
+  emptyExtSignals: [],
+  setMainCountValue: () => {},
 };
 window.__headlessFormTest = bridge;
 
@@ -384,6 +390,112 @@ function ResetButtonForm() {
   );
 }
 
+function EmptyExternalSelectionForm() {
+  const [submitted, setSubmitted] = useState("");
+  const [submitCount, setSubmitCount] = useState(0);
+  const select = useSelect<string>({
+    multiple: true,
+    name: "emptyExtSelect",
+    defaultValue: [],
+  });
+  const combo = useCombobox<string>({
+    multiple: true,
+    name: "emptyExtTag",
+    defaultValue: [],
+  });
+  const form = useForm({
+    validate: (_data, signal) => {
+      bridge.emptyExtSignals.push(signal);
+      return new Promise<string | null>((resolve) => {
+        bridge.emptyExtResolvers.push(resolve);
+      });
+    },
+    onSubmit: (data) => {
+      setSubmitCount((n) => n + 1);
+      setSubmitted(serializeFormData(data));
+    },
+  });
+  return (
+    <section>
+      <form id="empty-external-owner" data-empty-ext-form="" mix={form.root()}>
+        <button
+          type="submit"
+          data-empty-ext-submit=""
+          disabled={form.submitting}
+        >
+          Send Empty External
+        </button>
+        <span data-empty-ext-output="">
+          {submitCount}:{submitted}
+        </span>
+      </form>
+      <button
+        type="button"
+        aria-label="Empty External Select"
+        data-empty-ext-select-trigger=""
+        mix={select.trigger()}
+      >
+        Empty External Select
+      </button>
+      <div aria-label="Empty External Select" mix={select.popup()}>
+        <div data-empty-ext-opt-one="" mix={select.option("one")}>
+          First Option
+        </div>
+      </div>
+      {select.value.map((item) => (
+        <input
+          key={item}
+          form="empty-external-owner"
+          mix={select.hiddenInput(item)}
+        />
+      ))}
+      <input
+        aria-label="Empty External Combo"
+        data-empty-ext-combo-input=""
+        mix={combo.input()}
+      />
+      <div mix={combo.popup()}>
+        <div data-empty-ext-opt-t1="" mix={combo.option("t1")}>
+          First Tag
+        </div>
+      </div>
+      {combo.value.map((item) => (
+        <input
+          key={item}
+          form="empty-external-owner"
+          mix={combo.hiddenInput(item)}
+        />
+      ))}
+    </section>
+  );
+}
+
+function OnChangeResetForm() {
+  const field = useField({
+    validationMode: "onChange",
+    validate: (value) => (value === "bad" ? "Bad value" : null),
+  });
+  const form = useForm({
+    fields: [field],
+    onSubmit: () => {},
+  });
+  return (
+    <form data-onchange-reset-form="" mix={form.root()}>
+      <label mix={field.label()}>Live Check</label>
+      <input
+        data-onchange-reset-input=""
+        defaultValue="ok"
+        mix={field.control()}
+      />
+      {field.invalid && (
+        <p data-onchange-reset-error="" mix={field.error()}>
+          {field.validationMessage}
+        </p>
+      )}
+    </form>
+  );
+}
+
 function Example() {
   const [result, setResult] = useState("");
   const count = useNumberField({
@@ -393,6 +505,7 @@ function Example() {
     step: 0.1,
     defaultValue: 0.2,
   });
+  bridge.setMainCountValue = (next) => count.setValue(next);
   const field = useField({
     required: true,
     validate: async (value) => (value === "0" ? "Choose more than zero" : null),
@@ -428,10 +541,15 @@ function Example() {
   });
   return (
     <>
-      <form mix={form.root()}>
+      <form data-main-form="" mix={form.root()}>
         <label mix={field.label()}>Count</label>
         <input mix={[field.control(), count.input()]} />
-        {field.invalid && <p mix={field.error()}>{field.validationMessage}</p>}
+        <span data-main-count-value="">{count.value ?? "empty"}</span>
+        {field.invalid && (
+          <p data-main-count-error="" mix={field.error()}>
+            {field.validationMessage}
+          </p>
+        )}
         <button mix={count.increment()}>More</button>
         <button mix={count.decrement()}>Less</button>
         <button aria-label="Fruit" mix={fruit.trigger()}>
@@ -490,6 +608,8 @@ function Example() {
       <ResetRaceForm />
       <ExternalSelectionForm />
       <ResetButtonForm />
+      <EmptyExternalSelectionForm />
+      <OnChangeResetForm />
     </>
   );
 }

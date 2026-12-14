@@ -11,12 +11,15 @@ function ownerForm(node: HTMLElement): HTMLFormElement | null {
     : node.closest("form");
 }
 
-export function createSelectionForm(onReset: () => void) {
+export function createSelectionForm(
+  onReset: () => void,
+  onSchedule?: () => () => boolean,
+) {
   const removedForms = new Set<HTMLFormElement>();
   const reset = createFormReset(() => {
     removedForms.clear();
     onReset();
-  });
+  }, onSchedule);
   const nodes = new Map<
     HTMLElement,
     { signal: AbortSignal; form: HTMLFormElement | null }
@@ -44,7 +47,7 @@ export function createSelectionForm(onReset: () => void) {
       { once: true },
     );
   }
-  function notify() {
+  function notify(): boolean {
     const seen = new Set<HTMLFormElement>();
     const dispatch = (form: HTMLFormElement | null) => {
       if (form !== null && !seen.has(form)) {
@@ -55,6 +58,7 @@ export function createSelectionForm(onReset: () => void) {
     for (const node of nodes.keys()) dispatch(ownerForm(node));
     for (const form of removedForms) dispatch(form);
     removedForms.clear();
+    return seen.size > 0;
   }
   function sync() {
     removedForms.clear();

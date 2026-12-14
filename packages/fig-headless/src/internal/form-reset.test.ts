@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { createFormReset } from "./form-reset.ts";
+import { createFormReset, waitFormResets } from "./form-reset.ts";
 afterEach(() => document.body.replaceChildren());
 
 it("delivers a reset across synchronous binding replacement", async () => {
@@ -136,4 +136,31 @@ it("ignores reset events dispatched on descendants", async () => {
   await Promise.resolve();
   expect(reset).not.toHaveBeenCalled();
   lifetime.abort();
+});
+
+it("tracks pending resets via waitFormResets and resolves cleanly on settle or unmount", async () => {
+  const form = document.createElement("form");
+  const input = document.createElement("input");
+  form.append(input);
+  document.body.append(form);
+  expect(waitFormResets(form)).toBeNull();
+  const reset = vi.fn();
+  const registry = createFormReset(reset);
+  const lifetime = new AbortController();
+  registry.bind(input, lifetime.signal);
+  form.reset();
+  const pending = waitFormResets(form);
+  expect(pending).not.toBeNull();
+  await pending;
+  expect(reset).toHaveBeenCalledOnce();
+  expect(waitFormResets(form)).toBeNull();
+
+  // Unmounting while a reset is pending resolves without calling onReset.
+  form.reset();
+  const pendingUnmount = waitFormResets(form);
+  expect(pendingUnmount).not.toBeNull();
+  lifetime.abort();
+  await pendingUnmount;
+  expect(reset).toHaveBeenCalledOnce();
+  expect(waitFormResets(form)).toBeNull();
 });

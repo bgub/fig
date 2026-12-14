@@ -641,3 +641,267 @@ test("stopped resets and native reset-button clicks honor preventDefault and can
   await expect(output).toHaveText("3:qty=5");
   expect(errors()).toEqual([]);
 });
+
+test("adding first selection to empty external Select or Multi-Combobox cancels stale validation", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const submit = page.locator("[data-empty-ext-submit]");
+  const output = page.locator("[data-empty-ext-output]");
+
+  // 1. Empty external multi-Select -> select first item during async validation -> stale empty submission canceled.
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await page.locator("[data-empty-ext-select-trigger]").click();
+  await page.locator("[data-empty-ext-opt-one]").click();
+  await expect(submit).toBeEnabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.emptyExtSignals[0]!.aborted,
+    ),
+  ).toBe(true);
+  await page.evaluate(() => {
+    window.__headlessFormTest.emptyExtResolvers[0]!(null);
+  });
+  await expect(output).toHaveText("0:");
+
+  // 2. Empty external multi-Combobox -> select first item during async validation -> stale submission canceled.
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await page.locator("[data-empty-ext-combo-input]").click();
+  await page.locator("[data-empty-ext-opt-t1]").click();
+  await expect(submit).toBeEnabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.emptyExtSignals[1]!.aborted,
+    ),
+  ).toBe(true);
+  await page.evaluate(() => {
+    window.__headlessFormTest.emptyExtResolvers[1]!(null);
+  });
+  await expect(output).toHaveText("0:");
+  expect(errors()).toEqual([]);
+});
+
+test("deferred resets do not overwrite post-reset clicks, max-bound steps, or synchronous edits", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const count = page.getByRole("spinbutton", { name: "Count" });
+  const countValue = page.locator("[data-main-count-value]");
+  const more = page.getByRole("button", { name: "More" });
+  const reset = page.getByRole("button", { name: "Reset" });
+
+  // 1. Reset button click handler scheduling setTimeout(() => more.click(), 0) keeps 0.3.
+  await count.fill("0.5");
+  await expect(countValue).toHaveText("0.5");
+  await page.evaluate(() => {
+    const resetBtn = document.querySelector<HTMLButtonElement>(
+      '[data-main-form] button[type="reset"]',
+    )!;
+    const moreBtn = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        "[data-main-form] button",
+      ),
+    ].find((button) => button.textContent === "More")!;
+    resetBtn.addEventListener(
+      "click",
+      () => {
+        setTimeout(() => moreBtn.click(), 0);
+      },
+      { once: true },
+    );
+  });
+  await reset.click();
+  await expect(count).toHaveValue("0.3");
+  await expect(countValue).toHaveText("0.3");
+  // Wait a couple ticks to ensure no deferred reset reverts 0.3 back to 0.2.
+  await page.waitForTimeout(50);
+  await expect(count).toHaveValue("0.3");
+  await expect(countValue).toHaveText("0.3");
+
+  // 2. Same when Count was at max (1) so More was aria-disabled="true" before reset.
+  await count.fill("1");
+  await expect(more).toHaveAttribute("aria-disabled", "true");
+  await page.evaluate(() => {
+    const resetBtn = document.querySelector<HTMLButtonElement>(
+      '[data-main-form] button[type="reset"]',
+    )!;
+    const moreBtn = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        "[data-main-form] button",
+      ),
+    ].find((button) => button.textContent === "More")!;
+    resetBtn.addEventListener(
+      "click",
+      () => {
+        setTimeout(() => moreBtn.click(), 0);
+      },
+      { once: true },
+    );
+  });
+  await reset.click();
+  await expect(count).toHaveValue("0.3");
+  await expect(countValue).toHaveText("0.3");
+  await expect(more).not.toHaveAttribute("aria-disabled", "true");
+  await page.waitForTimeout(50);
+  await expect(count).toHaveValue("0.3");
+  await expect(countValue).toHaveText("0.3");
+
+  // 3. Synchronous edit immediately after form.reset() keeps 0.3.
+  await count.fill("0.5");
+  await expect(countValue).toHaveText("0.5");
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>("[data-main-form]")!;
+    form.reset();
+    window.__headlessFormTest.setMainCountValue(0.3);
+  });
+  await expect(count).toHaveValue("0.3");
+  await expect(countValue).toHaveText("0.3");
+  await page.waitForTimeout(50);
+  await expect(count).toHaveValue("0.3");
+  await expect(countValue).toHaveText("0.3");
+  expect(errors()).toEqual([]);
+});
+
+test("immediate form.reset() followed by form.requestSubmit() omits cleared selections", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const fruit = page.getByRole("combobox", { name: "Fruit" });
+  await fruit.click();
+  await page.getByRole("option", { name: "Apple" }).click();
+  await page.keyboard.press("Escape");
+
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>("[data-main-form]")!;
+    form.reset();
+    form.requestSubmit();
+  });
+  await expect(page.locator("output")).toHaveText("count=0.2");
+  expect(errors()).toEqual([]);
+});
+
+test("prevented resets do not suppress earlier unprevented resets or pending onChange validation", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const count = page.getByRole("spinbutton", { name: "Count" });
+  const save = page.getByRole("button", { name: "Save" });
+  const countError = page.locator("[data-main-count-error]");
+
+  // 1. Expose error on Count "0", then synchronously reset twice preventing only the 2nd reset.
+  await count.fill("0");
+  await save.click();
+  await expect(count).toHaveAttribute("aria-invalid", "true");
+  await expect(countError).toHaveText("Choose more than zero");
+
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>("[data-main-form]")!;
+    form.reset();
+    form.addEventListener("reset", (e) => e.preventDefault(), { once: true });
+    form.reset();
+  });
+  await expect(count).toHaveValue("0.2");
+  await expect(count).not.toHaveAttribute("aria-invalid", "true");
+  await expect(countError).toHaveCount(0);
+
+  // 2. Prevented reset during a pending onChange check does not suppress Field validation.
+  const liveInput = page.locator("[data-onchange-reset-input]");
+  const liveError = page.locator("[data-onchange-reset-error]");
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>(
+      "[data-onchange-reset-form]",
+    )!;
+    const input = document.querySelector<HTMLInputElement>(
+      "[data-onchange-reset-input]",
+    )!;
+    input.value = "bad";
+    input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    form.addEventListener("reset", (e) => e.preventDefault(), { once: true });
+    form.reset();
+  });
+  await expect(liveInput).toHaveValue("bad");
+  await expect(liveInput).toHaveAttribute("aria-invalid", "true");
+  await expect(liveError).toHaveText("Bad value");
+  expect(errors()).toEqual([]);
+});
+
+test("form reset listener dynamically registering window reset preventer preserves edits and validation", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const qty = page.locator("[data-reset-qty]");
+  const qtyValue = page.locator("[data-reset-qty-value]");
+  const submit = page.locator("[data-reset-btn-submit]");
+  const resetBtn = page.locator("[data-reset-btn-reset]");
+  const output = page.locator("[data-reset-btn-output]");
+
+  // 1. Native <button type="reset"> click with dynamically registered window preventer during dispatch.
+  await qty.fill("5");
+  await expect(qtyValue).toHaveText("5");
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>(
+      "[data-reset-btn-form]",
+    )!;
+    form.addEventListener(
+      "reset",
+      () => {
+        window.addEventListener("reset", (e) => e.preventDefault(), {
+          once: true,
+        });
+      },
+      { once: true },
+    );
+  });
+  await resetBtn.click();
+  await page.waitForTimeout(50);
+  await expect(qty).toHaveValue("5");
+  await expect(qtyValue).toHaveText("5");
+  await expect(submit).toBeDisabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.resetBtnSignals.at(-1)!.aborted,
+    ),
+  ).toBe(false);
+  await page.evaluate(() => {
+    window.__headlessFormTest.resetBtnResolvers.pop()!(null);
+  });
+  await expect(output).toHaveText("1:qty=5");
+  await expect(submit).toBeEnabled();
+
+  // 2. Programmatic form.reset() with dynamically registered window preventer during dispatch.
+  await submit.click();
+  await expect(submit).toBeDisabled();
+  await page.evaluate(() => {
+    const form = document.querySelector<HTMLFormElement>(
+      "[data-reset-btn-form]",
+    )!;
+    form.addEventListener(
+      "reset",
+      () => {
+        window.addEventListener("reset", (e) => e.preventDefault(), {
+          once: true,
+        });
+      },
+      { once: true },
+    );
+    form.reset();
+  });
+  await expect(qty).toHaveValue("5");
+  await expect(qtyValue).toHaveText("5");
+  await expect(submit).toBeDisabled();
+  expect(
+    await page.evaluate(
+      () => window.__headlessFormTest.resetBtnSignals.at(-1)!.aborted,
+    ),
+  ).toBe(false);
+  await page.evaluate(() => {
+    window.__headlessFormTest.resetBtnResolvers.pop()!(null);
+  });
+  await expect(output).toHaveText("2:qty=5");
+  await expect(submit).toBeEnabled();
+  expect(errors()).toEqual([]);
+});
