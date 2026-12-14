@@ -73,7 +73,6 @@ interface FieldState {
     validate: boolean,
     externalSignal?: AbortSignal,
   ) => Promise<boolean>;
-  readonly onInput: (event: Event) => void;
   readonly controlId: string;
   readonly disabled: boolean;
   readonly invalid: boolean;
@@ -134,13 +133,10 @@ const fieldControlMixin = /* @__PURE__ */ createMixin(
     return {
       ...label.props,
       "aria-invalid": state.invalid ? "true" : undefined,
-      mix: [
-        on("input", (event) => state.onInput(event)),
-        on("blur", () => {
-          if (state.validationMode === "onBlur")
-            void state.check(true, undefined);
-        }),
-      ],
+      mix: on("blur", () => {
+        if (state.validationMode === "onBlur")
+          void state.check(true, undefined);
+      }),
       bind: bindPart(context, state.bind, (node, signal) =>
         state.bind(node, signal, {
           describedBy: context.props["aria-describedby"],
@@ -148,9 +144,9 @@ const fieldControlMixin = /* @__PURE__ */ createMixin(
           kind: "control",
         }),
       ),
-      disabled: state.disabled ? true : context.props.disabled,
+      disabled: state.disabled || context.props.disabled,
       id: context.props.id ?? state.controlId,
-      required: state.required ? true : context.props.required,
+      required: state.required || context.props.required,
     };
   },
 );
@@ -446,8 +442,10 @@ export function useField(options: FieldOptions = {}): FieldParts {
       const fresh = parts.bind(node, signal, part);
       if (part.kind === "control") {
         reset.bind(node, signal);
-        if (fresh)
+        if (fresh) {
+          node.addEventListener("input", onInput, { capture: true, signal });
           signal.addEventListener("abort", clearValidation, { once: true });
+        }
       }
     },
     [],
@@ -458,7 +456,6 @@ export function useField(options: FieldOptions = {}): FieldParts {
     invalid,
     labelId,
     check,
-    onInput,
     validationMode: options.validationMode,
     bind,
     required,

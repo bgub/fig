@@ -1404,3 +1404,80 @@ test("single-select Combobox autosave submits empty tag on first real keystroke"
   await expect(output).toHaveText("2:tag=");
   expect(errors()).toEqual([]);
 });
+
+for (const mode of ["uncontrolled", "controlled"] as const) {
+  test(`mix={[combo.input(), field.control()]} triggers Field onChange validation on first edit (${mode})`, async ({
+    page,
+  }) => {
+    const errors = collectBrowserErrors(page);
+    const input = page.locator(`[data-combo-field-input="${mode}"]`);
+    const error = page.locator(`[data-combo-field-error="${mode}"]`);
+
+    await expect(input).toHaveValue("Red");
+    await expect(error).toHaveCount(0);
+
+    await input.click();
+    await input.press("Backspace");
+    await expect(input).toHaveValue("Re");
+    await expect(input).toHaveAttribute("aria-invalid", "true");
+    await expect(error).toHaveText("Invalid: Re");
+    expect(errors()).toEqual([]);
+  });
+}
+
+test("unrelated form reset does not delay an independent form submission or drop its submitter", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const outputB = page.locator("[data-indep-form-b-output]");
+
+  // 1. Unprevented A.reset() followed synchronously by B.requestSubmit(button), then edit B + disable button.
+  await page.evaluate(() => {
+    const formA = document.querySelector<HTMLFormElement>(
+      "[data-indep-form-a]",
+    )!;
+    const formB = document.querySelector<HTMLFormElement>(
+      "[data-indep-form-b]",
+    )!;
+    const inputB = document.querySelector<HTMLInputElement>(
+      "[data-indep-form-b-input]",
+    )!;
+    const buttonB = document.querySelector<HTMLButtonElement>(
+      "[data-indep-form-b-submit]",
+    )!;
+    formA.reset();
+    formB.requestSubmit(buttonB);
+    inputB.value = "after";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  await expect(outputB).toHaveText("1:note=before&intent=save");
+
+  // 2. Prevented A.reset() followed synchronously by B.requestSubmit(button), then edit B + disable button.
+  await page.evaluate(() => {
+    const formA = document.querySelector<HTMLFormElement>(
+      "[data-indep-form-a]",
+    )!;
+    const formB = document.querySelector<HTMLFormElement>(
+      "[data-indep-form-b]",
+    )!;
+    const inputB = document.querySelector<HTMLInputElement>(
+      "[data-indep-form-b-input]",
+    )!;
+    const buttonB = document.querySelector<HTMLButtonElement>(
+      "[data-indep-form-b-submit]",
+    )!;
+    inputB.value = "before-prevented";
+    buttonB.disabled = false;
+    formA.addEventListener("reset", (event) => event.preventDefault(), {
+      once: true,
+    });
+    formA.reset();
+    formB.requestSubmit(buttonB);
+    inputB.value = "after-prevented";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  await expect(outputB).toHaveText("2:note=before-prevented&intent=save");
+  expect(errors()).toEqual([]);
+});

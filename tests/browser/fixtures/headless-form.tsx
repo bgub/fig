@@ -851,6 +851,97 @@ function SingleComboAutosaveForm() {
   );
 }
 
+function ComboFieldOnChangeSection(props: {
+  mode: "uncontrolled" | "controlled";
+}) {
+  const [value, setValue] = useState<string | null>("red");
+  const [inputValue, setInputValue] = useState("Red");
+  const combo = useCombobox<string>(
+    props.mode === "controlled"
+      ? {
+          name: "tag",
+          value,
+          onValueChange: (next) => setValue(next),
+          inputValue,
+          onInputValueChange: (next) => setInputValue(next),
+        }
+      : {
+          name: "tag",
+          defaultValue: "red",
+          defaultInputValue: "Red",
+        },
+  );
+  const field = useField({
+    validationMode: "onChange",
+    validate: (current) => (current === "Red" ? null : `Invalid: ${current}`),
+  });
+  return (
+    <section>
+      <label mix={field.label()}>Combo Field {props.mode}</label>
+      <input
+        data-combo-field-input={props.mode}
+        mix={[combo.input(), field.control()]}
+      />
+      <div mix={combo.popup()}>
+        <div mix={combo.option("red")}>Red</div>
+      </div>
+      <input mix={combo.hiddenInput()} />
+      {field.invalid ? (
+        <p data-combo-field-error={props.mode} mix={field.error()}>
+          {field.validationMessage}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+function IndependentFormsResetSection() {
+  const [submittedB, setSubmittedB] = useState("");
+  const [submitCountB, setSubmitCountB] = useState(0);
+  const comboA = useCombobox<string>({
+    name: "tagA",
+    defaultValue: "red",
+    defaultInputValue: "Red",
+  });
+  const formA = useForm({ onSubmit: () => {} });
+  const formB = useForm({
+    onSubmit: (data) => {
+      setSubmitCountB((n) => n + 1);
+      setSubmittedB(serializeFormData(data));
+    },
+  });
+  return (
+    <section>
+      <form data-indep-form-a="" mix={formA.root()}>
+        <input aria-label="Indep Tag A" mix={comboA.input()} />
+        <div mix={comboA.popup()}>
+          <div mix={comboA.option("red")}>Red</div>
+        </div>
+        <input mix={comboA.hiddenInput()} />
+      </form>
+      <form data-indep-form-b="" mix={formB.root()}>
+        <input
+          aria-label="Indep Note B"
+          data-indep-form-b-input=""
+          name="note"
+          defaultValue="before"
+        />
+        <button
+          type="submit"
+          data-indep-form-b-submit=""
+          name="intent"
+          value="save"
+        >
+          Send Indep B
+        </button>
+        <span data-indep-form-b-output="">
+          {submitCountB}:{submittedB}
+        </span>
+      </form>
+    </section>
+  );
+}
+
 function Example() {
   const [result, setResult] = useState("");
   const count = useNumberField({
@@ -975,6 +1066,9 @@ function Example() {
       <FormDataEditForm />
       <SplitDefaultResetForm />
       <SingleComboAutosaveForm />
+      <ComboFieldOnChangeSection mode="uncontrolled" />
+      <ComboFieldOnChangeSection mode="controlled" />
+      <IndependentFormsResetSection />
     </>
   );
 }

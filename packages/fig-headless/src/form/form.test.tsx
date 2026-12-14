@@ -2897,3 +2897,113 @@ it("commits single-select Combobox clearing synchronously before bubbling input 
   ).toBe("");
   expect(submissions).toEqual([""]);
 });
+
+it("does not delay an independent form submission when an unrelated form resets", async () => {
+  const submissionsB: string[] = [];
+
+  function Example(): FigNode {
+    const comboA = useCombobox<string>({
+      name: "tagA",
+      defaultValue: "red",
+      defaultInputValue: "Red",
+    });
+    const formA = useForm({ onSubmit: vi.fn() });
+    const formB = useForm({
+      onSubmit: (data) => {
+        submissionsB.push(
+          new URLSearchParams(
+            [...data].map(([key, value]) => [
+              key,
+              typeof value === "string" ? value : value.name,
+            ]),
+          ).toString(),
+        );
+      },
+    });
+    return (
+      <div>
+        <form data-indep-a="" mix={formA.root()}>
+          <input aria-label="Tag A" mix={comboA.input()} />
+          <div mix={comboA.popup()}>
+            <div mix={comboA.option("red")}>Red</div>
+          </div>
+          <input mix={comboA.hiddenInput()} />
+        </form>
+        <form data-indep-b="" mix={formB.root()}>
+          <input
+            aria-label="Note B"
+            data-indep-b-input=""
+            name="note"
+            defaultValue="before"
+          />
+          <button
+            type="submit"
+            data-indep-b-submit=""
+            name="intent"
+            value="save"
+          >
+            Save B
+          </button>
+        </form>
+      </div>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const formA = container.querySelector<HTMLFormElement>("[data-indep-a]")!;
+  const formB = container.querySelector<HTMLFormElement>("[data-indep-b]")!;
+  const inputB = container.querySelector<HTMLInputElement>(
+    "[data-indep-b-input]",
+  )!;
+  const buttonB = container.querySelector<HTMLButtonElement>(
+    "[data-indep-b-submit]",
+  )!;
+
+  // 1. Unprevented A.reset() followed synchronously by B submit, then edit B + disable submitter.
+  await act(() => {
+    formA.reset();
+    formB.dispatchEvent(
+      new SubmitEvent("submit", {
+        bubbles: true,
+        cancelable: true,
+        submitter: buttonB,
+      }),
+    );
+    inputB.value = "after";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  expect(submissionsB).toEqual(["note=before&intent=save"]);
+
+  // 2. Prevented A.reset() followed synchronously by B submit, then edit B + disable submitter.
+  inputB.value = "before-prevented";
+  buttonB.disabled = false;
+  await act(() => {
+    formA.addEventListener("reset", (event) => event.preventDefault(), {
+      once: true,
+    });
+    formA.reset();
+    formB.dispatchEvent(
+      new SubmitEvent("submit", {
+        bubbles: true,
+        cancelable: true,
+        submitter: buttonB,
+      }),
+    );
+    inputB.value = "after-prevented";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  expect(submissionsB).toEqual([
+    "note=before&intent=save",
+    "note=before-prevented&intent=save",
+  ]);
+});

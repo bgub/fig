@@ -82,7 +82,7 @@ export function useForm(options: FormOptions): FormParts {
       }
       const pendingResets = tracker.pendingResets;
       const nextReset = () => {
-        const controls = waitFormResets();
+        const controls = waitFormResets(form);
         if (!pendingResets.size && !controls) return null;
         return Promise.all(
           controls ? [...pendingResets, controls] : pendingResets,

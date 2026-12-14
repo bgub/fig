@@ -114,7 +114,7 @@ export function createListbox(name: string, registrationChanged: () => void) {
 
   function typeahead(current: unknown, key: string): ListboxOption | undefined {
     if (key.length !== 1 || key === " ") return undefined;
-    if (searchTimer !== undefined) clearTimeout(searchTimer);
+    clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       search = "";
     }, 500);

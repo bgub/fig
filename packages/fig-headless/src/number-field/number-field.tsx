@@ -77,9 +77,9 @@ const numberInput = /* @__PURE__ */ createMixin(
       min: context.props.min ?? options.min,
       max: context.props.max ?? options.max,
       step: context.props.step ?? options.step ?? 1,
-      required: options.required ? true : context.props.required,
-      readonly: options.readOnly ? true : context.props.readonly,
-      disabled: options.disabled ? true : context.props.disabled,
+      required: options.required || context.props.required,
+      readonly: options.readOnly || context.props.readonly,
+      disabled: options.disabled || context.props.disabled,
       defaultValue: state.initialValue ?? "",
       mix: [on("input", state.edit), on("blur", state.blur)],
     };
@@ -124,14 +124,8 @@ function finite(value: number | null | undefined) {
     : null;
 }
 
-function finiteBound(value: number | undefined): number | undefined {
-  return value !== undefined && Number.isFinite(value) ? value : undefined;
-}
-
 function parseBound(raw: string): number | undefined {
-  if (raw === "") return undefined;
-  const parsed = Number(raw);
-  return Number.isFinite(parsed) ? parsed : undefined;
+  return raw === "" ? undefined : (finite(Number(raw)) ?? undefined);
 }
 
 function isAnyStep(step: number | string | undefined): boolean {
@@ -177,8 +171,8 @@ export function useNumberField(
     options.readOnly === true ||
     (host?.locked ?? false);
   const anyStep = host !== null ? host.anyStep : isAnyStep(options.step);
-  const min = host !== null ? host.min : finiteBound(options.min);
-  const max = host !== null ? host.max : finiteBound(options.max);
+  const min = host !== null ? host.min : (finite(options.min) ?? undefined);
+  const max = host !== null ? host.max : (finite(options.max) ?? undefined);
   const stepDisabled = locked || anyStep;
   const tracker = useMemo(
     () => ({
@@ -226,9 +220,8 @@ export function useNumberField(
       if (
         tracker.forceSync ||
         replaced ||
-        (externalChange
-          ? !focused || !domMatches(node, synced)
-          : !node.validity.badInput && (!focused || !domMatches(node, synced)))
+        ((externalChange || !node.validity.badInput) &&
+          (!focused || !domMatches(node, synced)))
       ) {
         writeValue(node, synced);
       }
@@ -312,11 +305,9 @@ export function useNumberField(
     tracker.editToken++;
     tracker.lastEdited = undefined;
     const node = input.node();
-    if (normalized === current) {
-      if (node instanceof HTMLInputElement) writeValue(node, current);
-    } else if (options.value === undefined) {
+    if (normalized === current || options.value === undefined) {
       if (node instanceof HTMLInputElement) writeValue(node, normalized);
-      tracker.forceSync = true;
+      if (normalized !== current) tracker.forceSync = true;
     }
   });
   return {

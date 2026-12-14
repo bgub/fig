@@ -98,14 +98,16 @@ export function useControllableValue<Value>(options: ValueOptions<Value>) {
       // Automatic repairs notify after acceptance and cannot be canceled.
       if (details !== null) notify(next, details);
     }
-    return {
-      current,
-      propose,
-      request: (update: (current: Value) => Value, details: ChangeDetails) =>
-        requestChanges(details, propose(update)),
-      reset: () => restore(controlled ? current() : initial, null),
-      restore,
-      commit(next: ValueOptions<Value>, nextRendered: Value): void {
+    return [
+      {
+        current,
+        propose,
+        request: (update: (current: Value) => Value, details: ChangeDetails) =>
+          requestChanges(details, propose(update)),
+        reset: () => restore(controlled ? current() : initial, null),
+        restore,
+      },
+      (next: ValueOptions<Value>, nextRendered: Value): void => {
         const nextControlled = next.value !== undefined;
         // A synchronous owner commit can acknowledge this proposal while its
         // notification is still running. Only a different value supersedes it.
@@ -125,17 +127,10 @@ export function useControllableValue<Value>(options: ValueOptions<Value>) {
         committed = next;
         rendered = nextRendered;
       },
-    };
+    ] as const;
   }, []);
   useBeforeLayout(() => {
-    owner.commit(options, value);
+    owner[1](options, value);
   });
-  return {
-    value,
-    current: owner.current,
-    propose: owner.propose,
-    request: owner.request,
-    reset: owner.reset,
-    restore: owner.restore,
-  };
+  return { ...owner[0], value };
 }

@@ -302,6 +302,128 @@ describe("Field", () => {
     expect(input.disabled).toBe(true);
     expect(input.required).toBe(true);
   });
+
+  for (const order of ["combo-first", "field-first"] as const) {
+    for (const mode of ["uncontrolled", "controlled"] as const) {
+      it(`triggers onChange validation on first Combobox edit (${order}, ${mode})`, async () => {
+        const calls: string[] = [];
+        function ComboField(): FigNode {
+          const [value, setValue] = useState<string | null>("red");
+          const [inputValue, setInputValue] = useState("Red");
+          const combo = useCombobox<string>(
+            mode === "controlled"
+              ? {
+                  name: "tag",
+                  value,
+                  onValueChange: (next) => setValue(next),
+                  inputValue,
+                  onInputValueChange: (next) => setInputValue(next),
+                }
+              : {
+                  name: "tag",
+                  defaultValue: "red",
+                  defaultInputValue: "Red",
+                },
+          );
+          const field = useField({
+            validationMode: "onChange",
+            validate: (current) => {
+              calls.push(current);
+              return current === "Red" ? null : `Invalid: ${current}`;
+            },
+          });
+          return (
+            <div>
+              <label mix={field.label()}>Tag</label>
+              <input
+                mix={
+                  order === "combo-first"
+                    ? [combo.input(), field.control()]
+                    : [field.control(), combo.input()]
+                }
+              />
+              <div mix={combo.popup()}>
+                <div mix={combo.option("red")}>Red</div>
+              </div>
+              <input mix={combo.hiddenInput()} />
+              {field.invalid ? (
+                <p data-error="" mix={field.error()}>
+                  {field.validationMessage}
+                </p>
+              ) : null}
+            </div>
+          );
+        }
+
+        const container = await render(<ComboField />);
+        const input = required(
+          container,
+          'input:not([type="hidden"])',
+        ) as HTMLInputElement;
+        expect(input.value).toBe("Red");
+        expect(calls).toEqual([]);
+
+        await act(() => {
+          input.value = "Re";
+          input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+        });
+        expect(input.value).toBe("Re");
+        expect(calls).toEqual(["Re"]);
+        expect(input.getAttribute("aria-invalid")).toBe("true");
+        expect(required(container, "[data-error]").textContent).toBe(
+          "Invalid: Re",
+        );
+      });
+    }
+  }
+
+  it("still suppresses onChange validation when a later delegated input listener prevents default", async () => {
+    const calls: string[] = [];
+    function PreventedComboField(): FigNode {
+      const combo = useCombobox<string>({
+        name: "tag",
+        defaultValue: "red",
+        defaultInputValue: "Red",
+      });
+      const field = useField({
+        validationMode: "onChange",
+        validate: (current) => {
+          calls.push(current);
+          return "Should not run";
+        },
+      });
+      return (
+        <div>
+          <label mix={field.label()}>Tag</label>
+          <input
+            mix={[
+              combo.input(),
+              field.control(),
+              on("input", (event) => event.preventDefault()),
+            ]}
+          />
+          <div mix={combo.popup()}>
+            <div mix={combo.option("red")}>Red</div>
+          </div>
+          <input mix={combo.hiddenInput()} />
+        </div>
+      );
+    }
+
+    const container = await render(<PreventedComboField />);
+    const input = required(
+      container,
+      'input:not([type="hidden"])',
+    ) as HTMLInputElement;
+    await act(() => {
+      input.value = "Re";
+      input.dispatchEvent(
+        new InputEvent("input", { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(calls).toEqual([]);
+    expect(input.hasAttribute("aria-invalid")).toBe(false);
+  });
 });
 
 function Example(props: {

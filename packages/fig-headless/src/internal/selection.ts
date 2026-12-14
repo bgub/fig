@@ -3,7 +3,7 @@ import type { ChangeDetails } from "./changes.ts";
 import { useControllableValue } from "./controllable-value.ts";
 import { createFormReset } from "./form-reset.ts";
 import { FORM_CHANGE_EVENT } from "./form-change.ts";
-import { sameValue } from "./parts.ts";
+import { onAbort, sameValue } from "./parts.ts";
 
 function ownerForm(node: HTMLElement): HTMLFormElement | null {
   return "form" in node
@@ -14,46 +14,47 @@ function ownerForm(node: HTMLElement): HTMLFormElement | null {
 export function createSelectionForm<Value>(
   initial: readonly Value[],
   onReset: () => void,
-  onSchedule?: () => () => boolean,
 ) {
   let committed = initial;
+  let editToken = 0;
   let notified: readonly Value[] | undefined;
   let notifiedForms: Set<HTMLFormElement> | undefined;
   const resettingForms = new Set<HTMLFormElement>();
   const removedForms = new Set<HTMLFormElement>();
-  const reset = createFormReset((form) => {
-    resettingForms.add(form);
-    removedForms.delete(form);
-    onReset();
-  }, onSchedule);
+  const reset = createFormReset(
+    (form) => {
+      resettingForms.add(form);
+      removedForms.delete(form);
+      onReset();
+    },
+    () => {
+      const token = editToken;
+      return () => editToken === token;
+    },
+  );
   const nodes = new Map<HTMLElement, [AbortSignal, HTMLFormElement | null]>();
   function bind(node: HTMLElement, signal: AbortSignal) {
     reset.bind(node, signal);
     const form = ownerForm(node);
     const existing = nodes.get(node);
     if (existing?.[0] === signal) {
-      if (existing[1] !== null && existing[1] !== form)
-        removedForms.add(existing[1]);
+      if (existing[1] && existing[1] !== form) removedForms.add(existing[1]);
       existing[1] = form;
       return;
     }
     const entry: [AbortSignal, HTMLFormElement | null] = [signal, form];
     nodes.set(node, entry);
-    signal.addEventListener(
-      "abort",
-      () => {
-        if (nodes.get(node) !== entry) return;
-        nodes.delete(node);
-        const detachedForm = ownerForm(node) ?? entry[1];
-        if (detachedForm !== null) removedForms.add(detachedForm);
-      },
-      { once: true },
-    );
+    onAbort(signal, () => {
+      if (nodes.get(node) !== entry) return;
+      nodes.delete(node);
+      const detachedForm = ownerForm(node) ?? entry[1];
+      if (detachedForm) removedForms.add(detachedForm);
+    });
   }
   function notify(skip?: ReadonlySet<HTMLFormElement>): Set<HTMLFormElement> {
     const seen = new Set<HTMLFormElement>();
     const dispatch = (form: HTMLFormElement | null) => {
-      if (form !== null && !seen.has(form) && !skip?.has(form)) {
+      if (form && !seen.has(form) && !skip?.has(form)) {
         seen.add(form);
         form.dispatchEvent(new Event(FORM_CHANGE_EVENT));
       }
@@ -68,6 +69,7 @@ export function createSelectionForm<Value>(
     previous: readonly Value[],
     next: readonly Value[],
   ) {
+    editToken++;
     if (sameValues(previous, next)) return;
     resettingForms.clear();
     if (committed === before) {
@@ -81,7 +83,7 @@ export function createSelectionForm<Value>(
       notify(
         resettingForms.size
           ? resettingForms
-          : notified !== undefined && sameValues(notified, values)
+          : notified && sameValues(notified, values)
             ? notifiedForms
             : undefined,
       );
@@ -96,6 +98,9 @@ export function createSelectionForm<Value>(
     changed,
     commit,
     committed: () => committed,
+    edited: () => {
+      editToken++;
+    },
     flush: reset.flush,
   };
 }
@@ -167,10 +172,16 @@ export function usePopupSelection<Value>(
       ? (options.defaultValue ?? [])
       : single(options.defaultValue),
     equal: sameValues,
-    onChange: (next, details, signal) => {
-      if (options.multiple) options.onValueChange?.(next, details, signal);
-      else options.onValueChange?.(next[0] ?? null, details, signal);
-    },
+    onChange: (next, details, signal) =>
+      (
+        options.onValueChange as
+          | ((
+              value: unknown,
+              details: ChangeDetails,
+              signal: AbortSignal,
+            ) => void)
+          | undefined
+      )?.(options.multiple ? next : (next[0] ?? null), details, signal),
     reconcile,
   });
 }

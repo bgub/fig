@@ -52,12 +52,11 @@ export interface ToggleControlParts {
 }
 
 interface ToggleState {
-  readonly owner: object;
+  readonly bind: (node: HTMLElement, signal: AbortSignal) => void;
   readonly checked: boolean;
   readonly disabled: boolean;
   readonly indeterminate: boolean;
   readonly name: string | undefined;
-  readonly noteInput: (node: HTMLElement, signal: AbortSignal) => void;
   readonly readOnly: boolean;
   readonly required: boolean;
   readonly role: "switch" | undefined;
@@ -74,20 +73,21 @@ const toggleMixin = /* @__PURE__ */ createMixin(
         "input",
       );
     }
+    const { checked, disabled, readOnly } = state;
     return {
-      bind: bindPart(context, state.owner, state.noteInput),
-      checked: state.checked,
-      "data-checked": state.checked ? "" : undefined,
+      bind: bindPart(context, state.bind, state.bind),
+      checked,
+      "data-checked": checked ? "" : undefined,
       "data-disabled":
-        state.disabled || context.props.disabled === true ? "" : undefined,
+        disabled || context.props.disabled === true ? "" : undefined,
       "data-indeterminate": state.indeterminate ? "" : undefined,
-      "data-readonly": state.readOnly ? "" : undefined,
-      disabled: state.disabled ? true : context.props.disabled,
+      "data-readonly": readOnly ? "" : undefined,
+      disabled: disabled || context.props.disabled,
       // The browser has already toggled by the time this runs, so the control
       // reports what happened rather than deciding it.
       mix: [
         on("click", (event) => {
-          if (state.readOnly) event.preventDefault();
+          if (readOnly) event.preventDefault();
         }),
         on("change", (event) => {
           const node = event.currentTarget;
@@ -97,8 +97,8 @@ const toggleMixin = /* @__PURE__ */ createMixin(
         }),
       ],
       name: context.props.name ?? state.name,
-      "aria-readonly": state.readOnly ? "true" : undefined,
-      required: state.required ? true : context.props.required,
+      "aria-readonly": readOnly ? "true" : undefined,
+      required: state.required || context.props.required,
       role: state.role,
       type: "checkbox",
       value: context.props.value ?? state.value,
@@ -142,13 +142,11 @@ export function useToggleControl(
       if (
         event.defaultPrevented ||
         disabled ||
-        node.matches(":disabled") ||
-        readOnly
-      ) {
+        readOnly ||
+        node.matches(":disabled")
+      )
         requestReconcile();
-        return;
-      }
-      stateValue.request(() => next, createChangeDetails(event, node));
+      else stateValue.request(() => next, createChangeDetails(event, node));
     },
   );
 
@@ -163,16 +161,20 @@ export function useToggleControl(
     if (node instanceof HTMLInputElement) node.indeterminate = indeterminate;
   });
 
+  const bind = useMemo(
+    () => (node: HTMLElement, signal: AbortSignal) => {
+      input.bind(node, signal, undefined);
+      formReset.bind(node, signal);
+    },
+    [],
+  );
+
   const state: ToggleState = {
-    owner: input,
+    bind,
     checked,
     disabled,
     indeterminate,
     name: options.name,
-    noteInput: (node, signal) => {
-      input.bind(node, signal, undefined);
-      formReset.bind(node, signal);
-    },
     readOnly,
     required,
     role,

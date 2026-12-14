@@ -149,7 +149,7 @@ const selectTriggerBehavior = /* @__PURE__ */ createMixin(
       "aria-haspopup": "listbox",
       "aria-readonly": state.readOnly ? "true" : undefined,
       "data-readonly": state.readOnly ? "" : undefined,
-      disabled: disabled ? true : undefined,
+      disabled: disabled || undefined,
       bind: bindPart(context, state.registry, state.bindTrigger),
       mix: on("keydown", (event) => {
         if (event.defaultPrevented) return;
@@ -253,7 +253,7 @@ const selectHiddenInputMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: SelectState, formValue: string) => {
     if (__DEV__) expectHost(context, "select hidden input", "input");
     return {
-      disabled: state.disabled ? true : undefined,
+      disabled: state.disabled || undefined,
       name: context.props.name ?? state.name,
       type: "hidden",
       value: context.props.value ?? formValue,
@@ -291,22 +291,16 @@ export function useSelect<Value = unknown>(
   const labels = useMemo(() => new WeakMap<HTMLElement, PartReference>(), []);
   const trigger = useMemo(() => createPartSlot(registrationChanged), []);
   const navigation = useMemo<{
-    editToken: number;
     open: boolean;
     scrollTo?: { value: unknown };
   }>(
     () => ({
-      editToken: 0,
       open: false,
     }),
     [],
   );
   const formReset = useMemo(
-    () =>
-      createSelectionForm(values, selection.reset, () => {
-        const token = navigation.editToken;
-        return () => navigation.editToken === token;
-      }),
+    () => createSelectionForm(values, selection.reset),
     [],
   );
   const select = useStableEvent((option: ListboxOption, event: Event) => {
@@ -327,7 +321,6 @@ export function useSelect<Value = unknown>(
       )
     )
       return;
-    navigation.editToken++;
     formReset.changed(before, previous, next);
     if (!multiple) popover.setOpen(false);
   });
@@ -339,10 +332,8 @@ export function useSelect<Value = unknown>(
     const next = previous.filter((value) => !sameValue(item, value));
     if (
       flushSync(() => selection.request(() => next, createChangeDetails(null)))
-    ) {
-      navigation.editToken++;
+    )
       formReset.changed(before, previous, next);
-    }
   });
   const setHighlighted = useStableEvent(
     (next: unknown, scroll: boolean | undefined) => {
@@ -442,9 +433,9 @@ export function useSelect<Value = unknown>(
     triggerId,
   };
 
-  const parts: Omit<SelectParts<Value>, "value" | "hiddenInput"> = {
+  const parts = {
     open: popover.open,
-    option: (optionValue, optionOptions = {}) =>
+    option: (optionValue: Value, optionOptions: SelectOptionOptions = {}) =>
       listboxOptionMixin(state, {
         disabled: optionOptions.disabled === true,
         selected: values.includes(optionValue),
@@ -452,29 +443,30 @@ export function useSelect<Value = unknown>(
         value: optionValue,
       }),
     popup: () => selectPopupMixin(state, popover.popover()),
-    setOpen: (open) => popover.setOpen(open),
+    setOpen: (open: boolean) => popover.setOpen(open),
     trigger: () => selectTriggerMixin(state, popover.trigger()),
+    value: multiple ? values : value,
+    hiddenInput: (item?: Value) =>
+      selectHiddenInputMixin(
+        state,
+        multiple
+          ? getFormValue(item as Value)
+          : value === null
+            ? ""
+            : getFormValue(value),
+      ),
   };
-  if (multiple)
-    return {
-      ...parts,
-      value: values,
-      hiddenInput: (item) => selectHiddenInputMixin(state, getFormValue(item)),
-      remove,
-    };
-  return {
-    ...parts,
-    value,
-    hiddenInput: () =>
-      selectHiddenInputMixin(state, value === null ? "" : getFormValue(value)),
-  };
+  if (multiple) (parts as { remove?: typeof remove }).remove = remove;
+  return parts as SelectParts<Value> | MultipleSelectParts<Value>;
 }
 
 /** {@link useSelect} as a render-callback component. */
 export function Select<Value = unknown>(
   props: SelectProps<Value> | MultipleSelectProps<Value>,
 ): FigNode {
-  return props.multiple
-    ? props.children(useSelect(props))
-    : props.children(useSelect(props));
+  return (
+    props.children as (
+      parts: SelectParts<Value> | MultipleSelectParts<Value>,
+    ) => FigNode
+  )(useSelect(props as SelectOptions<Value>));
 }
