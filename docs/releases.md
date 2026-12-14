@@ -54,7 +54,7 @@ CI uses release-focused validation for a Version Packages PR and its merge only 
 
 The exact base commit must also have a successful push-triggered `ci` run on `main`, with both the `checks` and `e2e` jobs and their test steps successful. For a PR, the base is its target commit; for a push, it is the event's previous commit. A run that skipped browser tests cannot serve as that evidence. Missing history, missing evidence, or GitHub API failures fall back to full CI.
 
-Release validation keeps the build, static checks, and dependency audit. It runs `pnpm check:release` instead of the unit-test Node matrix and browser suite:
+Release validation keeps the build, static checks, and dependency audit. It replaces the full browser suite with the mandatory Playwright accessibility run (`pnpm test:a11y`), and runs `pnpm check:release` instead of the unit-test Node matrix:
 
 - Test release planning and package metadata, and dry-run the Tegami publish plan.
 - Pack all public npm packages and install them into a temporary consumer outside the workspace, with strict peer dependencies and lifecycle scripts disabled.

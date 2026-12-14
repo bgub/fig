@@ -27,6 +27,7 @@
     "tegami": "node scripts/tegami.mts",
     "size": "size-limit",
     "test:popup": "pnpm test:browser",
+    "test:a11y": "pnpm --filter @bgub/fig-demo-tanstack-start exec playwright test accessibility.spec.ts",
     "test:browser": "playwright test --config tests/browser/playwright.config.cjs"
   },
   "size-limit": [

@@ -10,9 +10,11 @@ import {
   useState,
 } from "@bgub/fig";
 import { on } from "@bgub/fig-dom";
-import { createChangeDetails } from "../internal/changes.ts";
+import {
+  type ChangeDetails,
+  createChangeDetails,
+} from "../internal/changes.ts";
 import { bindPart, onAbort } from "../internal/parts.ts";
-import { createPartSlot } from "../internal/registration.ts";
 import { menuController, registerMenuController } from "./controller.ts";
 import { type MenuOptions, type MenuParts, useMenu } from "./menu.tsx";
 
@@ -33,13 +35,48 @@ interface Point {
   readonly y: number;
 }
 
+interface ContextPress {
+  readonly button: number;
+  readonly buttons: number;
+  readonly controller: AbortController;
+  readonly pointerId: number;
+  readonly pointerType: string;
+  event?: MouseEvent;
+}
+
+function isContextPress(event: PointerEvent): boolean {
+  return (
+    event.pointerType !== "touch" &&
+    (event.button === 2 || (event.button === 0 && event.ctrlKey))
+  );
+}
+
+function matchesPress(
+  press: ContextPress,
+  event: MouseEvent | KeyboardEvent,
+): event is MouseEvent {
+  if (!(event instanceof MouseEvent)) return false;
+  if (typeof PointerEvent !== "undefined" && event instanceof PointerEvent) {
+    if (
+      event.pointerType === "" ||
+      event.pointerType === "touch" ||
+      event.pointerType !== press.pointerType ||
+      event.pointerId !== press.pointerId
+    )
+      return false;
+  }
+  if (press.buttons !== 0 && event.buttons === 0) return false;
+  if (press.button === 2) return event.button === 2;
+  return event.button === 2 || (event.button === 0 && event.ctrlKey);
+}
+
 interface TriggerState {
-  readonly owner: object;
   readonly bind: (node: HTMLElement, signal: AbortSignal) => void;
   readonly disabled: boolean;
   readonly id: string;
   readonly open: boolean;
   readonly popupId: string;
+  readonly press: (event: PointerEvent, signal: AbortSignal) => void;
   readonly show: (event: MouseEvent | KeyboardEvent) => void;
 }
 
@@ -51,7 +88,7 @@ const contextTriggerMixin = /* @__PURE__ */ createMixin(
       "aria-controls": state.popupId,
       "aria-expanded": state.open ? "true" : "false",
       "aria-haspopup": "menu",
-      bind: bindPart(context, state.owner, state.bind),
+      bind: bindPart(context, state.bind, state.bind),
       "data-disabled": disabled ? "" : undefined,
       "data-open": state.open ? "" : undefined,
       id: context.props.id ?? state.id,
@@ -63,6 +100,9 @@ const contextTriggerMixin = /* @__PURE__ */ createMixin(
           ? (context.props.type ?? "button")
           : undefined,
       mix: [
+        on("pointerdown", (event, signal) => {
+          if (!disabled && isContextPress(event)) state.press(event, signal);
+        }),
         on("contextmenu", (event) => {
           if (disabled || event.defaultPrevented) return;
           state.show(event);
@@ -95,73 +135,148 @@ export function useContextMenu<Value = unknown>(
 ): MenuParts<Value> {
   const id = useId();
   const popupId = options.id ?? `${id}-context-menu`;
-  const tracker = useMemo(
-    () => ({
-      trigger: createPartSlot(),
-      activation: null as MouseEvent | KeyboardEvent | null,
-      positioner: createContextPositioner(),
-    }),
-    [],
-  );
+  const tracker = useMemo<{
+    activation?: ChangeDetails;
+    deferred?: AbortController;
+    press?: ContextPress;
+  }>(() => ({}), []);
+  const positioner = useMemo(createContextPositioner, []);
   const [point, setPoint] = useState<Point | null>(null);
   const menu = useMenu<Value>({
     ...options,
     id: popupId,
     onOpenChange: (open, details, signal) => {
-      if (tracker.activation === null) {
-        options.onOpenChange?.(open, details, signal);
-        return;
-      }
-      const activation = createChangeDetails(
-        tracker.activation,
-        tracker.trigger.node() ?? undefined,
-      );
-      options.onOpenChange?.(open, activation, signal);
-      if (activation.isCanceled) details.cancel();
+      const { activation } = tracker;
+      options.onOpenChange?.(open, activation ?? details, signal);
+      if (activation?.isCanceled) details.cancel();
     },
   });
   const controller = menuController(menu);
-  const bind = useStableEvent((node: HTMLElement, signal: AbortSignal) => {
-    tracker.trigger.bind(node, signal);
-    controller.bindTrigger(node, signal);
-  });
-  const show = useStableEvent((event: MouseEvent | KeyboardEvent) => {
-    const trigger = tracker.trigger.node();
-    if (trigger === null || trigger.matches(":disabled")) return;
-    event.preventDefault();
+  const openAt = useStableEvent((event: MouseEvent | KeyboardEvent) => {
+    const trigger = controller.triggerNode();
+    if (options.disabled || !trigger || trigger.matches(":disabled")) return;
     if (event instanceof KeyboardEvent) {
       // Recompute from the element on resize/scroll for keyboard invocation.
       setPoint(null);
     } else setPoint({ x: event.clientX, y: event.clientY });
-    tracker.activation = event;
+    tracker.activation = createChangeDetails(event, trigger);
     try {
-      controller.setOpen(true, "first");
+      menu.setOpen(true);
     } finally {
-      tracker.activation = null;
+      tracker.activation = undefined;
     }
   });
 
+  function cancelPending() {
+    tracker.press?.controller.abort();
+    tracker.deferred?.abort();
+  }
+
+  const setOpen = useStableEvent((next: boolean) => {
+    cancelPending();
+    menu.setOpen(next);
+  });
+
+  function scheduleOpen(
+    event: MouseEvent,
+    owner: Document,
+    lifetime: AbortSignal,
+  ) {
+    tracker.deferred?.abort();
+    if (lifetime.aborted) return;
+    const deferred = new AbortController();
+    tracker.deferred = deferred;
+    const signal = AbortSignal.any([lifetime, deferred.signal]);
+    const cancel = () => deferred.abort();
+    const timer = setTimeout(() => {
+      if (signal.aborted) return;
+      cancel();
+      openAt(event);
+    }, 0);
+    onAbort(signal, () => {
+      clearTimeout(timer);
+      if (tracker.deferred === deferred) tracker.deferred = undefined;
+    });
+    owner.addEventListener("pointerdown", cancel, { capture: true, signal });
+    owner.defaultView?.addEventListener("blur", cancel, { signal });
+  }
+
+  // Some engines fire contextmenu before pointerup. An auto popover opened
+  // mid-press or during pointerup capture can be dismissed by the very release
+  // that opened it; wait for the macrotask after pointerup so native light
+  // dismiss settles before opening.
+  function startPress(event: PointerEvent, lifetime: AbortSignal) {
+    cancelPending();
+    const doc = controller.triggerNode()?.ownerDocument;
+    if (!doc) return;
+    const press: ContextPress = {
+      button: event.button,
+      buttons: event.buttons,
+      controller: new AbortController(),
+      pointerId: event.pointerId,
+      pointerType: event.pointerType,
+    };
+    tracker.press = press;
+    const signal = AbortSignal.any([lifetime, press.controller.signal]);
+    const cancel = () => press.controller.abort();
+    onAbort(signal, () => {
+      if (tracker.press === press) tracker.press = undefined;
+    });
+    const finish = (end: PointerEvent) => {
+      if (end.pointerId !== press.pointerId) return;
+      const contextEvent = end.type === "pointerup" ? press.event : undefined;
+      cancel();
+      if (contextEvent) scheduleOpen(contextEvent, doc, lifetime);
+    };
+    doc.addEventListener(
+      "pointerdown",
+      (next) => {
+        if (next !== event) cancel();
+      },
+      { capture: true, signal },
+    );
+    doc.addEventListener("pointerup", finish, { capture: true, signal });
+    doc.addEventListener("pointercancel", finish, { capture: true, signal });
+    doc.defaultView?.addEventListener("blur", cancel, { signal });
+  }
+
+  function show(event: MouseEvent | KeyboardEvent) {
+    const trigger = controller.triggerNode();
+    if (!trigger || trigger.matches(":disabled")) return;
+    event.preventDefault();
+    if (tracker.press && matchesPress(tracker.press, event)) {
+      tracker.press.event = event;
+      return;
+    }
+    cancelPending();
+    openAt(event);
+  }
+
   useBeforePaint((signal) => {
-    onAbort(signal, tracker.positioner.stop);
+    onAbort(signal, () => {
+      positioner.stop();
+      cancelPending();
+    });
   }, []);
   useBeforePaint(() => {
-    tracker.positioner.sync(
+    positioner.sync(
       menu.open ? controller.popup() : null,
-      tracker.trigger.node(),
+      controller.triggerNode(),
       point,
     );
   });
 
   const parts: MenuParts<Value> = {
     ...menu,
+    setOpen,
     trigger: (): MixinDescriptor =>
       contextTriggerMixin({
-        owner: tracker.trigger,
-        bind,
+        bind: controller.bindTrigger,
         disabled: options.disabled === true,
         id: `${id}-trigger`,
         open: menu.open,
         popupId,
+        press: startPress,
         show,
       }),
   };

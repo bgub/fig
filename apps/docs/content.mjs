@@ -97,6 +97,14 @@ for (const [slug, library, references] of [
       library,
     });
   }
+  if (slug === "headless") {
+    sources.set(resolve(root, "docs/headless-accessibility.md"), {
+      section: "reference",
+      slug: "headless-accessibility",
+      file: "headless-accessibility",
+      library,
+    });
+  }
 }
 
 const router = resolve(root, "apps/demo-tanstack-start/src/router.tsx");
@@ -180,9 +188,18 @@ export function generate() {
           : path
             ? resolve(dirname(file), path)
             : file;
-        if (target === resolve(root, "apps/demo-tanstack-start")) {
+        const demoDir = resolve(root, "apps/demo-tanstack-start");
+        if (
+          (target === demoDir || target.startsWith(demoDir + "/")) &&
+          existsSync(target)
+        ) {
+          const relative = target.slice(demoDir.length);
           const demo =
-            "https://github.com/bgub/fig/tree/main/apps/demo-tanstack-start";
+            "https://github.com/bgub/fig/" +
+            (relative ? "blob" : "tree") +
+            "/main/apps/demo-tanstack-start" +
+            relative +
+            (hash ? "#" + hash : "");
           child.attrSet("href", demo);
           markdown = markdown.replaceAll("](" + href + ")", "](" + demo + ")");
           continue;
