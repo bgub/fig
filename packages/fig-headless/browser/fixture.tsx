@@ -207,6 +207,8 @@ function Panel() {
 function Nested() {
   const panel = usePopover();
   const menu = useMenu();
+  const child = usePopover();
+  const peer = usePopover();
   return (
     <>
       <button mix={panel.trigger()}>Panel</button>
@@ -219,8 +221,19 @@ function Nested() {
           </div>,
           document.body,
         )}
+        <button mix={child.trigger()}>Edit</button>
+        {createPortal(
+          <div aria-label="Editor" mix={child.popover()}>
+            <input autofocus aria-label="Name" />
+          </div>,
+          document.body,
+        )}
       </div>
       <input aria-label="Outside" />
+      <button mix={peer.trigger()}>Help</button>
+      <div aria-label="Help" mix={peer.popover()}>
+        <input autofocus aria-label="Search" />
+      </div>
     </>
   );
 }

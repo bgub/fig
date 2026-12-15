@@ -254,6 +254,40 @@ test("menubar roving, open switching, submenu precedence and dismissal", async (
   await expect(page.getByLabel("Next")).toBeFocused();
 });
 
+test("native autofocus in a portaled child keeps both popovers open", async ({
+  page,
+}) => {
+  await mount(page, "Nested");
+  const panel = page.getByRole("button", { name: "Panel" });
+  const edit = page.getByRole("button", { name: "Edit", includeHidden: true });
+  const outside = page.getByLabel("Outside");
+  const open = page.locator(":popover-open");
+  await panel.click();
+  await edit.click();
+  await expect(page.getByLabel("Name")).toBeFocused();
+  await expect(panel).toHaveAttribute("aria-expanded", "true");
+  await expect(edit).toHaveAttribute("aria-expanded", "true");
+  await expect(open).toHaveCount(2);
+
+  await outside.focus();
+  await expect(open).toHaveCount(0);
+  await expect(panel).toHaveAttribute("aria-expanded", "false");
+  await expect(edit).toHaveAttribute("aria-expanded", "false");
+  await expect(outside).toBeFocused();
+
+  const help = page.getByRole("button", { name: "Help" });
+  for (let i = 0; i < 2; i++) {
+    await help.click();
+    await expect(help).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByLabel("Search")).toBeFocused();
+    await expect(open).toHaveCount(1);
+    await outside.focus();
+    await expect(help).toHaveAttribute("aria-expanded", "false");
+    await expect(open).toHaveCount(0);
+    await expect(outside).toBeFocused();
+  }
+});
+
 for (const action of ["click", "ArrowDown"]) {
   test(`popover keeps focus in a portaled menu opened by ${action}`, async ({
     page,

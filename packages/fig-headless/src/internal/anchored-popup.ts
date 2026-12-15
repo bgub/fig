@@ -5,7 +5,7 @@ declare const __FIG_DEV__: boolean | undefined;
 
 const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
-const sources = /* @__PURE__ */ new WeakMap<Element, Element | undefined>();
+const sources = /* @__PURE__ */ new WeakMap<Element, HTMLElement>();
 
 /** Follow the same invokers used by showPopover across portal boundaries. */
 export function containsPopup(
@@ -14,7 +14,7 @@ export function containsPopup(
   anchor?: Element | null,
 ) {
   const seen = new Set<Element>();
-  while (node && !seen.has(node)) {
+  while (node?.isConnected && !seen.has(node)) {
     if (node === root || node === anchor) return true;
     seen.add(node);
     node = sources.get(node) ?? node.parentElement;
@@ -28,7 +28,7 @@ export function createAnchoredPopup(
   name: string,
 ) {
   function checkedSlot(kind: string) {
-    const collection = createPartCollection(registrationChanged);
+    const collection = createPartCollection(changed);
     return {
       bind: (node: HTMLElement, signal: AbortSignal) =>
         collection.bind(node, signal, undefined),
@@ -40,24 +40,25 @@ export function createAnchoredPopup(
     };
   }
 
-  const anchorSlot = __DEV__
-    ? checkedSlot("anchor")
-    : createPartSlot(registrationChanged);
-  const popupSlot = __DEV__
-    ? checkedSlot("popup")
-    : createPartSlot(registrationChanged);
+  const anchorSlot = __DEV__ ? checkedSlot("anchor") : createPartSlot(changed);
+  const popupSlot = __DEV__ ? checkedSlot("popup") : createPartSlot(changed);
   // One host may be both source and anchor, with independent lifetimes.
-  const sourceSlot = __DEV__
-    ? checkedSlot("source")
-    : createPartSlot(registrationChanged);
+  const sourceSlot = __DEV__ ? checkedSlot("source") : createPartSlot(changed);
+
+  // Native popovertarget can autofocus a portaled child before its open
+  // state commits. Follow the bindings, including their aborts, instead.
+  let popup: HTMLElement | null | undefined;
+  function changed() {
+    if (popup) sources.delete(popup);
+    popup = popupSlot.node();
+    const source = sourceSlot.node() ?? anchorSlot.node();
+    if (popup && source) sources.set(popup, source);
+    registrationChanged();
+  }
 
   function sync(open: boolean, anchorName: string): void {
-    const anchor = anchorSlot.node();
-    anchor?.style.setProperty("anchor-name", anchorName);
-    const popup = popupSlot.node();
+    anchorSlot.node()?.style.setProperty("anchor-name", anchorName);
     if (!popup) return;
-    const source = sourceSlot.node() ?? anchor ?? undefined;
-    sources.set(popup, open ? source : undefined);
     popup.style.setProperty("position-anchor", anchorName);
     if (!popup.showPopover) {
       popup.hidden = !open;
@@ -66,7 +67,7 @@ export function createAnchoredPopup(
     if (open === popup.matches(":popover-open")) return;
     // The source establishes the native popover tree even when a child popup
     // is mounted outside its parent popup (for example through a portal).
-    if (open) popup.showPopover({ source });
+    if (open) popup.showPopover({ source: sources.get(popup) });
     else popup.hidePopover();
   }
 
