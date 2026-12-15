@@ -1,7 +1,7 @@
 import { createMixin, type MixinContext } from "@bgub/fig";
 import { on } from "@bgub/fig-dom";
 import { expectHost, expectPopupId } from "../internal/diagnostics.ts";
-import { bindPart, triggerProps } from "../internal/parts.ts";
+import { bindPart } from "../internal/parts.ts";
 import type { PopoverRegistry } from "./registry.ts";
 
 declare const __FIG_DEV__: boolean | undefined;
@@ -12,7 +12,7 @@ const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 export interface PopoverPartState {
   readonly nativeToggle: (event: Event) => void;
   readonly open: boolean;
-  readonly popoverId: string;
+  readonly id: string;
   readonly registry: PopoverRegistry;
   readonly requestOpen: (
     open: boolean,
@@ -25,22 +25,18 @@ export const popoverTriggerMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: PopoverPartState) => {
     if (__DEV__) expectHost(context, "popover trigger", "button");
     return {
-      ...triggerProps(context, { disabled: false }),
-      "aria-controls": state.popoverId,
-      "aria-expanded": state.open ? "true" : "false",
+      type: context.props.type ?? "button",
+      "aria-controls": state.id,
+      "aria-expanded": String(state.open),
       bind: bindPart(context, state.registry, state.registry.bindAnchor),
       "data-open": state.open ? "" : undefined,
-      popovertarget: state.popoverId,
+      popovertarget: state.id,
       // With popover support the browser toggles through popovertarget, which
       // works before hydration; without it the widget does the toggling.
       mix: on("click", (event) => {
-        if (event.defaultPrevented || state.registry.supported()) return;
-        const trigger = event.currentTarget;
-        state.requestOpen(
-          !state.open,
-          event,
-          trigger instanceof Element ? trigger : undefined,
-        );
+        if (event.defaultPrevented || state.registry.popup()?.showPopover)
+          return;
+        state.requestOpen(!state.open, event, event.currentTarget as Element);
       }),
     };
   },
@@ -48,11 +44,11 @@ export const popoverTriggerMixin = /* @__PURE__ */ createMixin(
 
 export const popoverMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: PopoverPartState) => {
-    if (__DEV__) expectPopupId(context, state.popoverId);
+    if (__DEV__) expectPopupId(context, state.id);
     return {
       bind: bindPart(context, state.registry, state.registry.bindPopup),
       "data-open": state.open ? "" : undefined,
-      id: state.popoverId,
+      id: state.id,
       mix: [
         on("beforetoggle", state.nativeToggle),
         on("toggle", state.nativeToggle),

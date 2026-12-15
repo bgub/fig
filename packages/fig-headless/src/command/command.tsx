@@ -59,6 +59,12 @@ export interface CommandProps<Value = string> extends CommandOptions<Value> {
   children: (command: CommandParts<Value>) => FigNode;
 }
 
+const excludedItem = /* @__PURE__ */ createMixin((context) => ({
+  hidden: true,
+  type:
+    context.type === "button" ? (context.props.type ?? "button") : undefined,
+}));
+
 const groupMixin = /* @__PURE__ */ createMixin(
   (context, label: string, hidden: boolean) => ({
     "aria-label":
@@ -87,6 +93,7 @@ export function useCommand<Value = string>(
   const combobox = useCombobox<Value>({
     disabled: options.disabled,
     inline: true,
+    navigateEdges: true,
     open: true,
     value: null,
     inputValue: options.inputValue,
@@ -147,10 +154,12 @@ export function useCommand<Value = string>(
     input: () => combobox.input(),
     list: () => combobox.popup(),
     item: (item) =>
-      combobox.option(item.value, {
-        disabled: item.disabled,
-        textValue: item.label,
-      }),
+      !visible.has(item.value)
+        ? excludedItem()
+        : combobox.option(item.value, {
+            disabled: item.disabled,
+            textValue: item.label,
+          }),
     group: (label) => groupMixin(label, !groups.has(label)),
     emptyMessage: () => emptyMixin(items.length === 0),
   };

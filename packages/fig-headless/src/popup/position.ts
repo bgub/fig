@@ -206,8 +206,6 @@ function createPositionRegistry(changed: () => void) {
       "margin-right": "0px",
       "margin-bottom": "0px",
       "margin-left": "0px",
-      "overflow-x": "auto",
-      "overflow-y": "auto",
       "box-sizing": "border-box",
     }))
       styles.set(key, value);

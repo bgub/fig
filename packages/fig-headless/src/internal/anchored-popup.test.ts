@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { createAnchoredPopup } from "./anchored-popup.ts";
+import { containsPopup, createAnchoredPopup } from "./anchored-popup.ts";
 
 afterEach(() => document.body.replaceChildren());
 
@@ -69,4 +69,58 @@ it("keeps CSS anchor and native source registrations independent on the same hos
   expect(trigger.style.getPropertyValue("anchor-name")).toBe("--test-menu");
   sourceBinding.abort();
   expect(registry.anchor()).toBe(trigger);
+});
+
+it("follows bound portal sources through multiple levels and ignores unrelated popups", () => {
+  const parent = document.createElement("div");
+  const other = document.createElement("div");
+  document.body.append(parent, other);
+  function portal(owner: HTMLElement) {
+    const registry = createAnchoredPopup(() => {}, "popover");
+    const trigger = document.createElement("button");
+    const panel = document.createElement("div");
+    owner.append(trigger);
+    document.body.append(panel);
+    const binding = new AbortController();
+    registry.bindAnchor(trigger, binding.signal);
+    registry.bindPopup(panel, binding.signal);
+    registry.sync(true, "--child");
+    return { panel, registry, binding };
+  }
+  const child = portal(parent);
+  const grandchild = portal(child.panel);
+  expect(containsPopup(parent, grandchild.panel)).toBe(true);
+  expect(containsPopup(parent, portal(other).panel)).toBe(false);
+  child.registry.sync(false, "--child");
+  expect(containsPopup(parent, grandchild.panel)).toBe(true);
+  child.binding.abort();
+  expect(containsPopup(parent, grandchild.panel)).toBe(false);
+});
+
+it("tracks trigger and popup lifetimes independently before native autofocus", () => {
+  const registry = createAnchoredPopup(() => {}, "popover");
+  const first = document.createElement("button");
+  const next = document.createElement("button");
+  const panel = document.createElement("div");
+  document.body.append(first, next, panel);
+  const popup = new AbortController();
+  const trigger = new AbortController();
+  registry.bindPopup(panel, popup.signal);
+  registry.bindAnchor(first, trigger.signal);
+  registry.sync(false, "--child");
+  expect(containsPopup(first, panel)).toBe(true);
+
+  trigger.abort();
+  expect(containsPopup(first, panel)).toBe(false);
+  registry.bindAnchor(next, new AbortController().signal);
+  expect(containsPopup(first, panel)).toBe(false);
+  expect(containsPopup(next, panel)).toBe(true);
+  next.remove();
+  expect(containsPopup(next, panel)).toBe(false);
+  document.body.append(next);
+  panel.remove();
+  expect(containsPopup(next, panel)).toBe(false);
+  document.body.append(panel);
+  popup.abort();
+  expect(containsPopup(next, panel)).toBe(false);
 });

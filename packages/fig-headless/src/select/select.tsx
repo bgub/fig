@@ -44,9 +44,8 @@ import { useRegistrationReconcile } from "../internal/reconcile.ts";
 import type {
   PopoverOpenChangeDetails,
   PopoverOpenChangeHandler,
-  PopoverParts,
 } from "../popover/popover.tsx";
-import { usePopover } from "../popover/popover.tsx";
+import { usePopupParts } from "../popover/registry.ts";
 
 declare const __FIG_DEV__: boolean | undefined;
 
@@ -129,7 +128,9 @@ interface SelectState {
   readonly idFor: (value: unknown, part: string) => string;
   readonly name: string | undefined;
   readonly open: boolean;
-  readonly popover: PopoverParts;
+  readonly popover: ReturnType<typeof usePopupParts>;
+  readonly empty: boolean;
+  readonly triggerDisabled: boolean;
   readonly readOnly: boolean;
   readonly registry: ListboxRegistry;
   readonly select: (option: ListboxOption, event: Event) => void;
@@ -148,6 +149,7 @@ const selectTriggerBehavior = /* @__PURE__ */ createMixin(
             state.idFor(state.highlighted, "option"))
           : undefined,
       "aria-haspopup": "listbox",
+      "data-placeholder": state.empty ? "" : undefined,
       "aria-readonly": state.readOnly ? "true" : undefined,
       "data-readonly": state.readOnly ? "" : undefined,
       disabled: disabled || undefined,
@@ -163,27 +165,33 @@ const selectTriggerBehavior = /* @__PURE__ */ createMixin(
           event.shiftKey
         )
           return;
-        const moved = state.registry.move(state.highlighted, event.key);
+        const open = state.popover.requested();
+        const moved = state.registry.move(state.registry.cursor, event.key);
         if (moved) {
           event.preventDefault();
           state.setHighlighted(moved.value, true);
-          if (!state.open) state.popover.setOpen(true);
+          if (!open) state.popover.setOpen(true);
           return;
         }
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
-          if (!state.open) {
+          if (!open) {
             state.popover.setOpen(true);
             return;
           }
-          const highlighted = state.registry.option(state.highlighted);
+          const highlighted =
+            state.registry.option(state.registry.cursor) ??
+            state.registry.move(null, "Home");
           if (highlighted && !state.readOnly) state.select(highlighted, event);
           return;
         }
-        const match = state.registry.typeahead(state.highlighted, event.key);
+        const match = state.registry.typeahead(
+          state.registry.cursor,
+          event.key,
+        );
         if (!match) return;
         state.setHighlighted(match.value, true);
-        if (!state.open) {
+        if (!open) {
           if (state.multiple) state.popover.setOpen(true);
           else if (!state.readOnly) state.select(match, event);
         }
@@ -251,7 +259,8 @@ const selectHiddenInputMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: SelectState, formValue: string) => {
     if (__DEV__) expectHost(context, "select hidden input", "input");
     return {
-      disabled: state.disabled || undefined,
+      disabled:
+        state.disabled || state.triggerDisabled || context.props.disabled,
       name: context.props.name ?? state.name,
       type: "hidden",
       value: context.props.value ?? formValue,
@@ -283,7 +292,7 @@ export function useSelect<Value = unknown>(
   const [registry, labels, trigger, navigation, formReset] = useMemo(
     () =>
       [
-        createListbox("select", registrationChanged),
+        createListbox("select", registrationChanged, value),
         new WeakMap<HTMLElement, PartReference>(),
         createPartSlot(registrationChanged),
         { open: false } as { open: boolean; scrollTo?: { value: unknown } },
@@ -291,7 +300,20 @@ export function useSelect<Value = unknown>(
       ] as const,
     [],
   );
-  const popover = usePopover(options);
+  const popup = usePopupParts(options, true);
+  // A controlled opening can be accepted before the owner renders. Compose
+  // keys against that request until the next render reasserts the prop.
+  let pending: boolean | undefined;
+  const popover = {
+    ...popup,
+    requested: () => pending ?? popup.requested(),
+    setOpen(open: boolean) {
+      const accepted = popup.setOpen(open);
+      if (accepted && options.open !== undefined) pending = open;
+      return accepted;
+    },
+  };
+  const [triggerDisabled, setTriggerDisabled] = useState(false);
   const unavailable = () =>
     disabled || readOnly || !!trigger.node()?.matches(":disabled");
   const select = useStableEvent((option: ListboxOption, event: Event) => {
@@ -320,7 +342,8 @@ export function useSelect<Value = unknown>(
     (next: unknown, scroll: boolean | undefined) => {
       if (scroll !== undefined)
         navigation.scrollTo = scroll ? { value: next } : undefined;
-      if (!sameValue(highlighted.value, next)) {
+      if (!sameValue(registry.cursor, next)) {
+        registry.cursor = next;
         setHighlightedState({ value: next });
       } else if (scroll) registrationChanged();
     },
@@ -368,9 +391,14 @@ export function useSelect<Value = unknown>(
             ?.node.scrollIntoView?.({ block: "nearest", inline: "nearest" });
         });
       } else navigation.scrollTo = undefined;
-    } else navigation.scrollTo = undefined;
+    } else {
+      navigation.scrollTo = undefined;
+      setHighlighted(value, undefined);
+    }
     const triggerNode = trigger.node();
     const popupNode = registry.containerNode();
+    const blocked = !!triggerNode?.matches(":disabled");
+    if (blocked !== triggerDisabled) setTriggerDisabled(blocked);
     if (triggerNode && popupNode) {
       labels.get(popupNode)?.sync(popupNode, triggerNode.id);
       setIdReference(
@@ -397,6 +425,8 @@ export function useSelect<Value = unknown>(
     },
     disabled,
     multiple,
+    empty: values.length === 0,
+    triggerDisabled,
     highlighted: highlighted.value,
     idFor,
     name: options.name,

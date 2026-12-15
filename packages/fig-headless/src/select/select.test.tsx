@@ -221,7 +221,7 @@ describe("Select", () => {
 });
 
 function Example(props: {
-  defaultValue?: string;
+  defaultValue?: string | null;
   disabledBanana?: boolean;
   name?: string;
   onValueChange?: SelectValueChangeHandler<string>;
@@ -507,4 +507,90 @@ it("resets an empty multiple <Select multiple> after remove()", async () => {
   expect(values()).toEqual([]);
   await act(() => form.reset());
   expect(values()).toEqual(["a"]);
+});
+
+it("starts empty on explicit null, composes synchronous movement and reopens at the selection", async () => {
+  const host = await render(
+    <>
+      <Example defaultValue={null} />
+      <button data-outside="">Next</button>
+    </>,
+  );
+  const trigger = required(host, "[data-trigger]");
+  const [first, second, last] = options(host);
+  expect(trigger.hasAttribute("data-placeholder")).toBe(true);
+  trigger.focus();
+  await keydown(trigger, "Enter");
+  await act(() => {
+    for (const key of ["End", "Home", "ArrowDown", "ArrowDown"])
+      trigger.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+  });
+  expect(trigger.getAttribute("aria-activedescendant")).toBe(last.id);
+  await keydown(trigger, "ArrowUp");
+  await keydown(trigger, "Enter");
+  expect(trigger.hasAttribute("data-placeholder")).toBe(false);
+  await keydown(trigger, "Home");
+  expect(first.hasAttribute("data-highlighted")).toBe(true);
+  await act(() => required(host, "[data-outside]").focus());
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  await keydown(trigger, "Enter");
+  expect(trigger.getAttribute("aria-activedescendant")).toBe(second.id);
+});
+
+it("disables each submitted value when the root or trigger becomes disabled", async () => {
+  function Form({ root, button }: { root?: boolean; button?: boolean }) {
+    const select = useSelect({
+      multiple: true,
+      defaultValue: ["a", "b"],
+      name: "choices",
+      disabled: root,
+    });
+    return (
+      <form>
+        <button disabled={button} mix={select.trigger()}>
+          Choices
+        </button>
+        {select.value.map((value) => (
+          <input mix={select.hiddenInput(value)} />
+        ))}
+      </form>
+    );
+  }
+  const host = await render(<Form button />);
+  const data = () =>
+    new FormData(host.querySelector("form")!).getAll("choices");
+  expect(data()).toEqual([]);
+  await act(() => roots.at(-1)!.render(<Form root />));
+  expect(data()).toEqual([]);
+  await act(() => roots.at(-1)!.render(<Form />));
+  expect(data()).toEqual(["a", "b"]);
+});
+
+it("requests a controlled opening once for synchronous keys and retries after refusal", async () => {
+  const requests: boolean[] = [];
+  const host = await render(
+    <Select open={false} onOpenChange={(open) => requests.push(open)}>
+      {(select) => (
+        <>
+          <button mix={select.trigger()}>Choose</button>
+          <div mix={select.popup()}>
+            <div mix={select.option("a")}>A</div>
+            <div mix={select.option("b")}>B</div>
+          </div>
+        </>
+      )}
+    </Select>,
+  );
+  const trigger = required(host, "button");
+  await act(() => {
+    for (const key of ["Home", "ArrowDown"])
+      trigger.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+  });
+  expect(requests).toEqual([true]);
+  await keydown(trigger, "ArrowDown");
+  expect(requests).toEqual([true, true]);
 });

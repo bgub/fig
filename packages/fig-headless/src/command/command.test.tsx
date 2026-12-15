@@ -343,3 +343,43 @@ it("leaves Escape available to a containing dialog", async () => {
   expect(escaped).toEqual([false]);
   expect(get(container, '[role="listbox"]').hidden).toBe(false);
 });
+
+it("unregisters static nonmatches and moves to the enabled visible edges", async () => {
+  const actions: string[] = [];
+  function Static() {
+    const all = [...items, { value: "saveAs", label: "Save as" }];
+    const command = useCommand({
+      items: all,
+      onAction: (item) => actions.push(item.value),
+    });
+    return (
+      <>
+        <input aria-label="Commands" mix={command.input()} />
+        <div mix={command.list()}>
+          {all.map((item) => (
+            <button mix={command.item(item)}>{item.label}</button>
+          ))}
+        </div>
+      </>
+    );
+  }
+  const host = await render(<Static />);
+  const input = get<HTMLInputElement>(host, "input");
+  const [copy, , save, saveAs] = host.querySelectorAll("button");
+  await type(input, "s");
+  expect(copy.hidden).toBe(true);
+  await key(input, "End");
+  expect(input.getAttribute("aria-activedescendant")).toBe(saveAs.id);
+  await key(input, "Home");
+  expect(input.getAttribute("aria-activedescendant")).toBe(save.id);
+  await key(input, "ArrowUp");
+  await key(input, "Enter");
+  expect(actions).toEqual(["saveAs"]);
+  await type(input, "none");
+  await key(input, "Home");
+  expect(input.hasAttribute("aria-activedescendant")).toBe(false);
+  await type(input, "");
+  expect(copy.hidden).toBe(false);
+  await key(input, "Home");
+  expect(input.getAttribute("aria-activedescendant")).toBe(copy.id);
+});

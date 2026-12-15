@@ -132,7 +132,7 @@ const fieldControlMixin = /* @__PURE__ */ createMixin(
     );
     return {
       ...label.props,
-      "aria-invalid": state.invalid ? "true" : undefined,
+      "aria-invalid": state.invalid ? "true" : context.props["aria-invalid"],
       mix: on("blur", () => {
         if (state.validationMode === "onBlur")
           void state.check(true, undefined);

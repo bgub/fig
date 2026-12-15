@@ -1158,7 +1158,7 @@ it("cancels pending presses and deferred openings when setOpen(false) is called"
   let setOpen: ((open: boolean) => void) | undefined;
   function ControlledByHandler(): FigNode {
     const menu = useContextMenu({ onOpenChange: changed });
-    setOpen = menu.setOpen;
+    setOpen = (open) => menu.setOpen(open);
     return (
       <>
         <div
@@ -1264,4 +1264,33 @@ it("cancels pending presses and deferred openings when setOpen(false) is called"
   await macrotask();
   expect(changed).not.toHaveBeenCalled();
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
+});
+
+it("skips disabled context actions on entry, arrows and typeahead", async () => {
+  function History() {
+    const menu = useContextMenu();
+    return (
+      <>
+        <button mix={menu.trigger()}>History</button>
+        <div mix={menu.menu()}>
+          {["First", "Back", "Forward", "Reload"].map((value) => (
+            <button mix={menu.item(value, { disabled: value.startsWith("F") })}>
+              {value}
+            </button>
+          ))}
+        </div>
+      </>
+    );
+  }
+  const host = await render(<History />);
+  await context(get(host, "button"));
+  const [, back, , reload] =
+    host.querySelectorAll<HTMLElement>('[role="menuitem"]');
+  expect(document.activeElement).toBe(back);
+  await key(back, "ArrowDown");
+  expect(document.activeElement).toBe(reload);
+  await key(reload, "f");
+  expect(document.activeElement).toBe(reload);
+  await key(reload, "ArrowUp");
+  expect(document.activeElement).toBe(back);
 });

@@ -19,6 +19,7 @@ interface MenuTriggerOwnState {
 
 /** Widget-level state every part reads. Built once per root render. */
 export interface MenuPartState {
+  readonly skipDisabled?: boolean;
   readonly noteNativeToggle: (event: Event) => void;
   readonly activate: (item: MenuItemRegistration, event: Event) => void;
   readonly close: () => void;
@@ -68,68 +69,82 @@ const menuBehavior = /* @__PURE__ */ createMixin(
       bind: bindPart(context, state.registry, (node, signal) =>
         state.registry.bindMenu(node, signal, label),
       ),
-      mix: on("keydown", (event) => {
-        if (
-          event.defaultPrevented ||
-          event.isComposing ||
-          event.keyCode === 229
-        )
-          return;
-        // Escape and light dismiss belong to the platform; everything that
-        // moves or commits inside the menu belongs here.
-        if (event.key === "Tab") {
-          state.close();
-          return;
-        }
-        const item = state.registry.menuItemAt(event.target);
-        if (
-          item !== undefined &&
-          (event.key === "Enter" || event.key === " ")
-        ) {
-          if (item.kind === "submenu") return;
-          event.preventDefault();
-          if (!item.disabled && !(item.kind === "radio" && item.checked)) {
-            state.activate(item, event);
-          }
-          return;
-        }
-        if (item === undefined) {
-          // Empty/loading menus focus the container. Once items arrive, a
-          // navigation key enters the list without requiring a reopen.
+      mix: [
+        on("focusin", (event) => {
+          const item = state.registry.menuItemAt(event.target);
+          if (item && !item.disabled)
+            item.node.toggleAttribute("data-highlighted", true);
+        }),
+        on("focusout", (event) => {
+          state.registry
+            .menuItemAt(event.target)
+            ?.node.removeAttribute("data-highlighted");
+        }),
+        on("keydown", (event) => {
           if (
-            event.target !== event.currentTarget ||
-            event.altKey ||
-            event.ctrlKey ||
-            event.metaKey ||
-            event.shiftKey
+            event.defaultPrevented ||
+            event.isComposing ||
+            event.keyCode === 229
           )
             return;
-          if (event.key === "ArrowDown" || event.key === "Home") {
+          // Escape and light dismiss belong to the platform; everything that
+          // moves or commits inside the menu belongs here.
+          if (event.key === "Tab") {
+            state.close();
+            return;
+          }
+          const item = state.registry.menuItemAt(event.target);
+          if (
+            item !== undefined &&
+            (event.key === "Enter" || event.key === " ")
+          ) {
+            if (item.kind === "submenu") return;
             event.preventDefault();
-            state.open("first");
-          } else if (event.key === "ArrowUp" || event.key === "End") {
-            event.preventDefault();
-            state.open("last");
-          } else state.registry.focusByTypeahead(event.key);
-          return;
-        }
-        const moved = state.registry.moveFocus(
-          event,
-          {
-            loop: true,
-            orientation: "vertical",
-          },
-          item,
-        );
-        if (
-          moved === undefined &&
-          !event.altKey &&
-          !event.ctrlKey &&
-          !event.metaKey
-        ) {
-          state.registry.focusByTypeahead(event.key);
-        }
-      }),
+            if (!item.disabled && !(item.kind === "radio" && item.checked)) {
+              state.activate(item, event);
+            }
+            return;
+          }
+          if (item === undefined) {
+            // Empty/loading menus focus the container. Once items arrive, a
+            // navigation key enters the list without requiring a reopen.
+            if (
+              event.target !== event.currentTarget ||
+              event.altKey ||
+              event.ctrlKey ||
+              event.metaKey ||
+              event.shiftKey
+            )
+              return;
+            if (event.key === "ArrowDown" || event.key === "Home") {
+              event.preventDefault();
+              state.open("first");
+            } else if (event.key === "ArrowUp" || event.key === "End") {
+              event.preventDefault();
+              state.open("last");
+            } else
+              state.registry.focusByTypeahead(event.key, state.skipDisabled);
+            return;
+          }
+          const moved = state.registry.moveFocus(
+            event,
+            {
+              loop: true,
+              skipDisabled: state.skipDisabled,
+              orientation: "vertical",
+            },
+            item,
+          );
+          if (
+            moved === undefined &&
+            !event.altKey &&
+            !event.ctrlKey &&
+            !event.metaKey
+          ) {
+            state.registry.focusByTypeahead(event.key, state.skipDisabled);
+          }
+        }),
+      ],
       role: "menu",
       tabindex: context.props.tabindex ?? -1,
     };

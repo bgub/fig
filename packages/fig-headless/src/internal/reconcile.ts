@@ -1,10 +1,4 @@
-import {
-  useBeforePaint,
-  useBeforeLayout,
-  useMemo,
-  useStableEvent,
-  useState,
-} from "@bgub/fig";
+import { useBeforePaint, useStableEvent, useState } from "@bgub/fig";
 
 /**
  * Lets a widget root notice the DOM moving without it rendering.
@@ -17,20 +11,17 @@ import {
  * already covered by that commit’s before-paint pass.
  */
 export function useRegistrationReconcile(): () => void {
-  const tracker = useMemo(() => ({ reconciled: false }), []);
-  // Binds run after this render, so they belong to it and need no extra work.
-  useBeforeLayout(() => {
-    tracker.reconciled = false;
-  });
+  // The stable handler publishes this fresh guard at commit, before binds.
+  let reconciled = false;
   const [, requestReconcile] = useState(0);
 
   useBeforePaint(() => {
-    tracker.reconciled = true;
+    reconciled = true;
   });
 
   return useStableEvent((signal: AbortSignal) => {
-    if (signal.aborted || !tracker.reconciled) return;
-    tracker.reconciled = false;
+    if (signal.aborted || !reconciled) return;
+    reconciled = false;
     requestReconcile((epoch) => epoch + 1);
   });
 }

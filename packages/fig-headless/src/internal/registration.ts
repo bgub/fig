@@ -43,23 +43,24 @@ export function createPartCollection<Value>(changed: () => void = () => {}) {
 
 /** One role, with cleanup guarded by lifetime identity, not node identity. */
 export function createPartSlot(changed: () => void = () => {}) {
-  let current: { node: HTMLElement; signal: AbortSignal } | null = null;
+  let current: HTMLElement | null = null;
+  let lifetime: AbortSignal | undefined;
   function bind(node: HTMLElement, signal: AbortSignal): boolean {
-    if (current?.node === node && current.signal === signal) {
-      changed();
-      return false;
-    }
-    const registration = { node, signal };
-    current = registration;
+    const fresh = current !== node || lifetime !== signal;
+    current = node;
+    lifetime = signal;
     changed();
-    onAbort(signal, () => {
-      if (current !== registration) return;
-      current = null;
-      changed();
-    });
-    return true;
+    if (fresh)
+      onAbort(signal, () => {
+        if (lifetime === signal) {
+          lifetime = undefined;
+          current = null;
+          changed();
+        }
+      });
+    return fresh;
   }
-  return { bind, node: () => current?.node ?? null };
+  return { bind, node: () => current };
 }
 
 export interface DomRegistryOptions {

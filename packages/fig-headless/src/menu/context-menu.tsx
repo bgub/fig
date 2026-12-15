@@ -144,6 +144,7 @@ export function useContextMenu<Value = unknown>(
   const [point, setPoint] = useState<Point | null>(null);
   const menu = useMenu<Value>({
     ...options,
+    skipDisabled: true,
     id: popupId,
     onOpenChange: (open, details, signal) => {
       const { activation } = tracker;

@@ -41,96 +41,101 @@ export function requestChanges(
  * Rendering only computes a snapshot. Notifications run in the request path,
  * never in state updaters that rendering can replay.
  */
-export function useControllableValue<Value>(options: ValueOptions<Value>) {
+export function useValueOwner<Value>(options: ValueOptions<Value>) {
   const [local, setLocal] = useState(() => ({ value: options.defaultValue }));
   const value = options.value === undefined ? local.value : options.value;
-  const notify = useStableEvent(
-    (next: Value, details: ChangeDetails, signal: AbortSignal) => {
-      options.onChange?.(next, details, signal);
-    },
-  );
+  const notify = useStableEvent(options.onChange ?? (() => {}));
   const owner = useMemo(() => {
-    const initial = options.defaultValue;
     let committed = options;
-    let controlled = options.value !== undefined;
-    let rendered = value;
     let pending = value;
-    let sequence = 0;
-    let proposal: { revision: number; value: Value } | undefined;
-
-    const current = () => (controlled ? rendered : pending);
-    function accept(next: Value): void {
-      if (controlled) committed.reconcile();
+    // The active token is invalidated on reentry, reset or conflicting commit.
+    let active: { value: Value } | undefined;
+    function accept(next: Value) {
+      active = undefined;
+      if (committed.value !== undefined) committed.reconcile();
       else {
         pending = next;
-        // A fresh record also restores native controls on a no-op form reset.
         setLocal({ value: next });
       }
     }
-    function propose(update: (current: Value) => Value): Proposal {
-      const revision = ++sequence;
-      const previous = current();
-      const next = update(previous);
-      const changed = !(committed.equal ?? Object.is)(previous, next);
-      proposal = { revision, value: next };
-      return {
-        isCurrent: () => revision === sequence,
-        notify: (details) => {
-          if (changed) notify(next, details);
-        },
-        settle: (accepted, details) => {
-          if (proposal?.revision === revision) proposal = undefined;
-          if (revision !== sequence) return;
-          if (accepted) {
-            if (changed) accept(next);
-          }
-          // Native events may already have changed the DOM. An imperative or
-          // automatic rejection changed nothing; reconciling it can endlessly
-          // retry a canceled automatic repair.
-          else if (details.event !== null) committed.reconcile();
-        },
+    function begin(next: Value) {
+      const token = {
+        value: next,
+        changed: !(committed.equal ?? Object.is)(pending, next),
       };
+      active = token;
+      return token;
     }
-    function restore(next: Value, details: ChangeDetails | null): void {
-      sequence++;
-      proposal = undefined;
-      accept(next);
-      // Automatic repairs notify after acceptance and cannot be canceled.
-      if (details !== null) notify(next, details);
+    function settle(
+      token: ReturnType<typeof begin>,
+      accepted: boolean,
+      details: ChangeDetails,
+    ) {
+      if (token !== active) return false;
+      active = undefined;
+      if (accepted) {
+        if (token.changed) accept(token.value);
+      } else if (details.event) committed.reconcile();
+      return accepted;
     }
-    return [
-      {
-        current,
-        propose,
-        request: (update: (current: Value) => Value, details: ChangeDetails) =>
-          requestChanges(details, propose(update)),
-        reset: () => restore(controlled ? current() : initial, null),
-        restore,
+    return {
+      current: () => pending,
+      begin,
+      notify,
+      settle,
+      accept,
+      owns: (token: object) => active === token,
+      reset: () =>
+        accept(committed.value === undefined ? options.defaultValue : pending),
+      change(next: Value, details: ChangeDetails) {
+        const token = begin(next);
+        if (token.changed) notify(next, details);
+        return settle(token, !details.isCanceled, details);
       },
-      (next: ValueOptions<Value>, nextRendered: Value): void => {
-        const nextControlled = next.value !== undefined;
-        // A synchronous owner commit can acknowledge this proposal while its
-        // notification is still running. Only a different value supersedes it.
-        const acknowledged =
-          proposal?.revision === sequence &&
-          (next.equal ?? Object.is)(proposal.value, nextRendered);
-        if (
-          controlled !== nextControlled ||
-          (nextControlled &&
-            !Object.is(committed.value, next.value) &&
-            !acknowledged)
-        )
-          sequence++;
-        if (nextControlled || controlled !== nextControlled)
-          pending = nextRendered;
-        controlled = nextControlled;
+      commit(next: ValueOptions<Value>, rendered: Value) {
+        if (!Object.is(committed.value, next.value)) {
+          // Only an acknowledgement in the same controlled mode lets the
+          // rest of an in-flight compound request finish.
+          if (
+            next.value === undefined ||
+            committed.value === undefined ||
+            (active && !(next.equal ?? Object.is)(active.value, rendered))
+          )
+            active = undefined;
+          pending = rendered;
+        }
         committed = next;
-        rendered = nextRendered;
       },
-    ] as const;
+    };
   }, []);
   useBeforeLayout(() => {
-    owner[1](options, value);
+    owner.commit(options, value);
   });
-  return { ...owner[0], value };
+  return { ...owner, value };
+}
+
+/** Functional updates and multi-owner changes share the scalar request path. */
+export function useControllableValue<Value>(options: ValueOptions<Value>) {
+  const owner = useValueOwner(options);
+  return {
+    value: owner.value,
+    current: owner.current,
+    reset: owner.reset,
+    restore(next: Value, details: ChangeDetails | null) {
+      owner.accept(next);
+      if (details) owner.notify(next, details);
+    },
+    propose(update: (current: Value) => Value): Proposal {
+      const token = owner.begin(update(owner.current()));
+      return {
+        isCurrent: () => owner.owns(token),
+        notify(details) {
+          if (token.changed) owner.notify(token.value, details);
+        },
+        settle: (accepted, details) => owner.settle(token, accepted, details),
+      };
+    },
+    request: (update: (current: Value) => Value, details: ChangeDetails) =>
+      owner.change(update(owner.current()), details),
+  };
 }

@@ -1,4 +1,4 @@
-import { useBeforeLayout, useMemo, useStableEvent } from "@bgub/fig";
+import { useBeforeLayout, useMemo } from "@bgub/fig";
 import { toggledOpen } from "./anchored-popup.ts";
 import { type OpenStateOptions, useOpenState } from "./open-state.ts";
 
@@ -7,56 +7,37 @@ import { type OpenStateOptions, useOpenState } from "./open-state.ts";
  * observation separate from rendered visibility and imperative intent, so a
  * stale layout effect cannot reopen a dismissed peer or reveal suspended UI.
  */
-export function usePopupState(options: OpenStateOptions) {
-  const state = useOpenState(options);
-  const tracker = useMemo(
-    () => ({ requested: state.open, native: undefined as boolean | undefined }),
+export function usePopupState(
+  options: OpenStateOptions,
+  reconcile: () => void,
+) {
+  const state = useOpenState(options, reconcile);
+  const tracker = useMemo<{ sources: WeakSet<EventTarget>; native?: boolean }>(
+    () => ({ sources: new WeakSet() }),
     [],
   );
-  const beforeToggleSources = useMemo(() => new WeakSet<EventTarget>(), []);
   useBeforeLayout(() => {
-    if (options.open !== undefined) tracker.requested = state.open;
-    if (state.open === tracker.requested) tracker.native = undefined;
+    if (state.open === state.requested()) tracker.native = undefined;
   });
-  const { requestOpen, setOpen } = useMemo(
-    () => ({
-      requestOpen: (
-        next: boolean,
-        event: Event,
-        trigger: Element | undefined,
-      ) => {
-        const accepted = state.requestOpen(next, event, trigger);
-        if (accepted) tracker.requested = next;
-        return accepted;
-      },
-      setOpen: (next: boolean) => {
-        if (state.setOpen(next)) tracker.requested = next;
-      },
-    }),
-    [],
-  );
-  const nativeToggle = useStableEvent((event: Event) => {
+  function nativeToggle(event: Event) {
     if (event.defaultPrevented) return;
     // beforetoggle is synchronous; toggle is a queued notification that can
     // arrive after a newer request. Once a host reports beforetoggle, its
     // later toggle notifications must not become fresh requests.
-    if (event.target) {
-      if (event.type === "beforetoggle") beforeToggleSources.add(event.target);
-      else if (beforeToggleSources.has(event.target)) return;
-    }
+    const host = event.currentTarget!;
+    if (event.type === "beforetoggle") tracker.sources.add(host);
+    else if (tracker.sources.has(host)) return;
     const next = toggledOpen(event);
     if (next == null) return;
     // Before/after notifications describe one transition, not two requests.
-    if (next !== tracker.requested && !requestOpen(next, event, undefined)) {
+    if (next !== state.requested() && !state.requestOpen(next, event)) {
       event.preventDefault();
       return;
     }
     tracker.native = next;
-  });
+  }
   return {
-    open: state.open,
-    requestOpen,
-    setOpen,
+    ...state,
     nativeToggle,
     getOpen: () => tracker.native ?? state.open,
   };

@@ -162,6 +162,7 @@
   "scripts": {
     "build": "tsdown --config ../../tsdown.config.ts",
     "test": "vitest run --config ../../vite.config.ts src",
+    "test:browser": "playwright test --config browser/playwright.config.cjs",
     "prepack": "pnpm build"
   },
   "author": "Ben Gubler <nebrelbug@gmail.com>",

@@ -6,7 +6,12 @@ import {
   transition,
   useState,
 } from "@bgub/fig";
-import { createRoot, type FigRoot, flushSync } from "@bgub/fig-dom";
+import {
+  createPortal,
+  createRoot,
+  type FigRoot,
+  flushSync,
+} from "@bgub/fig-dom";
 import { act } from "@bgub/fig-dom/test-utils";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -369,3 +374,97 @@ async function toggle(
   const event = toggleEvent("toggle", newState);
   await act(() => popover.dispatchEvent(event));
 }
+
+it("follows committed naming parts and preserves focus outside on dismissal", async () => {
+  function Panel({
+    show = true,
+    custom = false,
+  }: {
+    show?: boolean;
+    custom?: boolean;
+  }) {
+    const popup = usePopover({ defaultOpen: true });
+    return (
+      <>
+        <button mix={popup.trigger()}>Open</button>
+        <div aria-label={custom ? "Custom" : undefined} mix={popup.popover()}>
+          {show && (
+            <>
+              <h2 id="title" mix={popup.title()}>
+                Heading
+              </h2>
+              <p mix={popup.description()}>Help</p>
+            </>
+          )}
+          <input autofocus />
+        </div>
+        <button data-next="">Next</button>
+      </>
+    );
+  }
+  const host = await render(<Panel />);
+  const panel = requiredElement(host, '[role="dialog"]');
+  expect(panel.getAttribute("aria-labelledby")).toBe("title");
+  expect(panel.getAttribute("aria-describedby")).toBe(
+    requiredElement(host, "p").id,
+  );
+  expect(document.activeElement).toBe(requiredElement(host, "input"));
+  await act(() => roots.at(-1)!.render(<Panel custom />));
+  expect(panel.hasAttribute("aria-labelledby")).toBe(false);
+  await act(() => roots.at(-1)!.render(<Panel show={false} />));
+  expect(panel.hasAttribute("aria-describedby")).toBe(false);
+  const trigger = requiredElement(host, "button");
+  await act(() => trigger.focus());
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  const outside = requiredElement(host, "[data-next]");
+  await act(() => outside.focus());
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(outside);
+});
+
+it("leaves focus on the trigger without autofocus and returns it after focus enters", async () => {
+  const host = await render(<Example />);
+  const trigger = requiredElement(host, "button");
+  const panel = requiredElement(host, '[role="dialog"]');
+  trigger.focus();
+  await click(trigger);
+  expect(panel.hidden).toBe(false);
+  expect(document.activeElement).toBe(trigger);
+  await act(() => panel.focus());
+  expect(document.activeElement).toBe(panel);
+  await click(trigger);
+  expect(panel.hidden).toBe(true);
+  expect(document.activeElement).toBe(trigger);
+});
+
+it("returns focus from a portaled descendant when the parent closes", async () => {
+  let close = () => {};
+  function Nested() {
+    const panel = usePopover({ defaultOpen: true });
+    const child = usePopover();
+    close = () => panel.setOpen(false);
+    return (
+      <>
+        <button mix={panel.trigger()}>Panel</button>
+        <div aria-label="Panel" mix={panel.popover()}>
+          <button data-child="" mix={child.trigger()}>
+            Details
+          </button>
+        </div>
+        {createPortal(
+          <div aria-label="Details" mix={child.popover()}>
+            <input autofocus />
+          </div>,
+          document.body,
+        )}
+      </>
+    );
+  }
+  const host = await render(<Nested />);
+  const trigger = requiredElement(host, "button");
+  await click(requiredElement(host, "[data-child]"));
+  expect(document.activeElement).toBe(requiredElement(document.body, "input"));
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  await act(close);
+  expect(document.activeElement).toBe(trigger);
+});

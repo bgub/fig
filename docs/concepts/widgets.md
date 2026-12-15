@@ -2,7 +2,7 @@
 
 Status: exploring; independently versioned npm alpha
 
-`packages/fig-headless` contains Fig's canonical source for accessible, unstyled DOM widgets: [tabs](#tabs), a [radio group](#radio-group), an [accordion](#accordion), a [dialog](#dialog), a [popover](#popover), a [tooltip](#tooltip), a [listbox](#listbox), a [select](#select), a [combobox](#combobox), a [menu](#menu), a [toolbar](#toolbar), a [toast region](#toast-region), a [checkbox](#checkbox-and-switch), a [switch](#checkbox-and-switch), a [field](#field), a [form](#form), and a [number field](#number-field). The package publishes independently to npm under the `alpha` tag, beginning at `0.1.0-alpha.0`, and requires Fig and Fig DOM 2.x. Alpha releases may change APIs and behavior. Applications may also copy and adapt the source from a pinned commit. A widget divides its interface at the same boundary as Fig: components own state and relationships; host mixins attach the resulting behavior to application-owned elements.
+`packages/fig-headless` contains Fig's canonical source for accessible, unstyled DOM widgets: [tabs](#tabs), a [radio group](#radio-group), an [accordion](#accordion), a [dialog](#dialog), a [popover](#popover), a [tooltip](#tooltip), a [listbox](#listbox), a [select](#select), a [combobox](#combobox), a [menu](#menu), a [menubar](#menubar), a [toolbar](#toolbar), a [toast region](#toast-region), a [checkbox](#checkbox-and-switch), a [switch](#checkbox-and-switch), a [field](#field), a [form](#form), and a [number field](#number-field). The package publishes independently to npm under the `alpha` tag, beginning at `0.1.0-alpha.0`, and requires Fig and Fig DOM 2.x. Alpha releases may change APIs and behavior. Applications may also copy and adapt the source from a pinned commit. A widget divides its interface at the same boundary as Fig: components own state and relationships; host mixins attach the resulting behavior to application-owned elements.
 
 ## Stateful Roots And Host Parts
 
@@ -51,7 +51,7 @@ DOM focus movement and typeahead skip hosts matching native `:disabled`, includi
 
 Part descriptors remain ordinary Fig mixins. They run whenever their intrinsic element is created, compose in authored `mix` order, and cannot call hooks, read context, or restructure children. A widget must resolve component state before constructing a descriptor rather than making the descriptor discover that state itself.
 
-Automatically managed label and description references follow the committed part IDs on every update, including caller-supplied IDs that change. Explicitly authored references retain ownership; mixins capture that choice before adding defaults, and binding callbacks use `context.owns()` to honor overrides in the final composed host props. Removing a referenced part clears its automatic reference. A shared reference owner applies these rules to Field, Dialog, Menu, Select, and Combobox; a later `aria-label` removes a generated `aria-labelledby` so the generated reference does not override the authored name. Explicit references are preserved even when their text equals the generated default.
+Automatically managed label and description references follow the committed part IDs on every update, including caller-supplied IDs that change. Explicitly authored references retain ownership; mixins capture that choice before adding defaults, and binding callbacks use `context.owns()` to honor overrides in the final composed host props. Removing a referenced part clears its automatic reference. A shared reference owner applies these rules to Field, Dialog, Popover, Menu, Select, and Combobox; a later `aria-label` removes a generated `aria-labelledby` so the generated reference does not override the authored name. Explicit references are preserved even when their text equals the generated default.
 
 Each widget owns a dedicated source entry with direct named exports for its hook and component, with no root barrel, namespace object, or module side effects. The npm package exports those entries directly, with production artifacts, development diagnostics under the `fig-development` condition, and TypeScript declarations. It has no JSR distribution.
 
@@ -263,14 +263,20 @@ Animate with the platform too, rather than with a view transition: a dialog ente
 
 ## Popover
 
-`usePopover(options)` and the `Popover` child callback provide `open` and `setOpen(open)` plus `trigger()` and `popover()`. The caller renders its own element for each. The generated anchor name is an implementation detail expressed directly on those hosts, not application state.
+`usePopover(options)` and the `Popover` child callback provide `open` and `setOpen(open)` plus `trigger()`, `popover()`, `title()`, and `description()`. The caller renders its own element for each. The generated anchor name is an implementation detail expressed directly on those hosts, not application state.
 
 ```tsx
 const popover = usePopover({ id: "filters-popover" });
 
 <>
   <button mix={popover.trigger()}>Filters</button>
-  <div mix={popover.popover()}>...</div>
+  <div mix={popover.popover()}>
+    <h2 mix={popover.title()}>Filters</h2>
+    <p mix={popover.description()}>Choose what to show.</p>
+    <label>
+      <input autofocus type="checkbox" /> In stock
+    </label>
+  </div>
 </>;
 ```
 
@@ -287,7 +293,9 @@ The trigger also carries `popovertarget` in server HTML, so it opens and closes 
 
 CSS anchor support and nested top-layer positioning vary by browser. A `@supports not (anchor-name: --a)` block can provide static placement, but feature detection alone does not catch native positioning bugs. The demo's real geometry tests run in Chromium, Firefox, and WebKit. Where the popover API itself is missing, widgets fall back to toggling `hidden`, without the top layer or native light dismiss.
 
-Popover is non-modal and keeps native focus behavior. Opening without an authored `autofocus` target leaves focus where the platform put it; interactive content can opt into an initial target with `autofocus`. Closing from inside the popup restores the native previously focused element (normally its trigger), while an intentional move to an outside control is preserved. Tab is not trapped. Supply a role and accessible name appropriate to the content, such as `role="dialog"` and `aria-label="Filters"` for a small interactive panel. The demo uses an autofocus checkbox so opening does not summon a software keyboard. Menu adds its own item-focus policy; Select and Combobox retain DOM focus on their trigger/input. These models must not be replaced with one universal focus policy.
+Popover is a non-modal dialog by default. Its popup receives `role="dialog"` and `tabindex="-1"` unless authored explicitly. Mounted title and description parts supply `aria-labelledby` and `aria-describedby` using their committed ids. Explicit accessible names and references win. Supply an accessible name if you omit the title.
+
+Opening focuses an authored `autofocus` target. Without one, focus stays where the platform placed it, normally on the trigger for keyboard activation. Focus can move between the popup, its trigger, and open child popups. Focus ownership follows the child's registered source even when a portal mounts the child outside the parent. The relationship lasts while both hosts are bound and connected, so native autofocus can enter the child before Fig commits its open state. Moving focus to another control, including by Tab or Shift+Tab, requests dismissal without taking focus back. Dismissal while focus belongs to the popup returns focus to the trigger. Menu owns its own item focus policy. Select and Combobox keep DOM focus on their controls.
 
 Native anchored popups reconcile against the current element’s `:popover-open` state, so replacing a popup host while its widget remains open shows the replacement as well.
 
@@ -317,7 +325,7 @@ The options use Base UI's placement vocabulary, with menu-oriented defaults:
 | `collisionPadding` | `4` | Nonnegative viewport gutter in CSS pixels, capped at half each viewport dimension. |
 | `trackAnchorAnimation` | `false` | Check anchor bounds every animation frame, for continuous transform animations. |
 
-Logical sides and horizontal start/end alignment follow the anchor's text direction in horizontal writing modes. Placement flips to the opposite side if the requested side cannot fit and the opposite has more room. A horizontal popup stacks below or above if neither horizontal side can fit its width. The helper shifts within the viewport and limits oversized content with scrolling. These collision policies are fixed; they are not a configurable middleware system.
+Logical sides and horizontal start/end alignment follow the anchor's text direction in horizontal writing modes. Placement flips to the opposite side if the requested side cannot fit and the opposite has more room. A horizontal popup stacks below or above if neither horizontal side can fit its width. The helper shifts within the viewport and limits the popup box to the available space. These collision policies are fixed; they are not a configurable middleware system.
 
 The popup exposes `data-side` and `data-align` for the resolved placement. When a logical side was requested, horizontal results remain logical (`inline-start`/`inline-end`); a vertical fallback reports `top`/`bottom`. Alignment describes the selected alignment before collision shifting. `data-anchor-hidden` is present when the anchor is fully outside the visible viewport, fully clipped by an ancestor, or has no area. This state does not itself hide or dismiss the popup; consumers can style it with `visibility: hidden`.
 
@@ -334,7 +342,7 @@ The helper publishes pixel-valued `--anchor-width`, `--anchor-height`, `--availa
 }
 ```
 
-Compose the two descriptors after the widget's corresponding parts. After hydration the popup binding owns fixed positioning, insets, margins, box sizing, and overflow. It combines computed authored `max-width`/`max-height` with the available space rather than replacing narrower authored limits. Author width/height and cosmetic styles separately; CSS minimum sizes still take precedence over maximum sizes, so they must permit shrinking if viewport containment is required. Inline author updates and stylesheet constraints are read again on positioning updates. On detach, the helper restores inline styles and placement attributes; newer inline author edits are preserved. Server markup retains authored CSS placement. Native popovers continue to own the top layer, relationships, focus/dismissal semantics, and Escape.
+Compose the two descriptors after the widget's corresponding parts. After hydration the popup binding owns fixed positioning, insets, margins, and box sizing. CSS owns overflow. Native popovers normally scroll oversized content. To keep shadows visible on an outer positioner, set its `overflow: visible` and place `max-height: var(--available-height)` and `overflow: auto` on the inner scrolling surface. It combines computed authored `max-width`/`max-height` with the available space rather than replacing narrower authored limits. Author width/height and cosmetic styles separately; CSS minimum sizes still take precedence over maximum sizes, so they must permit shrinking if viewport containment is required. Inline author updates and stylesheet constraints are read again on positioning updates. On detach, the helper restores inline styles and placement attributes; newer inline author edits are preserved. Server markup retains authored CSS placement. Native popovers continue to own the top layer, relationships, focus/dismissal semantics, and Escape.
 
 While open, the helper observes popup/anchor/ancestor sizes, listens for document capture scroll, window resize, and visual viewport changes, and uses intersection observers to detect anchor movement without a resize and report clipping. Scroll/resize measurements coalesce per animation frame. Measurements preserve popup scroll offsets while temporarily relaxing size constraints. The popup's own scrolling does not reposition itself; nested popup anchors still track their ancestor popup's scrolling. Fully visible stationary anchors do not need continuous polling. Partially clipped anchors use frame-by-frame bounds checks because their visible intersection can remain unchanged while they move; explicit `trackAnchorAnimation` enables these checks regardless of clipping. Only changed bounds cause repositioning during those checks. Closing, hiding the owner, replacing hosts, or unmounting releases observers, listeners, and pending animation frames.
 
@@ -370,7 +378,7 @@ const listbox = useListbox({ defaultValue: ["apple"] });
 
 Selection is array-shaped in both modes: a single-select listbox accepts zero or one value, while `multiple: true` accepts any number. A defined `value` is controlled and `defaultValue` initializes uncontrolled state. Selecting an option reports the next array through `onValueChange(values, details, signal)`; cancellation leaves uncontrolled state unchanged and asks a controlled root to reconcile to its rendered value.
 
-DOM focus stays on the root and options are active descendants. Arrow keys wrap through enabled options, Home and End reach the edges, and typeahead uses either `textValue` or the host's text content. Rerendering the same listbox preserves the current typing session. In single-select mode those movements also select; in multiple mode they only move the highlight, while Enter or Space toggles the highlighted option. Pointer selection follows the same rules. `readOnly` preserves navigation while preventing selection, and `disabled` removes the root from sequential focus.
+DOM focus stays on the root and options are active descendants. Arrow keys wrap through enabled options, Home and End reach the edges, and typeahead uses either `textValue` or the host's text content. Rerendering the same listbox preserves the current typing session. Listbox, Select, and Combobox apply consecutive key events to the latest requested highlight, even before the next render. In single-select mode those movements also select; in multiple mode they only move the highlight, while Enter or Space toggles the highlighted option. Pointer selection follows the same rules. `readOnly` preserves navigation while preventing selection, and `disabled` removes the root from sequential focus.
 
 The application owns option structure, scrolling, grouping, virtualization, and data lifetime. Selection is therefore not pruned merely because an option is currently unmounted; an offscreen virtualized value remains selected until the application changes it. Every active descendant, however, is always a mounted enabled option. Listbox does not submit a form value—an application that needs one can serialize `listbox.values` into its own native input.
 
@@ -393,7 +401,9 @@ const select = useSelect({ defaultValue: "apple", name: "fruit" });
 
 The trigger keeps DOM focus and exposes a listbox active descendant. An explicit popup `aria-label` or `aria-labelledby` overrides its automatic trigger-derived name. Arrow, Home, and End movement wraps and skips disabled options; Enter and Space accept the highlighted option; typeahead works both open and closed and retains its search across selection rerenders. With no explicit default, an uncontrolled single select adopts the first enabled mounted option before paint and repairs a removed selection. If remaining options are all disabled, a removed selection becomes `null`. `readOnly` permits inspection without selection. The hidden input serializes through `getFormValue` and restores the initial uncontrolled selection on form reset. It intentionally does not emulate native constraint validation; applications needing `required` should use native `<select>`.
 
-Select reveals its current highlighted option when opening, and reveals keyboard/typeahead highlights while open, without moving DOM focus off the trigger. Pointer highlighting does not scroll. Select and Combobox defer keyboard scrolling until the current commit's layout hooks, including optional positioning constraints, have finished. Pending work follows committed highlights and is canceled on close, replacement commits, or unmount, so stale work cannot scroll a hidden popup.
+An explicit `defaultValue: null` leaves an uncontrolled single select empty. The trigger exposes `data-placeholder` for an empty selection in either mode. Root disability and live trigger disability, including a disabled fieldset, disable every associated hidden input. An authored disabled input remains disabled when the trigger is enabled.
+
+Moving focus outside both trigger and popup dismisses Select. Reopening starts at the selected value (the first selection in multiple mode) or the first enabled option. An opening navigation key still moves from that starting selection. Select reveals its current highlighted option when opening, and reveals keyboard/typeahead highlights while open, without moving DOM focus off the trigger. Pointer highlighting does not scroll. Select and Combobox defer keyboard scrolling until the current commit's layout hooks, including optional positioning constraints, have finished. Pending work follows committed highlights and is canceled on close, replacement commits, or unmount, so stale work cannot scroll a hidden popup.
 
 ## Combobox
 
@@ -416,7 +426,7 @@ const matches = fruits.filter((fruit) =>
 </>;
 ```
 
-In single-selection mode, typing reports `onInputValueChange`, clears any selected identity, and opens the popup. Arrow keys highlight enabled options without moving DOM focus; Enter selects one, writes its `textValue` or text content to uncontrolled input state, and closes. Pointer selection prevents the popup from stealing input focus. The optional hidden input submits the selected identity through `getFormValue`; uncommitted text has no submitted selected value. Native form reset restores both initial states, including when only the visible input is mounted. The popup inherits the input’s label sources unless explicitly named; it must not derive its name from the input’s current typed value. `readOnly` preserves inspection but refuses edits and selection.
+In single-selection mode, typing reports `onInputValueChange`, clears any selected identity, and opens the popup. Home and End retain native caret movement unless `navigateEdges: true` enables list navigation. Arrow keys highlight enabled options without moving DOM focus; Enter selects one, writes its `textValue` or text content to uncontrolled input state, and closes. Pointer selection prevents the popup from stealing input focus. The optional hidden input submits the selected identity through `getFormValue`; uncommitted text has no submitted selected value. Native form reset restores both initial states, including when only the visible input is mounted. The popup inherits the input’s label sources unless explicitly named; it must not derive its name from the input’s current typed value. `readOnly` preserves inspection but refuses edits and selection.
 
 ### Multiple selection in Select and Combobox
 
@@ -444,9 +454,11 @@ This is the first widget assembled from another. `menu()` and `trigger()` layer 
 
 Focus is what the menu genuinely owns. `showPopover()` deliberately leaves focus where it was, unlike `showModal()`, so the menu moves it to the first item when opened with Enter or ArrowDown, to the last with ArrowUp, and returns it to the trigger when the menu closes with focus still inside. Initially open menus also focus their first item. Empty menus focus their container; when asynchronous items arrive, navigation can enter the list without reopening it. IME composition keys, including the legacy key code 229 used by some browsers, do not open or activate menus. Items are never tab stops: focus moves between them directly, and Tab closes the whole menu tree rather than walking it.
 
-Arrow keys move and wrap, Home and End jump, and printable keys without Alt, Control, or Meta are offered to typeahead (outside IME composition): successive keystrokes extend the search until a pause resets it, while a repeated single character steps through the items starting with it. Typeahead only handles items owned by that menu, so a nested menu cannot move focus into its ancestor. Disabled items stay focusable so a locked action is still discoverable, and they refuse activation.
+Arrow keys move and wrap, Home and End jump, and printable keys without Alt, Control, or Meta are offered to typeahead (outside IME composition): successive keystrokes extend the search until a pause resets it, while a repeated single character steps through the items starting with it. Typeahead only handles items owned by that menu, so a nested menu cannot move focus into its ancestor. By default, ARIA-disabled items remain keyboard-focusable for discovery and refuse activation. With `skipDisabled: true`, entry, arrows, Home, End, and typeahead skip them. Context Menu uses this policy.
 
-Choosing an item reports through `onSelect` before the menu closes, and a handler calling `details.cancel()` keeps it open — useful for an item that toggles.
+The focused enabled item exposes `data-highlighted`. Hovering another item leaves DOM focus and keyboard activation on the focused item, even when hover opens a submenu. Applications can style `:hover` independently or opt into moving focus on hover in a wrapper.
+
+Each of `item`, `checkboxItem`, and `radioItem` accepts an optional `onSelect(value, details, signal)`. The committed item binding supplies the current handler and its lifetime signal, which aborts on removal. The item handler runs first. Unless it calls `details.cancel()`, the root receives the same value and details with its own stable event signal. Cancellation at either level keeps the menu open and prevents ancestor dismissal.
 
 Action items close by default and accept `closeOnSelect: false`. Checkbox and radio items expose `menuitemcheckbox` or `menuitemradio` with `aria-checked`, stay open by default, and accept controlled `checked` state. `details.kind` distinguishes the three selectable kinds. Selecting an already checked radio is a no-op.
 
@@ -472,6 +484,29 @@ Keyboard focus alone does not open a submenu. The inline-end arrow opens and foc
 Hover timers are shared privately with Tooltip. Cancellation releases both the timer and its abort listener; disabling cancels opening intent without restarting or discarding a pending tooltip close. Submenu pointer travel has a separate private helper so flat menus and tooltips do not bundle corridor geometry. While crossing between a submenu trigger and popup, mouse movement inside the triangle toward the destination keeps the child open. The triangle uses the destination's actual bounding box, including CSS placement flips and either axis. Leaving the corridor resumes the configured close delay; stopping in the gap closes after at least 300ms of inactivity. The document pointer listener exists only during travel and is removed on arrival, cancellation, or expiry. This measures intent, not placement: CSS still owns positioning and no scroll or resize observer is installed.
 
 Menu focus ownership is a private helper shared by flat, nested, and context menus. It runs initial focus once per committed opening and returns focus only while the menu owns it, including focus lost to the body during native dismissal and a focused item in a separately mounted child. The widget supplies the initial target; the helper does not enumerate tabbables or trap focus. Native dialogs retain platform focus handling, and active-descendant widgets retain focus on their controls.
+
+## Menubar
+
+`useMenubar()` and `Menubar` are exported from `@bgub/fig-headless/menu`. Place the menu triggers and their menus under the named `root()`. Each `bar.trigger(menu)` includes that menu's trigger behavior. The menu keeps its usual items, submenus and selection callbacks.
+
+```tsx
+const bar = useMenubar();
+const file = useMenu();
+const edit = useMenu();
+
+<div aria-label="Editor" mix={bar.root()}>
+  <button mix={bar.trigger(file)}>File</button>
+  <div mix={file.menu()}>
+    <button mix={file.item("new")}>New</button>
+  </div>
+  <button mix={bar.trigger(edit)}>Edit</button>
+  <div mix={edit.menu()}>
+    <button mix={edit.item("undo")}>Undo</button>
+  </div>
+</div>;
+```
+
+The root has role `menubar`. Its `menuitem` buttons advertise `aria-haspopup="menu"` and `aria-expanded`. One enabled trigger participates in sequential focus after hydration. Left and Right wrap in the bar's text direction. While a menu is open, moving horizontally from a trigger or menu item switches the open menu and enters its first item. Submenu keys take precedence, so the inline-start arrow closes a child first. Hover switches an open menu and leaves a closed bar closed. Escape and outside presses use native popover dismissal. Tab dismisses the menu tree and continues sequential focus.
 
 ## Toolbar
 
@@ -551,7 +586,7 @@ const field = useField({ invalid: errors.length > 0 });
 
 Only the committed DOM knows which parts a caller actually rendered. A description that is not there is not referenced, and mounted errors join `aria-describedby` only while `invalid` is true. Caller-authored references stay first, followed by every description and then every active error in render order. Pass a stable key to `description(key)` or `error(key)` when rendering more than one so each message receives a stable unique id. `aria-invalid`, `required`, and `disabled` reach the control from one place, and `control()` applies to whatever the caller uses as the control, including another widget's part.
 
-Field checks native constraints on a participating native control (`input`, `textarea`, or `select`) before calling `validate(value, control, signal)`. Custom controls such as multi-Select or Combobox triggers validate through form-wide `validate(data, signal)` or caller-supplied `invalid`. Return a message or `null`, synchronously or asynchronously. The default `validationMode` is `"onSubmit"`. Use `"onChange"` for input events or `"onBlur"` for focus loss. An edit supersedes pending validation; a validation superseded by a newer validation (such as blurring during submit) resolves to the newer check's result rather than failing. Starting an async re-check keeps any existing error message and `aria-describedby` reference visible until the new check settles; passing sync checks, reset, and `clearValidation()` clear immediately. Caller-supplied `invalid` remains authoritative. The application renders `validationMessage` and can observe `validating`.
+Field checks native constraints on a participating native control (`input`, `textarea`, or `select`) before calling `validate(value, control, signal)`. Custom controls such as multi-Select or Combobox triggers validate through form-wide `validate(data, signal)` or caller-supplied `invalid`. Return a message or `null`, synchronously or asynchronously. The default `validationMode` is `"onSubmit"`. Use `"onChange"` for input events or `"onBlur"` for focus loss. An edit supersedes pending validation; a validation superseded by a newer validation (such as blurring during submit) resolves to the newer check's result rather than failing. Starting an async re-check keeps any existing error message and `aria-describedby` reference visible until the new check settles; passing sync checks, reset, and `clearValidation()` clear immediately. Caller-supplied `invalid` remains authoritative. An invalid field forces `aria-invalid="true"`. A valid field preserves any `aria-invalid` supplied by the host or an earlier mixin. The application renders `validationMessage` and can observe `validating`.
 
 ## Form
 
@@ -561,7 +596,11 @@ A Select or Combobox control's parts (`trigger`/`input` and `hiddenInput`) shoul
 
 ## Number Field
 
-`useNumberField` and `NumberField` expose a controlled or uncontrolled `number | null` value. Empty input maps to `null`. The `input()` part uses a native `<input type="number">` for parsing, arrow keys, constraint validation, and serialization; it stays within native number-input scope and does not add hold-to-repeat stepping or automatic clamp-on-blur (out-of-range edits surface through native constraint validation). Host `name`, `min`, `max`, and `step` props take precedence over root options, matching other Fig Headless controls. The `increment()` and `decrement()` buttons use native stepping with `min`, `max`, and `step` (default 1); at `min` or `max` bounds they expose `aria-disabled="true"` and ignore activation so stepping to a bound preserves focus, while locked or `step="any"` inputs disable them natively. Uncontrolled values return to their initial value on form reset. Compose `field.control()` with `input()` for labels and validation.
+`useNumberField` and `NumberField` expose a controlled or uncontrolled `number | null` value. Empty input maps to `null`. The `input()` part uses a native `<input type="number">` for parsing, arrow keys, constraint validation, and serialization. Host `name`, `min`, `max`, and `step` props take precedence over root options. During typing the field reports numeric edits immediately and preserves incomplete native `badInput` text for correction or validation.
+
+Focusing and leaving an unedited input preserves its value and native validity without calling `onValueChange`. On native change or blur, numeric edits round to the nearest step (default 1), with ties toward the larger value. The HTML step base is the finite minimum, then the finite default from the input’s `value` attribute, then zero. The result clamps to the bounds. `step: "any"` or `snapOnStep: false` disables rounding. `allowOutOfRange: true` disables clamping. Set both opt-outs to keep out-of-range and off-step edits for native validation. Normalization that changes the number follows the usual cancelable input path. Blur also canonicalizes equivalent text such as `1.00` without emitting another input.
+
+Page Up and Page Down add or subtract `largeStep` (default ten steps) within bounds. Home and End move to the corresponding finite bound. The `increment()` and `decrement()` buttons use native stepping. Holding a primary pointer repeats after 400 ms and every 60 ms thereafter. Release, pointer cancellation, leaving the button, blur, disability, or removal stops repetition. At a bound, the corresponding button exposes `aria-disabled="true"` and retains focus. Locked or `step="any"` inputs disable stepping buttons natively. Uncontrolled values return to their initial value on form reset. Compose `field.control()` with `input()` for labels and validation.
 
 ## Development Diagnostics
 
@@ -637,7 +676,7 @@ const command = useCommand({
 
 Item values must be unique and non-null. Stable values preserve highlighted identity when callers replace item data. Default filtering is case-insensitive substring matching over labels and keywords; it trims the search query and preserves caller order. `filter: false` accepts externally filtered results; a predicate provides custom matching. Keep item arrays stable between edits to reuse the search index and avoid refiltering on highlight-only renders. This is not a virtualized collection.
 
-`inputValue`/`defaultInputValue` and `onInputValueChange` control the search query. Canceled edits restore the prior query. Form reset restores `defaultInputValue` for an uncontrolled query or reasserts the controlled query. `items`, `inputValue`, and `empty` are readable state. `group(label)` labels groups and hides groups with no matches; `emptyMessage()` exposes an empty-results status. Render only the returned items and place empty results outside the listbox. Disabled results remain visible but cannot invoke actions. Commands never store a selection or replace the query with an action label, so invoking the same command repeatedly works. Applications own action effects and whether a surrounding Dialog closes. `onAction` receives the selected item, native-event details, and an abort signal.
+`inputValue`/`defaultInputValue` and `onInputValueChange` control the search query. Canceled edits restore the prior query. Form reset restores `defaultInputValue` for an uncontrolled query or reasserts the controlled query. `items`, `inputValue`, and `empty` are readable state. `group(label)` labels groups and hides groups with no matches; `emptyMessage()` exposes an empty-results status. Render the returned items or keep static rows mounted with `item(item)`. Nonmatching static rows are hidden and unregistered, so pointer movement, keyboard navigation, and activation ignore them. Home and End move to the first and last enabled visible matches. Place empty results outside the listbox. Disabled results remain visible but cannot invoke actions. Commands never store a selection or replace the query with an action label, so invoking the same command repeatedly works. Applications own action effects and whether a surrounding Dialog closes. `onAction` receives the selected item, native-event details, and an abort signal.
 
 ## Context Menu
 
@@ -654,7 +693,7 @@ const menu = useContextMenu({ onSelect: (value) => runCommand(value) });
 </>;
 ```
 
-The trigger is keyboard reachable by default. Right-click opens at the pointer. When a browser fires `contextmenu` during a secondary or Control-click mouse or pen press, the widget prevents the native menu immediately and opens after the matching release settles. Pointer cancellation or window blur discards the request. This prevents the opening gesture from light-dismissing the popup, including when repositioning an already-open menu. ContextMenu and Shift+F10 open at the trigger edge. Normal clicks retain their native behavior. Root `disabled`, live native host disability (including a disabled fieldset), and an earlier event handler's `preventDefault()` suppress opening. Open-change callbacks receive the invoking native event and may cancel. Opening focuses the first menu item; existing Menu semantics handle selection, submenus, closing, and focus return. Touch uses the browser's native context-menu event; no custom long-press gesture or drag recognizer is installed.
+The trigger is keyboard reachable by default. Right-click opens at the pointer. When a browser fires `contextmenu` during a secondary or Control-click mouse or pen press, the widget prevents the native menu immediately and opens after the matching release settles. Pointer cancellation or window blur discards the request. This prevents the opening gesture from light-dismissing the popup, including when repositioning an already-open menu. ContextMenu and Shift+F10 open at the trigger edge. Normal clicks retain their native behavior. Root `disabled`, live native host disability (including a disabled fieldset), and an earlier event handler's `preventDefault()` suppress opening. Open-change callbacks receive the invoking native event and may cancel. Opening focuses the first enabled menu item. Context Menu skips disabled items during keyboard navigation. Menu semantics handle selection, submenus, closing, and focus return. Touch uses the browser's native context-menu event; no custom long-press gesture or drag recognizer is installed.
 
 Point positioning respects text direction and visual viewport bounds, including resize and scrolling. The popup gets viewport-constrained size and scrolling while open. Layout listeners and observers exist only while open, scheduled measurements coalesce per animation frame, and replacing an open host transfers positioning to the new host. The trigger also supplies the native popover source without becoming a CSS anchor, preserving the parent popup when the context menu is mounted elsewhere. Ordinary menus do not import this positioning code.
 

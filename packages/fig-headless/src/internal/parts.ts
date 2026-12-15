@@ -67,8 +67,8 @@ export function setIdReference(
   name: string,
   id: string | undefined,
 ): void {
-  if (id === undefined || id === "") node.removeAttribute(name);
-  else node.setAttribute(name, id);
+  if (id) node.setAttribute(name, id);
+  else node.removeAttribute(name);
 }
 
 export function sameValue(left: unknown, right: unknown): boolean {

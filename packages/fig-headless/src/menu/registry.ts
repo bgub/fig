@@ -1,9 +1,11 @@
+import type { MenuSelectHandler } from "./menu.tsx";
 import type { PartReference } from "../internal/part-reference.ts";
 import { createComposite, isNativeEnabled } from "../internal/composite.ts";
 
 export type MenuItemKind = "checkbox" | "item" | "radio" | "submenu";
 
 export interface MenuItemConfig {
+  readonly onSelect?: MenuSelectHandler;
   readonly checked: boolean | undefined;
   readonly closeOnSelect: boolean;
   readonly disabled: boolean;
@@ -13,6 +15,7 @@ export interface MenuItemConfig {
 
 export interface MenuItemRegistration extends MenuItemConfig {
   readonly node: HTMLElement;
+  readonly signal: AbortSignal;
 }
 
 export type MenuRegistry = ReturnType<typeof createMenuRegistry>;
@@ -28,12 +31,20 @@ export function createMenuRegistry() {
   let typeahead = "";
   let typeaheadTimer: ReturnType<typeof setTimeout> | undefined;
 
+  function items(skipDisabled?: boolean) {
+    return composite
+      .items()
+      .filter(
+        (item) => isNativeEnabled(item) && !(skipDisabled && item.disabled),
+      );
+  }
+
   function bindMenuItem(
     node: HTMLElement,
     signal: AbortSignal,
     config: MenuItemConfig,
   ): void {
-    composite.bindEntry(node, signal, { ...config, node });
+    composite.bindEntry(node, signal, { ...config, node, signal });
   }
 
   function bindMenu(
@@ -50,7 +61,10 @@ export function createMenuRegistry() {
    * Successive keystrokes extend the search until the pause resets it, and a
    * repeated single character steps through items starting with it.
    */
-  function focusByTypeahead(key: string): MenuItemRegistration | undefined {
+  function focusByTypeahead(
+    key: string,
+    skipDisabled?: boolean,
+  ): MenuItemRegistration | undefined {
     if (key.length !== 1 || key === " ") return undefined;
     if (typeaheadTimer !== undefined) clearTimeout(typeaheadTimer);
     typeaheadTimer = setTimeout(() => {
@@ -60,7 +74,7 @@ export function createMenuRegistry() {
     const repeat = typeahead.length === 1 && typeahead === normalized;
     typeahead = repeat ? typeahead : typeahead + normalized;
 
-    const ordered = composite.items().filter(isNativeEnabled);
+    const ordered = items(skipDisabled);
     const active = ordered.findIndex(
       (entry) => entry.node === entry.node.ownerDocument.activeElement,
     );
@@ -81,7 +95,7 @@ export function createMenuRegistry() {
     bindMenuItem,
     containerNode: composite.containerNode,
     focusByTypeahead,
-    items: composite.items,
+    items,
     menuItemAt: composite.itemAt,
     moveFocus: composite.moveFocus,
     syncLabel: (node: HTMLElement, id: string | undefined) =>
