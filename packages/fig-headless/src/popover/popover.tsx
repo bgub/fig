@@ -2,18 +2,17 @@ import {
   type FigNode,
   type MixinDescriptor,
   useBeforePaint,
-  useId,
+  createMixin,
   useMemo,
 } from "@bgub/fig";
 import type {
   OpenChangeDetails,
   OpenChangeHandler,
 } from "../internal/open-state.ts";
-import { usePopupState } from "../internal/popup-state.ts";
-import { createAnchoredPopup } from "../internal/anchored-popup.ts";
-import { useRegistrationReconcile } from "../internal/reconcile.ts";
-import { popoverMixin, popoverTriggerMixin } from "./parts.ts";
-import { registerPopoverSource } from "./registry.ts";
+import { bindPart } from "../internal/parts.ts";
+import { createPartReference } from "../internal/part-reference.ts";
+import { createPartSlot } from "../internal/registration.ts";
+import { usePopupParts } from "./registry.ts";
 
 export type PopoverOpenChangeDetails = OpenChangeDetails;
 
@@ -34,47 +33,82 @@ export interface PopoverParts {
   /** Opens or closes without an activation event. */
   setOpen(open: boolean): void;
   trigger(): MixinDescriptor;
+  title(): MixinDescriptor;
+  description(): MixinDescriptor;
 }
 
 export interface PopoverProps extends PopoverOptions {
   children: (popover: PopoverParts) => FigNode;
 }
 
-/**
- * Coordinates one popover around the native popover API, which owns the top
- * layer, light dismiss, and Escape, and around CSS anchor positioning, which
- * owns placement. The widget owns open state and the wiring between the two
- * elements, and measures nothing.
- */
+type Slot = ReturnType<typeof createPartSlot>;
+const textPart = /* @__PURE__ */ createMixin(
+  (context, slot: Slot, id: string) => ({
+    id: context.props.id ?? id,
+    bind: bindPart(context, slot, slot.bind),
+  }),
+);
+
+interface DialogState {
+  title: Slot;
+  description: Slot;
+  sync?: (node: HTMLElement) => void;
+  focused?: HTMLElement | null;
+}
+
+const dialog = /* @__PURE__ */ createMixin(
+  (context, state: DialogState, popup: MixinDescriptor) => {
+    const title = createPartReference(context, "aria-labelledby");
+    const description = createPartReference(context, "aria-describedby");
+    return {
+      mix: popup,
+      ...title.props,
+      ...description.props,
+      role: context.props.role ?? "dialog",
+      tabindex: context.props.tabindex ?? -1,
+      bind: bindPart(context, state, () => {
+        state.sync = (node) => {
+          title.sync(node, state.title.node()?.id);
+          description.sync(node, state.description.node()?.id);
+        };
+      }),
+    };
+  },
+);
+
 export function usePopover(options: PopoverOptions = {}): PopoverParts {
-  const requestReconcile = useRegistrationReconcile();
-  const registry = useMemo(
-    () => createAnchoredPopup(requestReconcile, "popover"),
+  const { open, setOpen, trigger, popover, popoverId, registry, reconcile } =
+    usePopupParts(options, true);
+  const state = useMemo<DialogState>(
+    () => ({
+      title: createPartSlot(reconcile),
+      description: createPartSlot(reconcile),
+    }),
     [],
   );
-  const { getOpen, open, requestOpen, setOpen, nativeToggle } = usePopupState({
-    ...options,
-    requestReconcile,
-  });
-
-  const id = useId();
-  const anchorName = `--fig-popover-${id.replaceAll(/[^\w-]/g, "-")}`;
-  const popoverId = options.id ?? `${id}-popover`;
-
   useBeforePaint(() => {
-    registry.sync(getOpen(), anchorName);
+    const node = registry.popup();
+    if (node) state.sync?.(node);
+    if (open && node && node !== state.focused) {
+      (node.querySelector<HTMLElement>("[autofocus]") ?? node).focus();
+    } else if (!open && state.focused) {
+      const doc = state.focused.ownerDocument;
+      if (
+        doc.activeElement === doc.body ||
+        state.focused.contains(doc.activeElement)
+      )
+        registry.anchor()?.focus();
+    }
+    state.focused = open ? node : undefined;
   });
-
-  const state = { open, popoverId, registry, requestOpen, nativeToggle };
-
-  const parts: PopoverParts = {
+  return {
     open,
-    popover: () => popoverMixin(state),
     setOpen,
-    trigger: () => popoverTriggerMixin(state),
+    trigger,
+    popover: () => dialog(state, popover()),
+    title: () => textPart(state.title, popoverId + "-title"),
+    description: () => textPart(state.description, popoverId + "-description"),
   };
-  registerPopoverSource(parts, registry.bindSource);
-  return parts;
 }
 
 /**

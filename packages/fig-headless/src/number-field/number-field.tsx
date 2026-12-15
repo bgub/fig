@@ -4,7 +4,6 @@ import {
   type MixinDescriptor,
   useBeforePaint,
   useMemo,
-  useStableEvent,
   useState,
 } from "@bgub/fig";
 import { on } from "@bgub/fig-dom";
@@ -12,7 +11,7 @@ import {
   type ChangeDetails,
   createChangeDetails,
 } from "../internal/changes.ts";
-import { useControllableValue } from "../internal/controllable-value.ts";
+import { useValueOwner } from "../internal/controllable-value.ts";
 import { assertControlLabel, expectHost } from "../internal/diagnostics.ts";
 import { createFormReset } from "../internal/form-reset.ts";
 import { bindPart } from "../internal/parts.ts";
@@ -29,6 +28,9 @@ export interface NumberFieldOptions {
   min?: number;
   max?: number;
   step?: number | "any";
+  largeStep?: number;
+  allowOutOfRange?: boolean;
+  snapOnStep?: boolean;
   disabled?: boolean;
   readOnly?: boolean;
   required?: boolean;
@@ -56,14 +58,8 @@ interface InputState {
   readonly initialValue: number | null;
   readonly bind: (node: HTMLElement, signal: AbortSignal) => void;
   readonly edit: (event: Event) => void;
-  readonly blur: (event: Event) => void;
-}
-
-interface HostConstraints {
-  readonly locked: boolean;
-  readonly anyStep: boolean;
-  readonly min: number | undefined;
-  readonly max: number | undefined;
+  readonly commit: (event: Event) => void;
+  readonly keydown: (event: KeyboardEvent) => void;
 }
 
 const numberInput = /* @__PURE__ */ createMixin(
@@ -81,103 +77,122 @@ const numberInput = /* @__PURE__ */ createMixin(
       readonly: options.readOnly || context.props.readonly,
       disabled: options.disabled || context.props.disabled,
       defaultValue: state.initialValue ?? "",
-      mix: [on("input", state.edit), on("blur", state.blur)],
+      mix: [
+        on("input", state.edit),
+        on("change", state.commit),
+        on("blur", state.commit, { capture: true }),
+        on("keydown", state.keydown),
+      ],
     };
   },
 );
 
-interface StepButtonOptions {
-  readonly disabled: boolean;
-  readonly atBound: boolean;
-  readonly step: (event: Event) => void;
+function stepEvents(step: () => void) {
+  let timer: ReturnType<typeof setTimeout>;
+  let repeated = false;
+  const stop = () => clearTimeout(timer);
+  return [
+    on("click", (event) => {
+      if (!event.defaultPrevented && (!repeated || !event.detail)) step();
+      repeated = false;
+    }),
+    on("pointerdown", (event, signal) => {
+      if (event.defaultPrevented || event.button !== 0) return;
+      stop();
+      repeated = false;
+      const button = event.currentTarget as HTMLButtonElement;
+      function repeat() {
+        if (button.matches(":disabled")) return;
+        repeated = true;
+        timer = setTimeout(repeat, 60);
+        step();
+      }
+      timer = setTimeout(repeat, 400);
+      signal.addEventListener("abort", stop, { once: true });
+    }),
+    on("pointerup", stop),
+    on("pointerleave", stop),
+    on("pointercancel", stop),
+    on("blur", stop),
+  ];
 }
 
 const stepButton = /* @__PURE__ */ createMixin(
-  (context, options: StepButtonOptions) => {
+  (
+    context,
+    events: ReturnType<typeof stepEvents>,
+    locked: boolean,
+    atBound: boolean,
+  ) => {
     if (__DEV__) expectHost(context, "number field step button", "button");
-    const nativeDisabled = options.disabled || context.props.disabled === true;
-    const blocked = nativeDisabled || options.atBound;
+    const disabled = locked || context.props.disabled;
     return {
       type: "button",
-      disabled: nativeDisabled ? true : context.props.disabled,
+      disabled,
       "aria-disabled":
-        !nativeDisabled && options.atBound
-          ? "true"
-          : context.props["aria-disabled"],
-      "data-disabled": blocked ? "" : undefined,
-      mix: on("click", (event) => {
-        if (nativeDisabled) {
-          event.preventDefault();
-          return;
-        }
-        if (!event.defaultPrevented) options.step(event);
-      }),
+        !disabled && atBound ? "true" : context.props["aria-disabled"],
+      "data-disabled": disabled || atBound ? "" : undefined,
+      mix: disabled ? undefined : events,
     };
   },
 );
 
-function finite(value: number | null | undefined) {
-  return value != null && Number.isFinite(value)
-    ? value === 0
-      ? 0
-      : value
-    : null;
+function finite(value?: number | null) {
+  return Number.isFinite(value) ? value || 0 : null;
 }
 
-function parseBound(raw: string): number | undefined {
-  return raw === "" ? undefined : (finite(Number(raw)) ?? undefined);
+function bounds(
+  min?: number,
+  max?: number,
+  step?: number | string,
+  locked?: boolean,
+) {
+  return {
+    min: finite(min) ?? -Infinity,
+    max: finite(max) ?? Infinity,
+    disabled: !!locked || String(step).toLowerCase() === "any",
+  };
 }
 
-function isAnyStep(step: number | string | undefined): boolean {
-  return typeof step === "string" && step.toLowerCase() === "any";
+function locked(node: HTMLInputElement) {
+  return node.readOnly || node.matches(":disabled");
 }
 
-function writeValue(node: HTMLInputElement, value: number | null): void {
-  const next = value === null ? "" : String(value);
+function writeValue(node: HTMLInputElement, value: number | null) {
+  const next = String(value ?? "");
   if (node.value !== next || node.validity.badInput) node.value = next;
 }
 
-function domMatches(node: HTMLInputElement, value: number | null): boolean {
-  return (
-    !node.validity.badInput &&
-    (node.value === "" ? value === null : finite(node.valueAsNumber) === value)
-  );
-}
-
-function readHostConstraints(node: HTMLInputElement): HostConstraints {
-  return {
-    locked: node.readOnly || node.matches(":disabled"),
-    anyStep: isAnyStep(node.step),
-    min: parseBound(node.min),
-    max: parseBound(node.max),
-  };
+function change(node: HTMLInputElement, next: number) {
+  if (!Number.isFinite(next) || next === node.valueAsNumber) return;
+  node.valueAsNumber = next;
+  node.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
 export function useNumberField(
   options: NumberFieldOptions = {},
 ): NumberFieldParts {
   const reconcile = useRegistrationReconcile();
-  const owner = useControllableValue({
+  const owner = useValueOwner({
     value: options.value === undefined ? undefined : finite(options.value),
     defaultValue: finite(options.defaultValue),
     onChange: options.onValueChange,
     reconcile,
   });
   const value = owner.value;
-  const initialValue = useMemo(() => value, []);
-  const [host, setHost] = useState<HostConstraints | null>(null);
-  const locked =
-    options.disabled === true ||
-    options.readOnly === true ||
-    (host?.locked ?? false);
-  const anyStep = host !== null ? host.anyStep : isAnyStep(options.step);
-  const min = host !== null ? host.min : (finite(options.min) ?? undefined);
-  const max = host !== null ? host.max : (finite(options.max) ?? undefined);
-  const stepDisabled = locked || anyStep;
+
+  const [host, setHost] = useState(() =>
+    bounds(
+      options.min,
+      options.max,
+      options.step,
+      options.disabled || options.readOnly,
+    ),
+  );
   const tracker = useMemo(
     () => ({
+      initialValue: value,
       editToken: 0,
-      forceSync: false,
       lastEdited: undefined as number | null | undefined,
       node: null as HTMLInputElement | null,
       value,
@@ -189,7 +204,7 @@ export function useNumberField(
     () =>
       createFormReset(
         () => {
-          tracker.forceSync = true;
+          tracker.node = null;
           tracker.lastEdited = undefined;
           owner.reset();
         },
@@ -207,125 +222,153 @@ export function useNumberField(
     },
     [],
   );
+  const inputNode = () => input.node() as HTMLInputElement | null;
   useBeforePaint(() => {
-    const raw = input.node();
-    const node = raw instanceof HTMLInputElement ? raw : null;
+    const node = inputNode();
     if (node) {
       if (__DEV__) assertControlLabel(node);
-      const synced = options.value === undefined ? owner.current() : value;
-      const changed = !Object.is(tracker.value, synced);
-      const externalChange = changed && !Object.is(tracker.lastEdited, synced);
-      const replaced = tracker.node !== null && tracker.node !== node;
-      const focused = node.ownerDocument.activeElement === node;
+      const synced = owner.current();
+      const external =
+        tracker.value !== synced && tracker.lastEdited !== synced;
       if (
-        tracker.forceSync ||
-        replaced ||
-        ((externalChange || !node.validity.badInput) &&
-          (!focused || !domMatches(node, synced)))
-      ) {
+        tracker.node !== node ||
+        external ||
+        (!node.validity.badInput &&
+          (node.ownerDocument.activeElement !== node ||
+            finite(node.valueAsNumber) !== synced))
+      )
         writeValue(node, synced);
-      }
       tracker.value = synced;
-      tracker.forceSync = false;
       tracker.lastEdited = undefined;
-      const nextHost = readHostConstraints(node);
+      const next = bounds(
+        parseFloat(node.min),
+        parseFloat(node.max),
+        node.step,
+        locked(node),
+      );
       if (
-        nextHost.locked !== locked ||
-        nextHost.anyStep !== anyStep ||
-        nextHost.min !== min ||
-        nextHost.max !== max
-      ) {
-        setHost(nextHost);
-      }
-    } else if (host !== null) {
-      setHost(null);
+        next.disabled !== host.disabled ||
+        next.min !== host.min ||
+        next.max !== host.max
+      )
+        setHost(next);
     }
     tracker.node = node;
   });
-  const edit = useStableEvent((event: Event) => {
-    const node = event.currentTarget;
-    if (!(node instanceof HTMLInputElement)) return;
+
+  const edit = (event: Event) => {
+    const node = event.currentTarget as HTMLInputElement;
     reset.flush(false);
-    if (event.defaultPrevented || node.readOnly || node.matches(":disabled")) {
-      writeValue(node, owner.current());
-      return;
-    }
-    if (node.validity.badInput) {
-      tracker.editToken++;
-      tracker.forceSync = false;
-      tracker.lastEdited = owner.current();
-      return;
-    }
-    const next = node.value === "" ? null : finite(node.valueAsNumber);
-    if (owner.request(() => next, createChangeDetails(event, node))) {
-      tracker.editToken++;
-      tracker.forceSync = false;
-      tracker.lastEdited = next;
-    } else {
-      writeValue(node, owner.current());
-    }
-  });
-  const blur = useStableEvent((event: Event) => {
-    const node = event.currentTarget;
-    if (!(node instanceof HTMLInputElement) || node.validity.badInput) return;
-    writeValue(node, owner.current());
-  });
-  const step = useStableEvent((direction: number, event: Event) => {
-    const node = input.node();
+    const bad = node.validity.badInput;
+    const next = bad ? owner.current() : finite(node.valueAsNumber);
     if (
-      !(node instanceof HTMLInputElement) ||
-      node.readOnly ||
-      node.matches(":disabled") ||
-      isAnyStep(node.step)
+      event.defaultPrevented ||
+      locked(node) ||
+      (!bad && !owner.change(next, createChangeDetails(event, node)))
+    ) {
+      writeValue(node, owner.current());
+      return;
+    }
+    tracker.editToken++;
+    tracker.lastEdited = next;
+  };
+
+  const commit = (event: Event) => {
+    const node = event.currentTarget as HTMLInputElement;
+    if (node.validity.badInput || locked(node)) return;
+    let next = owner.current();
+    if (next !== null) {
+      const step = Number(node.step);
+      if (options.snapOnStep !== false && step > 0) {
+        const base = finite(host.min) ?? 0;
+        const units = Number(((next - base) / step).toPrecision(15));
+        next = Number((base + Math.round(units) * step).toPrecision(15));
+      }
+      if (!options.allowOutOfRange)
+        next = Math.max(host.min, Math.min(host.max, next));
+      change(node, next);
+    }
+    if (event.type === "blur") writeValue(node, owner.current());
+  };
+  const keydown = (event: KeyboardEvent) => {
+    const node = event.currentTarget as HTMLInputElement;
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      locked(node)
     )
       return;
-    reset.flush();
-    const current = node.valueAsNumber;
-    if (
-      direction > 0
-        ? node.max !== "" && current >= Number(node.max)
-        : node.min !== "" && current <= Number(node.min)
-    ) {
-      event.preventDefault();
-      return;
-    }
-    const previous = node.value;
-    // Native stepping handles decimal precision, step base and range limits.
-    if (direction < 0) node.stepDown(-direction);
-    else node.stepUp(direction);
-    if (node.value !== previous)
-      node.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  const setValue = useStableEvent((next: number | null) => {
+    const { key } = event;
+    const large = options.largeStep ?? Number(node.step) * 10;
+    const next =
+      key === "Home"
+        ? host.min
+        : key === "End"
+          ? host.max
+          : key === "PageUp" || key === "PageDown"
+            ? (node.valueAsNumber || 0) + (key === "PageUp" ? large : -large)
+            : NaN;
+    if (!Number.isFinite(next)) return;
+    event.preventDefault();
+    change(
+      node,
+      Math.max(host.min, Math.min(host.max, Number(next.toPrecision(15)))),
+    );
+  };
+  const buttons = useMemo(
+    () =>
+      [1, -1].map((direction) =>
+        stepEvents(() => {
+          const node = inputNode();
+          if (!node || locked(node) || node.step.toLowerCase() === "any")
+            return;
+          reset.flush();
+          const previous = node.value;
+          if (direction > 0) node.stepUp();
+          else node.stepDown();
+          if (node.value !== previous)
+            node.dispatchEvent(new Event("input", { bubbles: true }));
+        }),
+      ),
+    [],
+  );
+  const setValue = (next: number | null) => {
     reset.flush();
     const normalized = finite(next);
-    const current = owner.current();
-    const accepted = owner.request(() => normalized, createChangeDetails(null));
-    if (!accepted) return;
+    if (!owner.change(normalized, createChangeDetails(null))) return;
     tracker.editToken++;
     tracker.lastEdited = undefined;
-    const node = input.node();
-    if (normalized === current || options.value === undefined) {
-      if (node instanceof HTMLInputElement) writeValue(node, normalized);
-      if (normalized !== current) tracker.forceSync = true;
-    }
-  });
+    const node = inputNode();
+    if (node && normalized === owner.current()) writeValue(node, normalized);
+  };
   return {
     value,
     setValue,
-    input: () => numberInput({ options, initialValue, bind, edit, blur }),
+    input: () =>
+      numberInput({
+        options,
+        initialValue: tracker.initialValue,
+        bind,
+        edit,
+        commit,
+        keydown,
+      }),
     increment: () =>
-      stepButton({
-        disabled: stepDisabled,
-        atBound: value !== null && max !== undefined && value >= max,
-        step: (event) => step(1, event),
-      }),
+      stepButton(
+        buttons[0]!,
+        host.disabled,
+        value !== null && value >= host.max,
+      ),
     decrement: () =>
-      stepButton({
-        disabled: stepDisabled,
-        atBound: value !== null && min !== undefined && value <= min,
-        step: (event) => step(-1, event),
-      }),
+      stepButton(
+        buttons[1]!,
+        host.disabled,
+        value !== null && value <= host.min,
+      ),
   };
 }
 

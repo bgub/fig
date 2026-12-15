@@ -1,3 +1,4 @@
+import { transitMoves } from "./transit-moves.ts";
 import { createHoverIntent } from "./hover.ts";
 
 /** Keep a popup reachable across a gap, using its placed bounds, not its CSS side. */
@@ -44,6 +45,7 @@ export function trackHoverTransit(
       intent.schedule(false, close, delay, signal);
       return;
     }
+    transitMoves.add(event);
     // A stationary pointer must not leave the popup stuck open indefinitely.
     intent.schedule(false, finish, Math.max(delay, 300), signal);
   }

@@ -135,7 +135,7 @@ const listboxRootMixin = /* @__PURE__ */ createMixin(
         ) {
           return;
         }
-        const moved = state.registry.move(state.highlighted, event.key);
+        const moved = state.registry.move(state.registry.cursor, event.key);
         if (moved !== undefined) {
           event.preventDefault();
           state.setHighlighted(moved.value);
@@ -143,14 +143,17 @@ const listboxRootMixin = /* @__PURE__ */ createMixin(
           return;
         }
         if (event.key === "Enter" || event.key === " ") {
-          const option = state.registry.option(state.highlighted);
+          const option = state.registry.option(state.registry.cursor);
           if (option !== undefined) {
             event.preventDefault();
             state.select(option, event);
           }
           return;
         }
-        const match = state.registry.typeahead(state.highlighted, event.key);
+        const match = state.registry.typeahead(
+          state.registry.cursor,
+          event.key,
+        );
         if (match === undefined) return;
         state.setHighlighted(match.value);
         if (!state.multiple) state.select(match, event);
@@ -182,7 +185,7 @@ export function useListbox<Value = unknown>(
     readonly value: unknown;
   }>(() => ({ value: values[0] ?? null }));
   const registry = useMemo(
-    () => createListboxRegistry("listbox", requestReconcile),
+    () => createListboxRegistry("listbox", requestReconcile, values[0] ?? null),
     [],
   );
   const idFor = usePartIds();
@@ -194,7 +197,8 @@ export function useListbox<Value = unknown>(
     );
   });
   const setHighlighted = useStableEvent((next: unknown) => {
-    if (!sameValue(highlighted.value, next)) {
+    if (!sameValue(registry.cursor, next)) {
+      registry.cursor = next;
       setHighlightedState({ value: next });
     }
   });

@@ -519,3 +519,25 @@ for (const source of ["field", "host", "widget"] as const) {
     },
   );
 }
+
+it.each([
+  [false, "true", "true"],
+  [false, "grammar", "grammar"],
+  [true, "false", "true"],
+] as const)(
+  "preserves authored invalid state unless invalid=%s overrides %s",
+  async (invalid, authored, expected) => {
+    const host = await render(
+      <Field invalid={invalid}>
+        {(field) => (
+          <input
+            aria-label="Name"
+            aria-invalid={authored}
+            mix={field.control()}
+          />
+        )}
+      </Field>,
+    );
+    expect(required(host, "input").getAttribute("aria-invalid")).toBe(expected);
+  },
+);

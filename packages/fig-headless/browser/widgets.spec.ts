@@ -1,0 +1,282 @@
+import { fileURLToPath } from "node:url";
+import { expect, test, type Page, type Locator } from "@playwright/test";
+import { build } from "vite";
+import { figSourceResolveAliases } from "../../../scripts/lib/fig-source-aliases.ts";
+
+let fixture: string;
+test.beforeAll(async () => {
+  const result = await build({
+    configFile: false,
+    resolve: { alias: figSourceResolveAliases() },
+    define: { __FIG_DEV__: "true", "process.env.NODE_ENV": '"development"' },
+    build: {
+      write: false,
+      lib: {
+        entry: fileURLToPath(new URL("./fixture.tsx", import.meta.url)),
+        formats: ["iife"],
+        name: "Widgets",
+      },
+    },
+  });
+  const bundle = Array.isArray(result) ? result[0] : result;
+  if (!bundle || !("output" in bundle))
+    throw new Error("Missing widget bundle");
+  fixture = bundle.output[0].code;
+});
+async function mount(page: Page, name: string) {
+  await page.setContent(
+    `<style>.positioner{overflow:visible;padding:0;border:0}.surface{max-height:var(--available-height);overflow:auto}</style><main id="${name}"></main>`,
+  );
+  await page.addScriptTag({ content: fixture });
+}
+async function rapidKeys(node: Locator) {
+  await node.evaluate((element) => {
+    for (const key of ["End", "Home", "ArrowDown", "ArrowDown"])
+      element.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+  });
+}
+
+test("numeric commit, bad input, page steps, bounds and explicit invalid state", async ({
+  page,
+}) => {
+  await mount(page, "Numbers");
+  const count = page.getByLabel("Count");
+  for (const [text, expected] of [
+    ["999", "20"],
+    ["-5", "0"],
+    ["2.5", "3"],
+  ]) {
+    await count.fill(text);
+    await expect(count).toHaveValue(text);
+    await count.blur();
+    await expect(count).toHaveValue(expected);
+  }
+  for (const [key, expected] of [
+    ["PageUp", "13"],
+    ["End", "20"],
+    ["PageDown", "10"],
+    ["Home", "0"],
+  ]) {
+    await count.press(key);
+    await expect(count).toHaveValue(expected);
+  }
+  await count.fill("");
+  await count.pressSequentially("1e");
+  await count.blur();
+  expect(
+    await count.evaluate((node: HTMLInputElement) => node.validity.badInput),
+  ).toBe(true);
+  const raw = page.getByLabel("Raw");
+  await expect(raw).toHaveAttribute("aria-invalid", "true");
+  await raw.fill("7.5");
+  await raw.blur();
+  await expect(raw).toHaveValue("7.5");
+  await raw.press("Home");
+  await raw.press("PageUp");
+  await expect(raw).toHaveValue("2");
+});
+
+test("holding a stepper repeats until release, with no trailing click", async ({
+  page,
+}) => {
+  await mount(page, "Numbers");
+  const count = page.getByLabel("Count");
+  await page.getByText("More").hover();
+  await page.mouse.down();
+  await expect
+    .poll(async () => Number(await count.inputValue()))
+    .toBeGreaterThanOrEqual(7);
+  await page.mouse.up();
+  const stopped = await count.inputValue();
+  await page.waitForTimeout(180);
+  await expect(count).toHaveValue(stopped);
+  await page.getByText("Less").click();
+  await expect(count).toHaveValue(String(Number(stopped) - 1));
+});
+
+test("Select and Listbox compose rapid keys and reopen from selection after Escape and Tab", async ({
+  page,
+}) => {
+  await mount(page, "Choices");
+  const single = page.getByRole("combobox").first();
+  await expect(single).toHaveAttribute("data-placeholder", "");
+  await single.press("Enter");
+  await rapidKeys(single);
+  const active = page.locator("[popover]:popover-open [data-highlighted]");
+  await expect(active).toHaveText("C");
+  await single.press("ArrowUp");
+  await single.press("Enter");
+  await expect(single).toHaveText("B");
+  await expect(single).not.toHaveAttribute("data-placeholder", "");
+  await single.press("Home");
+  await expect(active).toHaveText("A");
+  await single.press("Escape");
+  await expect(single).toHaveAttribute("aria-expanded", "false");
+  await single.press("Enter");
+  await expect(active).toHaveText("B");
+  await single.press("Tab");
+  await expect(page.getByLabel("Next")).toBeFocused();
+  await expect(single).toHaveAttribute("aria-expanded", "false");
+  const list = page.getByRole("listbox", { name: "List" });
+  await rapidKeys(list);
+  await expect(list.locator("[data-highlighted]")).toHaveText("C");
+});
+
+test("disabled triggers and roots omit single and multiple values", async ({
+  page,
+}) => {
+  await mount(page, "Choices");
+  const [single, multi] = await page.getByRole("combobox").all();
+  await expect(multi).toHaveAttribute("data-placeholder", "");
+  for (const trigger of [single, multi]) {
+    await trigger.press("Enter");
+    await trigger.press("Enter");
+    await expect(trigger).not.toHaveAttribute("data-placeholder", "");
+  }
+  await multi.press("Escape");
+  const entries = () =>
+    page
+      .locator("form")
+      .evaluate((form) =>
+        Array.from(new FormData(form as HTMLFormElement).values()),
+      );
+  expect(await entries()).toEqual(["A", "A"]);
+  for (const name of ["trigger", "root"]) {
+    await page.getByRole("button", { name }).click();
+    await expect.poll(entries).toEqual([]);
+    await page.getByText("enable").click();
+    await expect.poll(entries).toEqual(["A", "A"]);
+  }
+});
+
+test("context movement skips disabled actions and menu hover and activation agree", async ({
+  page,
+}) => {
+  await mount(page, "Actions");
+  await page.getByText("History").click({ button: "right" });
+  await expect(page.getByText("Back")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByText("Reload")).toBeFocused();
+  await page.getByText("Forward").hover();
+  await expect(page.getByText("Reload")).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(page.getByText("Back")).toBeFocused();
+  await page.getByText("Reload").hover();
+  await expect(page.getByText("Reload")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("output")).toHaveText("reload");
+  await page.getByText("Actions").press("ArrowDown");
+  for (const label of ["Pin", "Sort", "Copy"]) {
+    const row = page.getByText(label, { exact: true });
+    await row.hover();
+    await expect(row).toBeFocused();
+    await expect(page.locator("[data-highlighted]")).toHaveText(label);
+    await page.keyboard.press("Enter");
+    await expect(page.locator("output")).toHaveText(label.toLowerCase());
+  }
+});
+
+test("menubar roving, open switching, submenu precedence and dismissal", async ({
+  page,
+}) => {
+  await mount(page, "Bar");
+  const bar = page.getByRole("menubar");
+  const file = bar.getByRole("menuitem", { name: "File" });
+  const edit = bar.getByRole("menuitem", { name: "Edit" });
+  await expect(file).toHaveAttribute("tabindex", "0");
+  await expect(file).toHaveAttribute("aria-haspopup", "menu");
+  await edit.hover();
+  await expect(edit).toHaveAttribute("aria-expanded", "false");
+  await file.press("ArrowRight");
+  await expect(edit).toBeFocused();
+  await edit.press("ArrowDown");
+  await expect(page.getByText("Undo")).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByText("New")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByText("Document")).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByText("Recent")).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByText("Undo")).toBeFocused();
+  await file.hover();
+  await expect(file).toHaveAttribute("aria-expanded", "true");
+  await expect(edit).toHaveAttribute("aria-expanded", "false");
+  await page.keyboard.press("Escape");
+  await expect(file).toBeFocused();
+  await file.press("ArrowDown");
+  await page.getByLabel("Next").click();
+  await expect(file).toHaveAttribute("aria-expanded", "false");
+  await file.press("ArrowDown");
+  await page.keyboard.press("Tab");
+  await expect(file).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByLabel("Next")).toBeFocused();
+});
+
+test("popover labels, autofocus, tab in both directions, dismissal and nested scrolling", async ({
+  page,
+}) => {
+  await mount(page, "Panel");
+  const trigger = page.getByText("Filters");
+  await trigger.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Title" });
+  await expect(dialog).toHaveAccessibleDescription("Description");
+  await expect(page.getByLabel("Filter", { exact: true })).toBeFocused();
+  await expect(dialog).toHaveCSS("overflow", "visible");
+  await expect(dialog).toHaveAttribute("data-side", "bottom");
+  expect(
+    await dialog.evaluate(
+      (node) => node.getBoundingClientRect().bottom <= innerHeight,
+    ),
+  ).toBe(true);
+  expect(
+    await page
+      .locator(".surface")
+      .evaluate((node) => node.scrollHeight > node.clientHeight),
+  ).toBe(true);
+  await page.keyboard.press("Tab");
+  await expect(page.getByLabel("After")).toBeFocused();
+  await expect(dialog).toBeHidden();
+  await trigger.press("Enter");
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByLabel("Filter", { exact: true })).toBeFocused();
+  // Firefox includes the scrollable surface in sequential navigation.
+  for (
+    let step = 0;
+    step < 3 &&
+    !(await page
+      .getByLabel("Before")
+      .evaluate((node) => node.matches(":focus")));
+    step++
+  )
+    await page.keyboard.press("Shift+Tab");
+  await expect(page.getByLabel("Before")).toBeFocused();
+  await expect(dialog).toBeHidden();
+  const plain = page.getByRole("button", { name: "Plain" });
+  await plain.press("Enter");
+  await expect(page.getByRole("dialog", { name: "Plain" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(plain).toBeFocused();
+});
+
+test("static commands filter, skip disabled matches and restore visible edge navigation", async ({
+  page,
+}) => {
+  await mount(page, "Commands");
+  const input = page.getByRole("combobox");
+  await input.fill("s");
+  await expect(page.getByText("Copy")).toBeHidden();
+  await input.press("End");
+  await expect(page.locator("[data-highlighted]")).toHaveText("Save as");
+  await input.press("Home");
+  await expect(page.locator("[data-highlighted]")).toHaveText("Save");
+  await input.press("ArrowUp");
+  await input.press("Enter");
+  await expect(page.locator("output")).toHaveText("Save as");
+  await input.fill("zz");
+  await expect(page.locator("[data-highlighted]")).toHaveCount(0);
+  await expect(input).not.toHaveAttribute("aria-activedescendant", /.+/);
+});

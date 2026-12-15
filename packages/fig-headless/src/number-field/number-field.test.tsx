@@ -613,3 +613,135 @@ it("flushes pending resets before synchronous setValue/edit and updates DOM valu
   expect(input.value).toBe("0.2");
   expect(host.querySelector("output")!.textContent).toBe("0.2");
 });
+
+it.each([
+  ["999", 20],
+  ["-5", 0],
+  ["2.5", 3],
+  ["", null],
+] as const)(
+  "commits %s without interrupting editing",
+  async (text, expected) => {
+    const { host } = await mount(
+      <NumberField min={0} max={20}>
+        {(field) => (
+          <>
+            <input aria-label="Amount" mix={field.input()} />
+            <output>{field.value ?? "empty"}</output>
+          </>
+        )}
+      </NumberField>,
+    );
+    const node = host.querySelector("input")!;
+    node.focus();
+    await act(() => {
+      node.value = text;
+      node.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(node.value).toBe(text);
+    await act(() => node.blur());
+    expect(node.value).toBe(String(expected ?? ""));
+    expect(host.querySelector("output")!.textContent).toBe(
+      String(expected ?? "empty"),
+    );
+  },
+);
+
+it("uses the host step base, custom page size and live bounds, leaving opt-outs alone", async () => {
+  const { host } = await mount(
+    <>
+      <NumberField step={2} largeStep={0.4}>
+        {(field) => (
+          <input
+            aria-label="Amount"
+            min={0.1}
+            max={1.1}
+            step={0.2}
+            mix={field.input()}
+          />
+        )}
+      </NumberField>
+      <NumberField min={0} max={1} allowOutOfRange snapOnStep={false}>
+        {(field) => <input aria-label="Raw" mix={field.input()} />}
+      </NumberField>
+    </>,
+  );
+  const [node, raw] = host.querySelectorAll("input");
+  for (const input of [node, raw]) {
+    input.focus();
+    await act(() => {
+      input.value = input === node ? "0.6" : "2.5";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
+  expect(raw.value).toBe("2.5");
+  expect(node.value).toBe("0.7");
+  for (const [key, expected] of [
+    ["Home", "0.1"],
+    ["PageUp", "0.5"],
+    ["End", "1.1"],
+    ["PageDown", "0.7"],
+  ]) {
+    const event = new KeyboardEvent("keydown", {
+      key,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(() => node.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    expect(node.value).toBe(expected);
+  }
+});
+
+it.each([
+  "pointerup",
+  "pointercancel",
+  "pointerleave",
+  "blur",
+  "disabled",
+  "unmount",
+])("stops repeated steps on %s", async (reason) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const values: (number | null)[] = [];
+  function Counter({ disabled = false }: { disabled?: boolean }) {
+    const count = useNumberField({
+      defaultValue: 4,
+      disabled,
+      onValueChange: (value) => values.push(value),
+    });
+    return (
+      <>
+        <input aria-label="Count" mix={count.input()} />
+        <button mix={count.decrement()}>Less</button>
+      </>
+    );
+  }
+  const { host, root } = await mount(<Counter />);
+  const button = host.querySelector("button")!;
+  await act(() =>
+    button.dispatchEvent(
+      new PointerEvent("pointerdown", { button: 0, bubbles: true }),
+    ),
+  );
+  await act(() => {
+    vi.advanceTimersByTime(399);
+  });
+  expect(values).toEqual([]);
+  await act(() => {
+    vi.advanceTimersByTime(61);
+  });
+  expect(values).toEqual([3, 2]);
+  await act(() => {
+    if (reason === "unmount") root.render(null);
+    else if (reason === "disabled") root.render(<Counter disabled />);
+    else button.dispatchEvent(new PointerEvent(reason, { bubbles: true }));
+  });
+  await act(() => {
+    vi.advanceTimersByTime(500);
+  });
+  expect(values).toEqual([3, 2]);
+});

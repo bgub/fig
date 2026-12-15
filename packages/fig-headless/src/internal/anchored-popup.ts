@@ -1,5 +1,5 @@
 import { assertSinglePart } from "./diagnostics.ts";
-import { createPartCollection } from "./registration.ts";
+import { createPartCollection, createPartSlot } from "./registration.ts";
 
 declare const __FIG_DEV__: boolean | undefined;
 
@@ -10,24 +10,31 @@ export function createAnchoredPopup(
   registrationChanged: () => void,
   name: string,
 ) {
-  const parts = createPartCollection<"anchor" | "popup">(registrationChanged);
-  // The same host may own both roles. Collections key by host, so source
-  // registrations must not replace the CSS anchor registration.
-  const sources = createPartCollection<"source">(registrationChanged);
-
-  function part(kind: "anchor" | "popup" | "source"): HTMLElement | undefined {
-    const matches =
-      kind === "source"
-        ? sources.items()
-        : parts.items().filter((entry) => entry.value === kind);
-    if (__DEV__) assertSinglePart(matches, `${name} ${kind}`);
-    return matches.at(-1)?.node;
+  function slot(kind: string) {
+    if (__DEV__) {
+      const collection = createPartCollection(registrationChanged);
+      return {
+        bind: (node: HTMLElement, signal: AbortSignal) =>
+          collection.bind(node, signal, undefined),
+        node: () => {
+          const entries = collection.items();
+          assertSinglePart(entries, `${name} ${kind}`);
+          return entries[0]?.node;
+        },
+      };
+    }
+    return createPartSlot(registrationChanged);
   }
 
+  const anchorSlot = slot("anchor");
+  const popupSlot = slot("popup");
+  // One host may be both source and anchor, with independent lifetimes.
+  const sourceSlot = slot("source");
+
   function sync(open: boolean, anchorName: string): void {
-    const anchor = part("anchor");
+    const anchor = anchorSlot.node();
     anchor?.style.setProperty("anchor-name", anchorName);
-    const popup = part("popup");
+    const popup = popupSlot.node();
     if (!popup) return;
     popup.style.setProperty("position-anchor", anchorName);
     if (typeof popup.showPopover !== "function") {
@@ -38,21 +45,16 @@ export function createAnchoredPopup(
     // The source establishes the native popover tree even when a child popup
     // is mounted outside its parent popup (for example through a portal).
     if (open) {
-      const source = part("source") ?? anchor;
-      popup.showPopover(source && { source });
+      popup.showPopover({ source: sourceSlot.node() ?? anchor ?? undefined });
     } else popup.hidePopover();
   }
 
   return {
-    anchor: () => part("anchor"),
-    bindAnchor: (node: HTMLElement, signal: AbortSignal) =>
-      parts.bind(node, signal, "anchor"),
-    bindPopup: (node: HTMLElement, signal: AbortSignal) =>
-      parts.bind(node, signal, "popup"),
-    bindSource: (node: HTMLElement, signal: AbortSignal) =>
-      sources.bind(node, signal, "source"),
-    popup: () => part("popup"),
-    supported: () => typeof part("popup")?.showPopover === "function",
+    anchor: anchorSlot.node,
+    bindAnchor: anchorSlot.bind,
+    bindPopup: popupSlot.bind,
+    bindSource: sourceSlot.bind,
+    popup: popupSlot.node,
     sync,
   };
 }

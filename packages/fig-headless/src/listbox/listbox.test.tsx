@@ -279,3 +279,17 @@ it("still accumulates accepted batched uncontrolled multi-selection", async () =
   expect(apple.getAttribute("aria-selected")).toBe("true");
   expect(banana.getAttribute("aria-selected")).toBe("true");
 });
+
+it("applies synchronous keys to the most recent highlight, including reversals", async () => {
+  const host = await render(<Example multiple defaultValue={["apple"]} />);
+  const root = required(host, "[data-root]");
+  await act(() => {
+    for (const key of ["End", "Home", "ArrowDown", "ArrowDown", "Enter"])
+      root.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+  });
+  const last = options(host)[2];
+  expect(root.getAttribute("aria-activedescendant")).toBe(last.id);
+  expect(last.getAttribute("aria-selected")).toBe("true");
+});

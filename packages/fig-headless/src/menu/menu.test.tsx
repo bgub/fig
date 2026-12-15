@@ -7,6 +7,7 @@ import {
   type MenuOpenChangeHandler,
   type MenuSelectHandler,
   useMenu,
+  useMenubar,
 } from "./menu.tsx";
 
 const roots: FigRoot[] = [];
@@ -578,3 +579,153 @@ it.each([false, true])(
     );
   },
 );
+
+it("tracks pointer focus without activating disabled or touch rows", async () => {
+  const host = await openMenu(await renderMenu({ disabledValue: "remove" }));
+  const [first, second, disabled] = items(host);
+  for (const [row, pointerType] of [
+    [second, "mouse"],
+    [disabled, "mouse"],
+    [first, "touch"],
+  ] as const) {
+    await act(() =>
+      row.dispatchEvent(
+        new PointerEvent("pointermove", { pointerType, bubbles: true }),
+      ),
+    );
+    expect(document.activeElement).toBe(second);
+    expect([...host.querySelectorAll("[data-highlighted]")]).toEqual([second]);
+  }
+  await keydown(second, "ArrowUp");
+  expect(document.activeElement).toBe(first);
+});
+
+it("uses committed item callbacks, cancellation and the item binding lifetime", async () => {
+  const log: string[] = [];
+  let lifetime: AbortSignal | undefined;
+  function Actions({ label }: { label: string }) {
+    const menu = useMenu<string>({
+      defaultOpen: true,
+      onSelect: (value) => log.push("root-" + value),
+    });
+    const item = menu.item("save", {
+      onSelect: (value, details, signal) => {
+        log.push(label + value);
+        lifetime = signal;
+        details.cancel();
+      },
+    });
+    return (
+      <div aria-label="Actions" mix={menu.menu()}>
+        <button mix={item}>Save</button>
+        <button
+          mix={menu.checkboxItem("pin", {
+            checked: false,
+            onSelect: (_, d) => log.push(d.kind),
+          })}
+        >
+          Pin
+        </button>
+        <button
+          mix={menu.radioItem("sort", {
+            checked: false,
+            onSelect: (_, d) => log.push(d.kind),
+          })}
+        >
+          Sort
+        </button>
+      </div>
+    );
+  }
+  const host = await render(<Actions label="old" />);
+  const [save, pin, sort] = host.querySelectorAll("button");
+  await act(() => roots.at(-1)!.render(<Actions label="new" />));
+  await keydown(save, "Enter");
+  expect(requiredElement(host, "[role=menu]").hidden).toBe(false);
+  await click(pin);
+  await keydown(sort, " ");
+  expect(log).toEqual([
+    "newsave",
+    "checkbox",
+    "root-pin",
+    "radio",
+    "root-sort",
+  ]);
+  expect(lifetime?.aborted).toBe(false);
+  await act(() => roots.at(-1)!.render(null));
+  expect(lifetime?.aborted).toBe(true);
+});
+
+it("roves and switches only while a menu is open, skipping disabled triggers", async () => {
+  function Bar() {
+    const bar = useMenubar();
+    const menus = [useMenu(), useMenu(), useMenu()];
+    return (
+      <div aria-label="Editor" mix={bar.root()}>
+        {menus.map((menu, index) => (
+          <div>
+            <button data-bar="" disabled={index === 1} mix={bar.trigger(menu)}>
+              Menu {index}
+            </button>
+            <div mix={menu.menu()}>
+              <button data-item="" mix={menu.item(1)}>
+                Item {index}
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+  const host = await render(<Bar />);
+  const [first, , last] =
+    host.querySelectorAll<HTMLButtonElement>("[data-bar]");
+  const [one, , three] =
+    host.querySelectorAll<HTMLButtonElement>("[data-item]");
+  expect(requiredElement(host, '[role="menubar"]')).toBeTruthy();
+  expect(first.tabIndex).toBe(0);
+  expect(last.tabIndex).toBe(-1);
+  await act(() =>
+    last.dispatchEvent(
+      new PointerEvent("pointerenter", { pointerType: "mouse" }),
+    ),
+  );
+  expect(last.getAttribute("aria-expanded")).toBe("false");
+  await keydown(first, "ArrowLeft");
+  expect(document.activeElement).toBe(last);
+  await keydown(last, "ArrowDown");
+  expect(document.activeElement).toBe(three);
+  await keydown(three, "ArrowRight");
+  expect(document.activeElement).toBe(one);
+  expect(last.getAttribute("aria-expanded")).toBe("false");
+  await act(() =>
+    last.dispatchEvent(
+      new PointerEvent("pointerenter", { pointerType: "mouse" }),
+    ),
+  );
+  expect(document.activeElement).toBe(three);
+  await keydown(three, "Tab");
+  expect(last.getAttribute("aria-expanded")).toBe("false");
+});
+
+it("requests one close when a controlled peer stays open", async () => {
+  const requests: boolean[] = [];
+  function Bar({ editOpen }: { editOpen: boolean }) {
+    const bar = useMenubar();
+    const file = useMenu({
+      open: true,
+      onOpenChange: (open) => requests.push(open),
+    });
+    const edit = useMenu({ open: editOpen });
+    return (
+      <div aria-label="Editor" mix={bar.root()}>
+        <button mix={bar.trigger(file)}>File</button>
+        <button mix={bar.trigger(edit)}>Edit</button>
+      </div>
+    );
+  }
+  await render(<Bar editOpen={false} />);
+  await act(() => roots.at(-1)!.render(<Bar editOpen />));
+  await act(() => roots.at(-1)!.render(<Bar editOpen />));
+  expect(requests).toEqual([false]);
+});

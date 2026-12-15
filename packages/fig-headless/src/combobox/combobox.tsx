@@ -81,6 +81,8 @@ export interface ComboboxOptions<Value = unknown> {
   multiple?: false;
   /** Render the list in document flow instead of the native top layer. */
   inline?: boolean;
+  /** Use Home and End for list navigation instead of caret movement. */
+  navigateEdges?: boolean;
   defaultInputValue?: string;
   defaultOpen?: boolean;
   defaultValue?: Value | null;
@@ -136,6 +138,7 @@ export interface MultipleComboboxProps<
 
 interface ComboboxState {
   readonly inline: boolean;
+  readonly navigateEdges: boolean;
   readonly labels: WeakMap<HTMLElement, PartReference>;
   readonly bindForm: (node: HTMLElement, signal: AbortSignal) => void;
   readonly bindInput: (node: HTMLElement, signal: AbortSignal) => void;
@@ -211,8 +214,8 @@ const comboboxInputMixin = /* @__PURE__ */ createMixin(
             return;
           }
           const moved =
-            key === "ArrowDown" || key === "ArrowUp"
-              ? registry.move(state.highlighted, key)
+            state.navigateEdges || key === "ArrowDown" || key === "ArrowUp"
+              ? registry.move(state.registry.cursor, key)
               : undefined;
           if (moved) {
             event.preventDefault();
@@ -221,7 +224,7 @@ const comboboxInputMixin = /* @__PURE__ */ createMixin(
             return;
           }
           if (key === "Enter" && popup.open) {
-            const option = registry.option(state.highlighted);
+            const option = registry.option(state.registry.cursor);
             // Enter means accepting the highlighted option, even when readonly
             // refuses that action. Do not turn it into an implicit form submit.
             if (option) {
@@ -332,7 +335,7 @@ export function useCombobox<Value = unknown>(
     readonly value: unknown;
   }>(() => ({ value }));
   const registry = useMemo(
-    () => createListbox("combobox", requestReconcile),
+    () => createListbox("combobox", requestReconcile, value),
     [],
   );
   const popup = useMemo(
@@ -365,9 +368,10 @@ export function useCombobox<Value = unknown>(
     (next: unknown, scroll: boolean | undefined) => {
       if (scroll !== undefined)
         trackers.scrollTo = scroll ? { value: next } : undefined;
-      if (!sameValue(highlighted.value, next))
+      if (!sameValue(registry.cursor, next)) {
+        registry.cursor = next;
         setHighlightedState({ value: next });
-      else if (scroll) requestReconcile();
+      } else if (scroll) requestReconcile();
     },
   );
   const unavailable = (node = popup.anchor()) =>
@@ -519,6 +523,7 @@ export function useCombobox<Value = unknown>(
   const getFormValue = options.getFormValue ?? String;
   const state: ComboboxState = {
     inline,
+    navigateEdges: !!options.navigateEdges,
     labels,
     bindForm: formReset.bind,
     bindInput: (node, signal) => {

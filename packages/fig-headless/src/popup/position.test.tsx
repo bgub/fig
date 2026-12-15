@@ -59,6 +59,8 @@ it("observes only while open, releases listeners on close, and restores styles o
   expect(observers).toHaveLength(0);
   await act(() => setOpen(true));
   expect(observers.length).toBeGreaterThan(0);
+  expect(popup.style.overflow).toBe("hidden");
+  expect(popup.style.overflowX).not.toBe("auto");
   expect(observers.at(-1)?.observe).toHaveBeenCalledWith(popup);
   await act(() => setOpen(false));
   expect(

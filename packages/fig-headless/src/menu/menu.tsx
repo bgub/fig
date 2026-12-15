@@ -9,15 +9,14 @@ import {
 import type { ChangeDetails } from "../internal/changes.ts";
 import { createChangeDetails } from "../internal/changes.ts";
 import { createPopupFocus } from "../internal/popup-focus.ts";
-import { isNativeEnabled } from "../internal/composite.ts";
 import { assertAccessibleName } from "../internal/diagnostics.ts";
 import { createPartSlot } from "../internal/registration.ts";
 import type {
   OpenChangeDetails,
   OpenChangeHandler,
 } from "../internal/open-state.ts";
-import { type PopoverOptions, usePopover } from "../popover/popover.tsx";
-import { bindPopoverSource } from "../popover/registry.ts";
+import type { PopoverOptions } from "../popover/popover.tsx";
+import { usePopupParts } from "../popover/registry.ts";
 import { menuItemMixin, menuMixin, menuTriggerMixin } from "./parts.ts";
 import {
   markMenuClose,
@@ -44,28 +43,39 @@ export type MenuSelectHandler<Value = unknown> = (
   signal: AbortSignal,
 ) => void;
 
-export interface MenuItemOptions {
+export interface MenuItemOptions<Value = unknown> {
+  onSelect?: MenuSelectHandler<Value>;
   /** Defaults to `true` for actions and `false` for checked items. */
   closeOnSelect?: boolean;
   disabled?: boolean;
 }
 
-export interface MenuCheckedItemOptions extends MenuItemOptions {
+export interface MenuCheckedItemOptions<
+  Value = unknown,
+> extends MenuItemOptions<Value> {
   checked: boolean;
 }
 
 export interface MenuOptions<Value = unknown> extends PopoverOptions {
+  /** Skip unavailable items during keyboard navigation. */
+  skipDisabled?: boolean;
   /** Runs when an item is chosen, before the menu closes. */
   onSelect?: MenuSelectHandler<Value>;
 }
 
 export interface MenuParts<Value = unknown> {
   readonly open: boolean;
-  checkboxItem(value: Value, options: MenuCheckedItemOptions): MixinDescriptor;
+  checkboxItem(
+    value: Value,
+    options: MenuCheckedItemOptions<Value>,
+  ): MixinDescriptor;
   /** Applies to the caller's own popover element. */
   menu(): MixinDescriptor;
-  item(value: Value, options?: MenuItemOptions): MixinDescriptor;
-  radioItem(value: Value, options: MenuCheckedItemOptions): MixinDescriptor;
+  item(value: Value, options?: MenuItemOptions<Value>): MixinDescriptor;
+  radioItem(
+    value: Value,
+    options: MenuCheckedItemOptions<Value>,
+  ): MixinDescriptor;
   setOpen(open: boolean): void;
   trigger(): MixinDescriptor;
 }
@@ -87,7 +97,7 @@ export function useMenu<Value = unknown>(
 ): MenuParts<Value> {
   const id = useId();
   const triggerId = `${id}-trigger`;
-  const popover = usePopover(options);
+  const popover = usePopupParts(options, false);
   const registry = useMemo(() => createMenuRegistry(), []);
   const trigger = useMemo(() => createPartSlot(), []);
   const tracker = useMemo<{ pending: MenuFocusTarget | null }>(
@@ -101,14 +111,20 @@ export function useMenu<Value = unknown>(
 
   const noteTrigger = useStableEvent(
     (node: HTMLElement, signal: AbortSignal) => {
-      bindPopoverSource(popover, node, signal);
+      popover.registry.bindSource(node, signal);
       trigger.bind(node, signal);
     },
   );
 
   const emitSelect = useStableEvent(
-    (value: unknown, details: MenuSelectDetails, signal: AbortSignal) => {
-      options.onSelect?.(value as Value, details, signal);
+    (
+      item: MenuItemRegistration,
+      details: MenuSelectDetails,
+      signal: AbortSignal,
+    ) => {
+      item.onSelect?.(item.value, details, item.signal);
+      if (!details.isCanceled)
+        options.onSelect?.(item.value as Value, details, signal);
     },
   );
 
@@ -143,7 +159,7 @@ export function useMenu<Value = unknown>(
       kind: item.kind,
     };
     markMenuClose(details, item.closeOnSelect);
-    emitSelect(item.value, details);
+    emitSelect(item, details);
     if (details.isCanceled) return;
     if (item.closeOnSelect) popover.setOpen(false);
   };
@@ -166,12 +182,13 @@ export function useMenu<Value = unknown>(
 
   function focusItem(focus: MenuFocusTarget | null): void {
     if (focus === false) return;
-    const items = registry.items().filter(isNativeEnabled);
+    const items = registry.items(options.skipDisabled);
     const target = focus === "last" ? items[items.length - 1] : items[0];
     (target?.node ?? registry.containerNode())?.focus();
   }
 
   const state = {
+    skipDisabled: options.skipDisabled,
     noteNativeToggle: focus.beforeToggle,
     activate,
     close,
@@ -181,33 +198,26 @@ export function useMenu<Value = unknown>(
     triggerId,
   };
 
+  function item(
+    value: Value,
+    kind: "item" | "radio" | "checkbox",
+    config: MenuItemOptions<Value> & { checked?: boolean } = {},
+  ) {
+    return menuItemMixin(state, {
+      checked: config.checked,
+      closeOnSelect: config.closeOnSelect ?? kind === "item",
+      disabled: !!config.disabled,
+      onSelect: config.onSelect as MenuSelectHandler | undefined,
+      kind,
+      value,
+    });
+  }
   const parts: MenuParts<Value> = {
-    checkboxItem: (value, itemOptions) =>
-      menuItemMixin(state, {
-        checked: itemOptions.checked,
-        closeOnSelect: itemOptions.closeOnSelect === true,
-        disabled: itemOptions.disabled === true,
-        kind: "checkbox",
-        value,
-      }),
-    item: (value, itemOptions = {}) =>
-      menuItemMixin(state, {
-        checked: undefined,
-        closeOnSelect: itemOptions.closeOnSelect !== false,
-        disabled: itemOptions.disabled === true,
-        kind: "item",
-        value,
-      }),
+    checkboxItem: (value, options) => item(value, "checkbox", options),
+    radioItem: (value, options) => item(value, "radio", options),
+    item: (value, options) => item(value, "item", options),
     menu: () => menuMixin(state, popover.popover()),
     open: popover.open,
-    radioItem: (value, itemOptions) =>
-      menuItemMixin(state, {
-        checked: itemOptions.checked,
-        closeOnSelect: itemOptions.closeOnSelect === true,
-        disabled: itemOptions.disabled === true,
-        kind: "radio",
-        value,
-      }),
     setOpen: (next) => setOpen(next),
     trigger: () =>
       menuTriggerMixin(state, popover.trigger(), {
@@ -241,3 +251,9 @@ export function useMenu<Value = unknown>(
 export function Menu<Value = unknown>(props: MenuProps<Value>): FigNode {
   return props.children(useMenu(props));
 }
+export {
+  Menubar,
+  useMenubar,
+  type MenubarParts,
+  type MenubarProps,
+} from "./menubar.ts";

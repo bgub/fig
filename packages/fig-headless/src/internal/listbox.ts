@@ -62,7 +62,11 @@ export const listboxOptionMixin = /* @__PURE__ */ createMixin(
 );
 
 /** Ordered option registration and active-descendant movement. */
-export function createListbox(name: string, registrationChanged: () => void) {
+export function createListbox(
+  name: string,
+  registrationChanged: () => void,
+  initial: unknown = null,
+) {
   const registry = createDomRegistry<ListboxOption>({
     container: '[role="listbox"]',
     item: '[role="option"]',
@@ -140,6 +144,8 @@ export function createListbox(name: string, registrationChanged: () => void) {
   }
 
   return {
+    // Keyboard events can arrive before the previous highlight renders.
+    cursor: initial,
     bindContainer,
     bindOption,
     containerNode: registry.containerNode,
