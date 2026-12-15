@@ -1,51 +1,108 @@
+import { flushSync } from "@bgub/fig-dom";
+
+const pendingResets = /* @__PURE__ */ new WeakMap<
+  HTMLFormElement,
+  Set<Promise<void>>
+>();
+
+export function waitFormResets(form: HTMLFormElement): Promise<void> | null {
+  const pending = pendingResets.get(form);
+  return pending?.size ? Promise.all(pending).then(() => {}) : null;
+}
+
+export function ownerForm(node: HTMLElement): HTMLFormElement | null {
+  return "form" in node
+    ? (node as HTMLInputElement).form
+    : node.closest("form");
+}
+
 /** Listens once per form, following committed host/form ownership. */
-export function createFormReset(onReset: () => void) {
-  const forms = new Map<
-    HTMLFormElement,
-    { controller: AbortController; count: number }
-  >();
+export function createFormReset(
+  onReset: (form: HTMLFormElement) => void,
+  onSchedule?: () => () => boolean,
+) {
+  const forms = new Map<HTMLFormElement, AbortController>();
   const inputs = new Map<
     HTMLElement,
-    { form: HTMLFormElement; signal: AbortSignal; release: () => void }
+    [HTMLFormElement, AbortSignal, () => void]
   >();
+  const flushers = new Set<(sync?: boolean) => boolean>();
 
   function bind(node: HTMLElement, signal: AbortSignal): void {
     const previous = inputs.get(node);
-    const nextForm = node instanceof HTMLInputElement ? node.form : null;
-    if (previous?.signal === signal && previous.form === nextForm) return;
-    previous?.release();
-    if (nextForm === null) return;
-    const form = nextForm;
-    let registration = forms.get(form);
-    if (registration === undefined) {
-      const controller = new AbortController();
-      registration = { controller, count: 0 };
-      forms.set(form, registration);
+    const form = ownerForm(node);
+    if (previous?.[1] === signal && previous[0] === form) return;
+    previous?.[2]();
+    if (!form) return;
+    let controller = forms.get(form);
+    if (!controller) {
+      forms.set(form, (controller = new AbortController()));
       form.addEventListener(
         "reset",
         (event) => {
+          if (event.target !== event.currentTarget) return;
+          const allow = onSchedule?.();
+          let done!: () => void;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const pending = new Promise<void>((resolve) => {
+            done = resolve;
+          });
+          const owners: Set<Promise<void>>[] = [];
+          for (const owner of forms.keys()) {
+            let set = pendingResets.get(owner);
+            if (!set) pendingResets.set(owner, (set = new Set()));
+            owners.push(set.add(pending));
+          }
+          const finish = (sync?: boolean): boolean => {
+            if (
+              (forms.get(form) && event.eventPhase) ||
+              !flushers.delete(finish)
+            )
+              return false;
+            clearTimeout(timer);
+            for (const set of owners) set.delete(pending);
+            try {
+              if (
+                forms.get(form) &&
+                !event.defaultPrevented &&
+                allow?.() !== false
+              ) {
+                if (sync !== false) flushSync(() => onReset(form));
+                else onReset(form);
+                return true;
+              }
+              return false;
+            } finally {
+              done();
+            }
+          };
+          flushers.add(finish);
           // The platform resets native values after dispatch. Cancellation is
-          // final only then; this delay is about the reset event, not rebinding.
+          // final only then; during UI clicks microtasks flush mid-dispatch
+          // while eventPhase is non-zero, so defer to a macrotask then.
           queueMicrotask(() => {
-            if (forms.has(form) && !event.defaultPrevented) onReset();
+            if (forms.get(form) && event.eventPhase) timer = setTimeout(finish);
+            else finish();
           });
         },
-        { signal: controller.signal },
+        { capture: true, signal: controller.signal },
       );
     }
-    registration.count++;
-    const entry = { form, signal, release };
-    inputs.set(node, entry);
-    const current = registration;
-    function release(): void {
-      if (inputs.get(node) !== entry) return;
+    const release = () => {
       inputs.delete(node);
       signal.removeEventListener("abort", release);
-      if (--current.count > 0) return;
-      current.controller.abort();
+      for (const [, [owner]] of inputs) if (owner === form) return;
+      controller.abort();
       forms.delete(form);
-    }
-    signal.addEventListener("abort", release, { once: true });
+      if (flushers.size) queueMicrotask(flush);
+    };
+    inputs.set(node, [form, signal, release]);
+    signal.addEventListener("abort", release);
   }
-  return { bind };
+  function flush(sync?: boolean): boolean {
+    let ran = false;
+    for (const run of flushers) ran = run(sync) || ran;
+    return ran;
+  }
+  return { bind, flush };
 }

@@ -1,4 +1,11 @@
 import {
+  choose,
+  createSelectionForm,
+  exclude,
+  type MultipleSelection,
+  usePopupSelection,
+} from "../internal/selection.ts";
+import {
   createPartReference,
   type PartReference,
 } from "../internal/part-reference.ts";
@@ -28,7 +35,6 @@ import {
   expectHost,
   expectPopupId,
 } from "../internal/diagnostics.ts";
-import { createFormReset } from "../internal/form-reset.ts";
 import { usePartIds } from "../internal/ids.ts";
 import {
   createListbox,
@@ -72,6 +78,7 @@ export interface ComboboxOptionOptions {
 }
 
 export interface ComboboxOptions<Value = unknown> {
+  multiple?: false;
   /** Render the list in document flow instead of the native top layer. */
   inline?: boolean;
   defaultInputValue?: string;
@@ -106,113 +113,125 @@ export interface ComboboxProps<Value = unknown> extends ComboboxOptions<Value> {
   children: (combobox: ComboboxParts<Value>) => FigNode;
 }
 
+export interface MultipleComboboxOptions<Value = unknown>
+  extends
+    Omit<
+      ComboboxOptions<Value>,
+      "value" | "defaultValue" | "onValueChange" | "multiple"
+    >,
+    MultipleSelection<Value> {}
+export interface MultipleComboboxParts<Value = unknown> extends Omit<
+  ComboboxParts<Value>,
+  "value" | "hiddenInput"
+> {
+  readonly value: readonly Value[];
+  hiddenInput(value: Value): MixinDescriptor;
+  remove(value: Value): void;
+}
+export interface MultipleComboboxProps<
+  Value = unknown,
+> extends MultipleComboboxOptions<Value> {
+  children: (parts: MultipleComboboxParts<Value>) => FigNode;
+}
+
 interface ComboboxState {
   readonly inline: boolean;
   readonly labels: WeakMap<HTMLElement, PartReference>;
-  readonly bindHiddenInput: (node: HTMLElement, signal: AbortSignal) => void;
+  readonly bindForm: (node: HTMLElement, signal: AbortSignal) => void;
   readonly bindInput: (node: HTMLElement, signal: AbortSignal) => void;
   readonly bindPopup: (node: HTMLElement, signal: AbortSignal) => void;
   readonly disabled: boolean;
-  readonly formValue: string;
+  readonly multiple: boolean;
   readonly highlighted: unknown;
   readonly idFor: (value: unknown, part: string) => string;
-  readonly input: (value: string, event: Event, node: HTMLInputElement) => void;
+  readonly input: (event: Event, node: HTMLInputElement) => void;
   readonly inputValue: string;
   readonly name: string | undefined;
-  readonly open: boolean;
-  readonly nativeToggle: (event: Event) => void;
+  readonly popup: ReturnType<typeof usePopupState>;
   readonly popupId: string;
   readonly readOnly: boolean;
   readonly registry: ListboxRegistry;
-  readonly requestOpen: (
-    open: boolean,
-    event: Event,
-    trigger: Element | undefined,
-  ) => boolean;
   readonly select: (option: ListboxOption, event: Event) => void;
-  readonly setHighlighted: (value: unknown, scroll: boolean) => void;
+  readonly setHighlighted: (value: unknown, scroll?: boolean) => void;
 }
 
 const comboboxInputMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: ComboboxState) => {
     if (__DEV__) expectHost(context, "combobox input", "input");
+    const { popup, registry } = state;
     const disabled = state.disabled || context.props.disabled === true;
     const readOnly = state.readOnly || context.props.readonly === true;
+    const setOpen = (open: boolean, event: Event) =>
+      popup.requestOpen(open, event, event.currentTarget as Element);
     return {
       "aria-activedescendant":
-        state.open && state.highlighted !== null
-          ? (state.registry.option(state.highlighted)?.node.id ??
+        popup.open && state.highlighted !== null
+          ? (registry.option(state.highlighted)?.node.id ??
             state.idFor(state.highlighted, "option"))
           : undefined,
       "aria-autocomplete": "list",
       "aria-controls": state.popupId,
-      "aria-expanded": state.open ? "true" : "false",
+      "aria-expanded": popup.open ? "true" : "false",
       "aria-haspopup": "listbox",
       "aria-readonly": readOnly ? "true" : undefined,
-      bind: bindPart(context, state.registry, state.bindInput),
-      "data-open": state.open ? "" : undefined,
+      bind: bindPart(context, registry, state.bindInput),
+      "data-open": popup.open ? "" : undefined,
       "data-readonly": readOnly ? "" : undefined,
-      disabled: disabled ? true : undefined,
+      disabled: disabled || undefined,
       mix: [
         on("click", (event) => {
-          if (event.defaultPrevented) return;
-          if (!disabled) {
-            state.requestOpen(true, event, currentElement(event));
-          }
+          if (!event.defaultPrevented && !disabled) setOpen(true, event);
         }),
         on("focusout", (event) => {
           const next = event.relatedTarget;
           if (
-            next instanceof Node &&
-            state.registry.containerNode()?.contains(next)
-          ) {
-            return;
-          }
-          state.requestOpen(false, event, currentElement(event));
+            !(next instanceof Node && registry.containerNode()?.contains(next))
+          )
+            setOpen(false, event);
         }),
         on("input", (event) => {
           const node = event.currentTarget;
-          if (node instanceof HTMLInputElement) {
-            state.input(node.value, event, node);
-          }
+          if (node instanceof HTMLInputElement) state.input(event, node);
         }),
         on("keydown", (event) => {
-          if (event.defaultPrevented) return;
           if (
+            event.defaultPrevented ||
             disabled ||
             event.isComposing ||
             event.altKey ||
             event.ctrlKey ||
             event.metaKey ||
             event.shiftKey
-          ) {
+          )
             return;
-          }
-          if (event.key === "Escape" && state.open && !state.inline) {
+          const { key } = event;
+          if (key === "Escape" && popup.open && !state.inline) {
             event.preventDefault();
-            state.requestOpen(false, event, currentElement(event));
+            setOpen(false, event);
             return;
           }
           const moved =
-            event.key === "ArrowDown" || event.key === "ArrowUp"
-              ? state.registry.move(state.highlighted, event.key)
+            key === "ArrowDown" || key === "ArrowUp"
+              ? registry.move(state.highlighted, key)
               : undefined;
-          if (moved !== undefined) {
+          if (moved) {
             event.preventDefault();
             state.setHighlighted(moved.value, true);
-            state.requestOpen(true, event, currentElement(event));
+            setOpen(true, event);
             return;
           }
-          if (event.key !== "Enter" || !state.open) return;
-          const option = state.registry.option(state.highlighted);
-          if (option === undefined) return;
-          // Enter means accepting the highlighted option, even when readonly
-          // refuses that action. Do not turn it into an implicit form submit.
-          event.preventDefault();
-          if (!readOnly) state.select(option, event);
+          if (key === "Enter" && popup.open) {
+            const option = registry.option(state.highlighted);
+            // Enter means accepting the highlighted option, even when readonly
+            // refuses that action. Do not turn it into an implicit form submit.
+            if (option) {
+              event.preventDefault();
+              if (!readOnly) state.select(option, event);
+            }
+          }
         }),
       ],
-      readonly: readOnly ? true : undefined,
+      readonly: readOnly || undefined,
       role: "combobox",
       value: state.inputValue,
     };
@@ -222,87 +241,92 @@ const comboboxInputMixin = /* @__PURE__ */ createMixin(
 const comboboxPopupMixin = /* @__PURE__ */ createMixin(
   (context: MixinContext, state: ComboboxState) => {
     if (__DEV__) expectPopupId(context, state.popupId, "combobox popup");
+    const { popup, registry } = state;
     const label = createPartReference(context, "aria-labelledby");
+    const onToggle = (event: Event) => {
+      if (!state.inline) popup.nativeToggle(event);
+    };
     return {
       ...label.props,
-      bind: bindPart(context, state.registry, (node, signal) => {
+      bind: bindPart(context, registry, (node, signal) => {
         state.labels.set(node, label);
         // Clear a previously inherited literal name when the caller switches
         // to a reference. Authored literal names remain the caller's property.
         if (context.props["aria-label"] === undefined)
           node.removeAttribute("aria-label");
         state.bindPopup(node, signal);
-        state.registry.bindContainer(node, signal);
+        registry.bindContainer(node, signal);
       }),
-      "data-open": state.open ? "" : undefined,
+      "data-open": popup.open ? "" : undefined,
       id: state.popupId,
-      hidden: state.inline ? !state.open : undefined,
+      hidden: state.inline ? !popup.open : undefined,
       mix: [
-        on("beforetoggle", (event) => {
-          if (!state.inline) state.nativeToggle(event);
-        }),
-        on("toggle", (event) => {
-          if (!state.inline) state.nativeToggle(event);
-        }),
+        on("beforetoggle", onToggle),
+        on("toggle", onToggle),
         on("pointerdown", (event) => {
-          if (state.registry.optionAt(event.target) !== undefined) {
-            event.preventDefault();
-          }
+          if (registry.optionAt(event.target)) event.preventDefault();
         }),
         on("pointermove", (event) => {
           if (event.pointerType === "touch") return;
-          const option = state.registry.optionAt(event.target);
-          if (option !== undefined && !option.disabled) {
+          const option = registry.optionAt(event.target);
+          if (option && !option.disabled) {
             state.setHighlighted(option.value, false);
           }
         }),
         on("click", (event) => {
           if (event.defaultPrevented) return;
-          const option = state.registry.optionAt(event.target);
-          if (option === undefined) return;
+          const option = registry.optionAt(event.target);
+          if (!option) return;
           if (option.disabled) event.preventDefault();
           else if (event.button === 0) state.select(option, event);
         }),
       ],
       popover: state.inline ? undefined : (context.props.popover ?? "auto"),
+      "aria-multiselectable": state.multiple ? "true" : undefined,
       role: "listbox",
     };
   },
 );
 
 const comboboxHiddenInputMixin = /* @__PURE__ */ createMixin(
-  (context: MixinContext, state: ComboboxState) => {
+  (context: MixinContext, state: ComboboxState, formValue: string) => {
     if (__DEV__) expectHost(context, "combobox hidden input", "input");
     return {
-      bind: bindPart(context, state.registry, state.bindHiddenInput),
-      disabled: state.disabled ? true : undefined,
+      bind: bindPart(context, state.registry, state.bindForm),
+      disabled: state.disabled || undefined,
       name: context.props.name ?? state.name,
       type: "hidden",
-      value: context.props.value ?? state.formValue,
+      value: context.props.value ?? formValue,
     };
   },
 );
 
 /** Coordinates an editable input with a caller-filtered listbox popup. */
 export function useCombobox<Value = unknown>(
-  options: ComboboxOptions<Value> = {},
-): ComboboxParts<Value> {
-  const { disabled = false, readOnly = false } = options;
+  options: MultipleComboboxOptions<Value>,
+): MultipleComboboxParts<Value>;
+export function useCombobox<Value = unknown>(
+  options?: ComboboxOptions<Value>,
+): ComboboxParts<Value>;
+export function useCombobox<Value = unknown>(
+  options: ComboboxOptions<Value> | MultipleComboboxOptions<Value> = {},
+): ComboboxParts<Value> | MultipleComboboxParts<Value> {
+  const {
+    disabled = false,
+    inline = false,
+    multiple = false,
+    readOnly = false,
+  } = options;
   const requestReconcile = useRegistrationReconcile();
-  const selectedValue = useControllableValue<Value | null>({
-    value: options.value,
-    defaultValue: options.defaultValue ?? null,
-    onChange: options.onValueChange,
-    equal: sameValue,
-    reconcile: requestReconcile,
-  });
+  const selection = usePopupSelection<Value>(options, requestReconcile);
   const query = useControllableValue({
     value: options.inputValue,
     defaultValue: options.defaultInputValue ?? "",
     onChange: options.onInputValueChange,
     reconcile: requestReconcile,
   });
-  const value = selectedValue.value;
+  const values = selection.value;
+  const value = values[0] ?? null;
   const inputValue = query.value;
   const [highlighted, setHighlightedState] = useState<{
     readonly value: unknown;
@@ -315,223 +339,241 @@ export function useCombobox<Value = unknown>(
     () => createAnchoredPopup(requestReconcile, "combobox"),
     [],
   );
-  const { getOpen, open, requestOpen, setOpen, nativeToggle } = usePopupState({
+  const popupState = usePopupState({
     ...options,
     requestReconcile,
   });
+  const { open } = popupState;
   const id = useId();
   const popupId = options.id ?? `${id}-popup`;
-  const anchorName = `--fig-combobox-${id.replaceAll(/[^\w-]/g, "-")}`;
+  const anchorName = `--fig-combobox-${id.replace(/[^\w-]/g, "-")}`;
   const idFor = usePartIds();
   const labels = useMemo(() => new WeakMap<HTMLElement, PartReference>(), []);
-  const trackers = useMemo(
-    () => ({
-      anchored: false,
-      scrollTo: undefined as { value: unknown } | undefined,
-    }),
+  const trackers = useMemo<{
+    anchored: boolean;
+    scrollTo?: { value: unknown };
+  }>(() => ({ anchored: false }), []);
+  const formReset = useMemo(
+    () =>
+      createSelectionForm(values, () => {
+        selection.reset();
+        query.reset();
+      }),
     [],
   );
   const setHighlighted = useStableEvent(
     (next: unknown, scroll: boolean | undefined) => {
       if (scroll !== undefined)
         trackers.scrollTo = scroll ? { value: next } : undefined;
-      if (!sameValue(highlighted.value, next)) {
+      if (!sameValue(highlighted.value, next))
         setHighlightedState({ value: next });
-      } else if (scroll) requestReconcile();
+      else if (scroll) requestReconcile();
     },
   );
-  const changeInput = useStableEvent(
-    (next: string, event: Event, node: HTMLInputElement) => {
-      if (
-        event.defaultPrevented ||
-        disabled ||
-        readOnly ||
-        inputUnavailable(node)
-      ) {
-        node.value = query.current();
-        requestReconcile();
-        return;
-      }
-      if (next === query.current()) return;
-      const accepted = requestChanges(
-        createChangeDetails(event, node),
-        query.propose(() => next),
-        selectedValue.propose(() => null),
-      );
-      if (!accepted) return;
-      requestOpen(true, event, node);
-    },
-  );
-  const select = useStableEvent((option: ListboxOption, event: Event) => {
+  const unavailable = (node = popup.anchor()) =>
+    disabled ||
+    readOnly ||
+    (node instanceof HTMLInputElement &&
+      (node.readOnly || node.matches(":disabled")));
+  const changeInput = useStableEvent((event: Event, node: HTMLInputElement) => {
+    const next = node.value;
+    const flushed = formReset.flush(false);
+    const previous = selection.current();
+    const nextSelection = multiple ? previous : [];
     if (
-      disabled ||
-      readOnly ||
-      option.disabled ||
-      inputUnavailable(popup.anchor())
+      !formReset.run(
+        previous,
+        nextSelection,
+        () => {
+          if (event.defaultPrevented || unavailable(node)) {
+            node.value = query.current();
+            if (!flushed) requestReconcile();
+            return false;
+          }
+          if (next === query.current()) {
+            formReset.edited();
+            return false;
+          }
+          return requestChanges(
+            createChangeDetails(event, node),
+            query.propose(() => next),
+            selection.propose(() => nextSelection),
+          );
+        },
+        flushed || (!multiple && previous.length > 0),
+      )
     )
       return;
-    const nextValue = option.value as Value;
-    const nextInput = option.textValue ?? option.node.textContent?.trim() ?? "";
-    const accepted = requestChanges(
-      createChangeDetails(event, option.node),
-      selectedValue.propose(() => nextValue),
-      query.propose(() => nextInput),
-    );
-    if (!accepted) return;
-    setOpen(false);
+    popupState.requestOpen(true, event, node);
   });
-  const formReset = useMemo(
-    () =>
-      createFormReset(() => {
-        selectedValue.reset();
-        query.reset();
-      }),
-    [],
-  );
+  const select = useStableEvent((option: ListboxOption, event: Event) => {
+    if (option.disabled || unavailable()) return;
+    formReset.flush();
+    const previous = selection.current();
+    const nextSelection = choose(previous, option.value as Value, multiple);
+    if (
+      !formReset.run(previous, nextSelection, () =>
+        requestChanges(
+          createChangeDetails(event, option.node),
+          selection.propose(() => nextSelection),
+          query.propose(() =>
+            multiple
+              ? ""
+              : (option.textValue ?? option.node.textContent?.trim() ?? ""),
+          ),
+        ),
+      )
+    )
+      return;
+    if (!multiple) popupState.setOpen(false);
+  });
+  const remove = useStableEvent((item: Value, _signal: AbortSignal) => {
+    if (unavailable()) return;
+    formReset.flush();
+    const previous = selection.current();
+    const nextSelection = exclude(previous, item);
+    formReset.run(previous, nextSelection, () =>
+      selection.request(() => nextSelection, createChangeDetails(null)),
+    );
+  });
 
   useBeforePaint((signal) => {
-    if (options.inline) {
+    formReset.commit(values);
+    const input = popup.anchor();
+    if (inline) {
       if (trackers.anchored) {
-        popup.anchor()?.style.removeProperty("anchor-name");
+        input?.style.removeProperty("anchor-name");
         popup.popup()?.style.removeProperty("position-anchor");
-        trackers.anchored = false;
       }
-    } else {
-      popup.sync(getOpen(), anchorName);
-      trackers.anchored = true;
-    }
+    } else popup.sync(popupState.getOpen(), anchorName);
+    trackers.anchored = !inline;
     // Read live DOM order once per reconciliation rather than scanning it for
     // each selected/highlighted lookup. Large inline lists reconcile on edits.
     const scrollTo = trackers.scrollTo;
-    const mounted = open ? registry.options() : [];
-    const highlightedOption = mounted.find((entry) =>
-      sameValue(entry.value, highlighted.value),
-    );
+    let highlightedOption: ListboxOption | undefined;
+    trackers.scrollTo = undefined;
     if (open) {
-      const selectedOption = mounted.find((entry) =>
-        sameValue(entry.value, value),
-      );
-      const next =
+      const mounted = registry.options();
+      highlightedOption = registry.option(highlighted.value, mounted);
+      setHighlighted(
         highlightedOption?.disabled === false
           ? highlighted.value
-          : selectedOption?.disabled === false
+          : registry.option(value, mounted)?.disabled === false
             ? value
-            : (mounted.find((entry) => !entry.disabled)?.value ?? null);
-      setHighlighted(next, undefined);
-    }
-    // Keyboard navigation keeps virtual focus on the input, so it must scroll
-    // the active option explicitly after the popup becomes visible. Pointer
-    // highlights never scroll, avoiding hover/scroll feedback.
-    if (
-      open &&
-      scrollTo !== undefined &&
-      sameValue(scrollTo.value, highlighted.value) &&
-      highlightedOption?.disabled === false
-    ) {
-      // Positioning hooks may constrain the popup later in this commit.
-      queueMicrotask(() => {
-        if (signal.aborted || trackers.scrollTo !== scrollTo) return;
-        trackers.scrollTo = undefined;
-        highlightedOption.node.scrollIntoView?.({
-          block: "nearest",
-          inline: "nearest",
+            : (mounted.find((entry) => !entry.disabled)?.value ?? null),
+        undefined,
+      );
+      // Keyboard navigation keeps virtual focus on the input, so it must scroll
+      // the active option explicitly after the popup becomes visible. Pointer
+      // highlights never scroll, avoiding hover/scroll feedback.
+      if (
+        scrollTo &&
+        sameValue(scrollTo.value, highlighted.value) &&
+        highlightedOption?.disabled === false
+      ) {
+        trackers.scrollTo = scrollTo;
+        // Positioning hooks may constrain the popup later in this commit.
+        queueMicrotask(() => {
+          if (signal.aborted || trackers.scrollTo !== scrollTo) return;
+          trackers.scrollTo = undefined;
+          highlightedOption!.node.scrollIntoView?.({
+            block: "nearest",
+            inline: "nearest",
+          });
         });
-      });
-    } else trackers.scrollTo = undefined;
-    const input = popup.anchor();
-    if (input !== undefined) {
+      }
+    }
+    if (input) {
       if (__DEV__) assertControlLabel(input);
       const popupNode = registry.containerNode();
-      if (popupNode !== null) {
+      if (popupNode) {
         const labelledBy = input.getAttribute("aria-labelledby") ?? undefined;
-        const label =
-          input.getAttribute("aria-label") ??
-          (input instanceof HTMLInputElement
-            ? [...(input.labels ?? [])]
-                .map((label) => label.textContent?.trim())
-                .filter(Boolean)
-                .join(" ")
-            : undefined);
         // Referencing a textbox itself can name the listbox after its current
         // value. Reuse its label sources instead of referencing the control.
         if (labels.get(popupNode)?.sync(popupNode, labelledBy)) {
           setIdReference(
             popupNode,
             "aria-label",
-            labelledBy ? undefined : label,
+            labelledBy
+              ? undefined
+              : (input.getAttribute("aria-label") ??
+                  (input instanceof HTMLInputElement
+                    ? [...(input.labels ?? [])]
+                        .map((label) => label.textContent?.trim())
+                        .filter(Boolean)
+                        .join(" ")
+                    : undefined)),
           );
         }
       }
-      const optionId =
+      setIdReference(
+        input,
+        "aria-activedescendant",
         open && highlighted.value !== null
           ? (highlightedOption?.node.id ?? idFor(highlighted.value, "option"))
-          : undefined;
-      setIdReference(input, "aria-activedescendant", optionId);
+          : undefined,
+      );
     }
   });
 
   const getFormValue = options.getFormValue ?? String;
   const state: ComboboxState = {
-    inline: options.inline === true,
+    inline,
     labels,
-    bindHiddenInput: formReset.bind,
+    bindForm: formReset.bind,
     bindInput: (node, signal) => {
       popup.bindAnchor(node, signal);
       formReset.bind(node, signal);
     },
     bindPopup: popup.bindPopup,
     disabled,
-    formValue: value === null ? "" : getFormValue(value),
+    multiple,
     highlighted: highlighted.value,
     idFor,
     input: changeInput,
     inputValue,
     name: options.name,
-    open,
+    popup: popupState,
     popupId,
     readOnly,
     registry,
-    requestOpen,
-    nativeToggle,
     select,
     setHighlighted,
   };
 
-  return {
-    hiddenInput: () => comboboxHiddenInputMixin(state),
+  const parts = {
     input: () => comboboxInputMixin(state),
     inputValue,
     open,
-    option: (optionValue, optionOptions = {}) =>
+    option: (optionValue: Value, optionOptions: ComboboxOptionOptions = {}) =>
       listboxOptionMixin(state, {
-        disabled: optionOptions.disabled === true,
-        selected: value !== null && sameValue(value, optionValue),
+        disabled: !!optionOptions.disabled,
+        selected: values.includes(optionValue),
         textValue: optionOptions.textValue,
         value: optionValue,
       }),
     popup: () => comboboxPopupMixin(state),
-    setOpen,
-    value,
+    setOpen: popupState.setOpen,
+    value: multiple ? values : value,
+    hiddenInput: (item?: Value) => {
+      const current = multiple ? item : value;
+      return comboboxHiddenInputMixin(
+        state,
+        !multiple && current === null ? "" : getFormValue(current as Value),
+      );
+    },
   };
+  if (multiple) (parts as { remove?: typeof remove }).remove = remove;
+  return parts as ComboboxParts<Value> | MultipleComboboxParts<Value>;
 }
 
 /** {@link useCombobox} as a render-callback component. */
 export function Combobox<Value = unknown>(
-  props: ComboboxProps<Value>,
+  props: ComboboxProps<Value> | MultipleComboboxProps<Value>,
 ): FigNode {
-  return props.children(useCombobox(props));
-}
-
-function currentElement(event: Event): Element | undefined {
-  return event.currentTarget instanceof Element
-    ? event.currentTarget
-    : undefined;
-}
-
-/** Native constraints can come from later mixins or a disabled fieldset. */
-function inputUnavailable(node: HTMLElement | undefined): boolean {
   return (
-    node instanceof HTMLInputElement &&
-    (node.readOnly || node.matches(":disabled"))
-  );
+    props.children as (
+      parts: ComboboxParts<Value> | MultipleComboboxParts<Value>,
+    ) => FigNode
+  )(useCombobox(props as ComboboxOptions<Value>));
 }

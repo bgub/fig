@@ -1,4 +1,11 @@
 import {
+  choose,
+  createSelectionForm,
+  exclude,
+  type MultipleSelection,
+  usePopupSelection,
+} from "../internal/selection.ts";
+import {
   createPartReference,
   type PartReference,
 } from "../internal/part-reference.ts";
@@ -18,9 +25,7 @@ import {
   type ChangeDetails,
   createChangeDetails,
 } from "../internal/changes.ts";
-import { useControllableValue } from "../internal/controllable-value.ts";
 import { expectHost } from "../internal/diagnostics.ts";
-import { createFormReset } from "../internal/form-reset.ts";
 import { usePartIds } from "../internal/ids.ts";
 import {
   createListbox,
@@ -64,6 +69,7 @@ export interface SelectOptionOptions {
 }
 
 export interface SelectOptions<Value = unknown> {
+  multiple?: false;
   defaultOpen?: boolean;
   defaultValue?: Value | null;
   disabled?: boolean;
@@ -92,12 +98,33 @@ export interface SelectProps<Value = unknown> extends SelectOptions<Value> {
   children: (select: SelectParts<Value>) => FigNode;
 }
 
+export interface MultipleSelectOptions<Value = unknown>
+  extends
+    Omit<
+      SelectOptions<Value>,
+      "value" | "defaultValue" | "onValueChange" | "multiple"
+    >,
+    MultipleSelection<Value> {}
+export interface MultipleSelectParts<Value = unknown> extends Omit<
+  SelectParts<Value>,
+  "value" | "hiddenInput"
+> {
+  readonly value: readonly Value[];
+  hiddenInput(value: Value): MixinDescriptor;
+  remove(value: Value): void;
+}
+export interface MultipleSelectProps<
+  Value = unknown,
+> extends MultipleSelectOptions<Value> {
+  children: (parts: MultipleSelectParts<Value>) => FigNode;
+}
+
 interface SelectState {
   readonly labels: WeakMap<HTMLElement, PartReference>;
-  readonly bindHiddenInput: (node: HTMLElement, signal: AbortSignal) => void;
+  readonly bindForm: (node: HTMLElement, signal: AbortSignal) => void;
   readonly bindTrigger: (node: HTMLElement, signal: AbortSignal) => void;
   readonly disabled: boolean;
-  readonly formValue: string;
+  readonly multiple: boolean;
   readonly highlighted: unknown;
   readonly idFor: (value: unknown, part: string) => string;
   readonly name: string | undefined;
@@ -123,22 +150,21 @@ const selectTriggerBehavior = /* @__PURE__ */ createMixin(
       "aria-haspopup": "listbox",
       "aria-readonly": state.readOnly ? "true" : undefined,
       "data-readonly": state.readOnly ? "" : undefined,
-      disabled: disabled ? true : undefined,
+      disabled: disabled || undefined,
       bind: bindPart(context, state.registry, state.bindTrigger),
       mix: on("keydown", (event) => {
-        if (event.defaultPrevented) return;
         if (
+          event.defaultPrevented ||
           disabled ||
           event.isComposing ||
           event.altKey ||
           event.ctrlKey ||
           event.metaKey ||
           event.shiftKey
-        ) {
+        )
           return;
-        }
         const moved = state.registry.move(state.highlighted, event.key);
-        if (moved !== undefined) {
+        if (moved) {
           event.preventDefault();
           state.setHighlighted(moved.value, true);
           if (!state.open) state.popover.setOpen(true);
@@ -151,15 +177,16 @@ const selectTriggerBehavior = /* @__PURE__ */ createMixin(
             return;
           }
           const highlighted = state.registry.option(state.highlighted);
-          if (highlighted !== undefined && !state.readOnly) {
-            state.select(highlighted, event);
-          }
+          if (highlighted && !state.readOnly) state.select(highlighted, event);
           return;
         }
         const match = state.registry.typeahead(state.highlighted, event.key);
-        if (match === undefined) return;
+        if (!match) return;
         state.setHighlighted(match.value, true);
-        if (!state.open && !state.readOnly) state.select(match, event);
+        if (!state.open) {
+          if (state.multiple) state.popover.setOpen(true);
+          else if (!state.readOnly) state.select(match, event);
+        }
       }),
       role: "combobox",
     };
@@ -189,25 +216,24 @@ const selectPopupBehavior = /* @__PURE__ */ createMixin(
       }),
       mix: [
         on("pointerdown", (event) => {
-          if (state.registry.optionAt(event.target) !== undefined) {
-            event.preventDefault();
-          }
+          if (state.registry.optionAt(event.target)) event.preventDefault();
         }),
         on("click", (event) => {
           if (event.defaultPrevented) return;
           const option = state.registry.optionAt(event.target);
-          if (option === undefined) return;
+          if (!option) return;
           if (option.disabled) event.preventDefault();
           else if (event.button === 0) state.select(option, event);
         }),
         on("pointermove", (event) => {
           if (event.pointerType === "touch") return;
           const option = state.registry.optionAt(event.target);
-          if (option !== undefined && !option.disabled) {
+          if (option && !option.disabled) {
             state.setHighlighted(option.value, false);
           }
         }),
       ],
+      "aria-multiselectable": state.multiple ? "true" : undefined,
       role: "listbox",
     };
   },
@@ -222,71 +248,74 @@ const selectPopupMixin = /* @__PURE__ */ createMixin(
 );
 
 const selectHiddenInputMixin = /* @__PURE__ */ createMixin(
-  (context: MixinContext, state: SelectState) => {
+  (context: MixinContext, state: SelectState, formValue: string) => {
     if (__DEV__) expectHost(context, "select hidden input", "input");
     return {
-      disabled: state.disabled ? true : undefined,
+      disabled: state.disabled || undefined,
       name: context.props.name ?? state.name,
       type: "hidden",
-      value: context.props.value ?? state.formValue,
-      bind: bindPart(context, state.registry, state.bindHiddenInput),
+      value: context.props.value ?? formValue,
+      bind: bindPart(context, state.registry, state.bindForm),
     };
   },
 );
 
 /** Coordinates a custom select whose trigger, popup, and options are authored. */
 export function useSelect<Value = unknown>(
-  options: SelectOptions<Value> = {},
-): SelectParts<Value> {
-  const { disabled = false, readOnly = false } = options;
+  options: MultipleSelectOptions<Value>,
+): MultipleSelectParts<Value>;
+export function useSelect<Value = unknown>(
+  options?: SelectOptions<Value>,
+): SelectParts<Value>;
+export function useSelect<Value = unknown>(
+  options: SelectOptions<Value> | MultipleSelectOptions<Value> = {},
+): SelectParts<Value> | MultipleSelectParts<Value> {
+  const { disabled = false, multiple = false, readOnly = false } = options;
   const controlled = options.value !== undefined;
   const explicitDefault = options.defaultValue !== undefined;
   const registrationChanged = useRegistrationReconcile();
-  const selection = useControllableValue<Value | null>({
-    value: options.value,
-    defaultValue: options.defaultValue ?? null,
-    onChange: options.onValueChange,
-    equal: sameValue,
-    reconcile: registrationChanged,
-  });
-  const value = selection.value;
+  const selection = usePopupSelection<Value>(options, registrationChanged);
+  const values = selection.value;
+  const value = values[0] ?? null;
   const [highlighted, setHighlightedState] = useState<{
     readonly value: unknown;
   }>(() => ({ value }));
-  const registry = useMemo(
-    () => createListbox("select", registrationChanged),
+  const [registry, labels, trigger, navigation, formReset] = useMemo(
+    () =>
+      [
+        createListbox("select", registrationChanged),
+        new WeakMap<HTMLElement, PartReference>(),
+        createPartSlot(registrationChanged),
+        { open: false } as { open: boolean; scrollTo?: { value: unknown } },
+        createSelectionForm(values, selection.reset),
+      ] as const,
     [],
   );
-  const popover = usePopover({
-    defaultOpen: options.defaultOpen,
-    id: options.id,
-    onOpenChange: options.onOpenChange,
-    open: options.open,
-  });
-  const labels = useMemo(() => new WeakMap<HTMLElement, PartReference>(), []);
-  const trigger = useMemo(() => createPartSlot(registrationChanged), []);
-  const formReset = useMemo(() => createFormReset(selection.reset), []);
+  const popover = usePopover(options);
+  const unavailable = () =>
+    disabled || readOnly || !!trigger.node()?.matches(":disabled");
   const select = useStableEvent((option: ListboxOption, event: Event) => {
+    if (option.disabled || unavailable()) return;
+    formReset.flush();
+    const previous = selection.current();
+    const next = choose(previous, option.value as Value, multiple);
     if (
-      disabled ||
-      readOnly ||
-      option.disabled ||
-      trigger.node()?.matches(":disabled")
-    )
-      return;
-    if (
-      !selection.request(
-        () => option.value as Value,
-        createChangeDetails(event, option.node),
+      !formReset.run(previous, next, () =>
+        selection.request(() => next, createChangeDetails(event, option.node)),
       )
     )
       return;
-    popover.setOpen(false);
+    if (!multiple) popover.setOpen(false);
   });
-  const navigation = useMemo<{ open: boolean; scrollTo?: { value: unknown } }>(
-    () => ({ open: false }),
-    [],
-  );
+  const remove = useStableEvent((item: Value, _signal: AbortSignal) => {
+    if (unavailable()) return;
+    formReset.flush();
+    const previous = selection.current();
+    const next = exclude(previous, item);
+    formReset.run(previous, next, () =>
+      selection.request(() => next, createChangeDetails(null)),
+    );
+  });
   const setHighlighted = useStableEvent(
     (next: unknown, scroll: boolean | undefined) => {
       if (scroll !== undefined)
@@ -298,24 +327,23 @@ export function useSelect<Value = unknown>(
   );
 
   useBeforePaint((signal) => {
+    formReset.commit(values);
     const opening = popover.open && !navigation.open;
     navigation.open = popover.open;
     const mounted = registry.options();
-    if (!controlled && mounted.length > 0) {
-      const selected =
-        value === null ? undefined : registry.option(value, mounted);
-      const shouldRepair =
-        (value !== null && selected === undefined) ||
-        (value === null && !explicitDefault);
-      if (shouldRepair) {
-        const fallback = mounted.find((entry) => !entry.disabled);
-        const next = fallback === undefined ? null : fallback.value;
-        if (!sameValue(next, value)) {
-          const details = createChangeDetails(null);
-          if (selection.request(() => next as Value | null, details)) {
-            setHighlighted(next, undefined);
-          }
-        }
+    if (!multiple && !controlled && mounted.length) {
+      if (
+        value === null ? !explicitDefault : !registry.option(value, mounted)
+      ) {
+        const next = mounted.find((entry) => !entry.disabled)?.value ?? null;
+        if (
+          !sameValue(next, value) &&
+          selection.request(
+            () => (next === null ? [] : [next as Value]),
+            createChangeDetails(null),
+          )
+        )
+          setHighlighted(next, undefined);
       }
     }
     if (popover.open) {
@@ -328,10 +356,10 @@ export function useSelect<Value = unknown>(
       setHighlighted(next, undefined);
       // Wait until every layout hook (including optional positioning) has
       // applied its size constraints. Keep intent across interrupted commits.
-      if (opening && navigation.scrollTo === undefined)
+      if (opening && !navigation.scrollTo)
         navigation.scrollTo = { value: next };
       const scrollTo = navigation.scrollTo;
-      if (scrollTo !== undefined && sameValue(scrollTo.value, next)) {
+      if (scrollTo && sameValue(scrollTo.value, next)) {
         queueMicrotask(() => {
           if (signal.aborted || navigation.scrollTo !== scrollTo) return;
           navigation.scrollTo = undefined;
@@ -343,14 +371,16 @@ export function useSelect<Value = unknown>(
     } else navigation.scrollTo = undefined;
     const triggerNode = trigger.node();
     const popupNode = registry.containerNode();
-    if (triggerNode !== null && popupNode !== null) {
+    if (triggerNode && popupNode) {
       labels.get(popupNode)?.sync(popupNode, triggerNode.id);
-      const optionId =
+      setIdReference(
+        triggerNode,
+        "aria-activedescendant",
         popover.open && highlighted.value !== null
           ? (registry.option(highlighted.value, mounted)?.node.id ??
-            idFor(highlighted.value, "option"))
-          : undefined;
-      setIdReference(triggerNode, "aria-activedescendant", optionId);
+              idFor(highlighted.value, "option"))
+          : undefined,
+      );
     }
   });
 
@@ -360,10 +390,13 @@ export function useSelect<Value = unknown>(
   const getFormValue = options.getFormValue ?? String;
   const state: SelectState = {
     labels,
-    bindHiddenInput: formReset.bind,
-    bindTrigger: trigger.bind,
+    bindForm: formReset.bind,
+    bindTrigger: (node, signal) => {
+      trigger.bind(node, signal);
+      formReset.bind(node, signal);
+    },
     disabled,
-    formValue: value === null ? "" : getFormValue(value),
+    multiple,
     highlighted: highlighted.value,
     idFor,
     name: options.name,
@@ -376,24 +409,38 @@ export function useSelect<Value = unknown>(
     triggerId,
   };
 
-  return {
-    hiddenInput: () => selectHiddenInputMixin(state),
+  const parts = {
     open: popover.open,
-    option: (optionValue, optionOptions = {}) =>
+    option: (optionValue: Value, optionOptions: SelectOptionOptions = {}) =>
       listboxOptionMixin(state, {
-        disabled: optionOptions.disabled === true,
-        selected: value !== null && sameValue(value, optionValue),
+        disabled: !!optionOptions.disabled,
+        selected: values.includes(optionValue),
         textValue: optionOptions.textValue,
         value: optionValue,
       }),
     popup: () => selectPopupMixin(state, popover.popover()),
-    setOpen: (open) => popover.setOpen(open),
+    setOpen: (open: boolean) => popover.setOpen(open),
     trigger: () => selectTriggerMixin(state, popover.trigger()),
-    value,
+    value: multiple ? values : value,
+    hiddenInput: (item?: Value) => {
+      const current = multiple ? item : value;
+      return selectHiddenInputMixin(
+        state,
+        !multiple && current === null ? "" : getFormValue(current as Value),
+      );
+    },
   };
+  if (multiple) (parts as { remove?: typeof remove }).remove = remove;
+  return parts as SelectParts<Value> | MultipleSelectParts<Value>;
 }
 
 /** {@link useSelect} as a render-callback component. */
-export function Select<Value = unknown>(props: SelectProps<Value>): FigNode {
-  return props.children(useSelect(props));
+export function Select<Value = unknown>(
+  props: SelectProps<Value> | MultipleSelectProps<Value>,
+): FigNode {
+  return (
+    props.children as (
+      parts: SelectParts<Value> | MultipleSelectParts<Value>,
+    ) => FigNode
+  )(useSelect(props as SelectOptions<Value>));
 }

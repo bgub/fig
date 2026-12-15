@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 import { type FigNode, useState } from "@bgub/fig";
-import { createRoot, type FigRoot, flushSync } from "@bgub/fig-dom";
+import { createRoot, type FigRoot, flushSync, on } from "@bgub/fig-dom";
 import { act } from "@bgub/fig-dom/test-utils";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type SelectValueChangeHandler, useSelect } from "./select.tsx";
+import { Select, type SelectValueChangeHandler, useSelect } from "./select.tsx";
 
 const roots: FigRoot[] = [];
 
@@ -331,4 +331,180 @@ it("closes after a controlled owner synchronously accepts selection", async () =
   expect(
     required(container, "[data-trigger]").getAttribute("aria-expanded"),
   ).toBe("false");
+});
+
+it("toggles multiple options without closing and submits repeated names", async () => {
+  function Multi() {
+    const select = useSelect<string>({
+      multiple: true,
+      name: "fruit",
+      defaultValue: ["a"],
+      getFormValue: (v) => v.toUpperCase(),
+    });
+    return (
+      <form>
+        <button mix={select.trigger()}>Fruit</button>
+        <div mix={select.popup()}>
+          <div mix={select.option("a")}>Apple</div>
+          <div mix={select.option("b")}>Banana</div>
+        </div>
+        {select.value.map((v) => (
+          <input key={v} mix={select.hiddenInput(v)} />
+        ))}
+      </form>
+    );
+  }
+  const host = await render(<Multi />);
+  const form = host.querySelector("form")!;
+  const trigger = required(host, "button");
+  const values = () => new FormData(form).getAll("fruit");
+  const [a, b] = options(host);
+  await keydown(trigger, "ArrowDown");
+  await keydown(trigger, "Enter");
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  expect(
+    required(host, '[role="listbox"]').getAttribute("aria-multiselectable"),
+  ).toBe("true");
+  expect(values()).toEqual(["A", "B"]);
+  await click(a!);
+  await click(b!);
+  expect(values()).toEqual([]);
+  await act(() => form.reset());
+  expect(values()).toEqual(["A"]);
+});
+
+it("proposes each multiple selection against the controlled value", async () => {
+  const changes: (readonly string[])[] = [];
+  function Multi() {
+    const select = useSelect<string>({
+      multiple: true,
+      value: [],
+      open: true,
+      onValueChange: (v) => changes.push(v),
+    });
+    return (
+      <>
+        <button mix={select.trigger()}>Fruit</button>
+        <div mix={select.popup()}>
+          <div mix={select.option("a")}>Apple</div>
+        </div>
+      </>
+    );
+  }
+  const host = await render(<Multi />);
+  const apple = options(host)[0]!;
+  await click(apple);
+  await click(apple);
+  expect(changes).toEqual([["a"], ["a"]]);
+  expect(apple.getAttribute("aria-selected")).toBe("false");
+});
+
+it("respects disabled, readOnly, and fieldset disabled in multiple mode and keeps remove() fresh", async () => {
+  let setFlags = (_next: {
+    disabled?: boolean;
+    readOnly?: boolean;
+    fieldsetDisabled?: boolean;
+  }) => {};
+  let capturedRemove: ((item: string) => void) | undefined;
+  function Multi() {
+    const [flags, set] = useState<{
+      disabled?: boolean;
+      readOnly?: boolean;
+      fieldsetDisabled?: boolean;
+    }>({});
+    setFlags = set;
+    const select = useSelect<string>({
+      multiple: true,
+      defaultValue: ["a", "b"],
+      open: true,
+      disabled: flags.disabled,
+      readOnly: flags.readOnly,
+    });
+    if (!flags.disabled && !flags.readOnly && !flags.fieldsetDisabled) {
+      capturedRemove = (item) => select.remove(item);
+    }
+    return (
+      <fieldset disabled={flags.fieldsetDisabled}>
+        <button mix={select.trigger()}>Fruit</button>
+        <div mix={select.popup()}>
+          <div mix={select.option("a")}>Apple</div>
+          <div mix={select.option("b")}>Banana</div>
+          <div mix={select.option("c")}>Cherry</div>
+        </div>
+        <output>{select.value.join(",")}</output>
+      </fieldset>
+    );
+  }
+  const host = await render(<Multi />);
+  const output = () => required(host, "output").textContent;
+  const trigger = required(host, "button");
+  const [, , cherry] = options(host);
+
+  // Stale captured remove() observes committed disabled/readOnly updates.
+  await act(() => setFlags({ disabled: true }));
+  await act(() => capturedRemove!("a"));
+  await click(cherry!);
+  expect(output()).toBe("a,b");
+
+  await act(() => setFlags({ readOnly: true }));
+  await act(() => capturedRemove!("a"));
+  await click(cherry!);
+  expect(output()).toBe("a,b");
+
+  // happy-dom does not implement inherited fieldset :disabled matching.
+  const origMatches = trigger.matches.bind(trigger);
+  let fieldsetMatches = true;
+  const matchesSpy = vi
+    .spyOn(trigger, "matches")
+    .mockImplementation(
+      (selector) =>
+        (fieldsetMatches && selector === ":disabled") || origMatches(selector),
+    );
+  await act(() => setFlags({ fieldsetDisabled: true }));
+  await act(() => capturedRemove!("a"));
+  await click(cherry!);
+  expect(output()).toBe("a,b");
+
+  fieldsetMatches = false;
+  matchesSpy.mockRestore();
+  await act(() => setFlags({}));
+  await act(() => capturedRemove!("a"));
+  expect(output()).toBe("b");
+});
+
+it("resets an empty multiple <Select multiple> after remove()", async () => {
+  const host = await render(
+    <form>
+      <Select multiple name="fruit" defaultValue={["a"]}>
+        {(select) => (
+          <>
+            <button data-trigger="" mix={select.trigger()}>
+              Fruit
+            </button>
+            <div mix={select.popup()}>
+              <div mix={select.option("a")}>Apple</div>
+              <div mix={select.option("b")}>Banana</div>
+            </div>
+            {select.value.map((item) => (
+              <input key={item} mix={select.hiddenInput(item)} />
+            ))}
+            <button
+              type="button"
+              data-clear=""
+              mix={on("click", () => select.remove("a"))}
+            >
+              Clear
+            </button>
+          </>
+        )}
+      </Select>
+    </form>,
+  );
+  const form = host.querySelector("form")!;
+  const values = () => new FormData(form).getAll("fruit");
+  expect(values()).toEqual(["a"]);
+  await click(required(host, "[data-clear]"));
+  expect(values()).toEqual([]);
+  await act(() => form.reset());
+  expect(values()).toEqual(["a"]);
 });

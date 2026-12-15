@@ -1,3 +1,4 @@
+import { choose, sameValues } from "../internal/selection.ts";
 import {
   createMixin,
   type FigNode,
@@ -188,16 +189,7 @@ export function useListbox<Value = unknown>(
   const select = useStableEvent((option: ListboxOption, event: Event) => {
     if (disabled || readOnly || option.disabled) return;
     selection.request(
-      (current) => {
-        const selected = current.some((value) =>
-          sameValue(value, option.value),
-        );
-        return multiple
-          ? selected
-            ? current.filter((value) => !sameValue(value, option.value))
-            : [...current, option.value as Value]
-          : [option.value as Value];
-      },
+      (current) => choose(current, option.value as Value, multiple),
       createChangeDetails(event, option.node),
     );
   });
@@ -258,14 +250,4 @@ export function useListbox<Value = unknown>(
 /** {@link useListbox} as a render-callback component. */
 export function Listbox<Value = unknown>(props: ListboxProps<Value>): FigNode {
   return props.children(useListbox(props));
-}
-
-function sameValues(
-  left: readonly unknown[],
-  right: readonly unknown[],
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every((value, index) => sameValue(value, right[index]))
-  );
 }

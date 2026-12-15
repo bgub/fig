@@ -1,4 +1,5 @@
 import { assertUniqueValues } from "./diagnostics.ts";
+import { onAbort } from "./parts.ts";
 
 declare const __FIG_DEV__: boolean | undefined;
 
@@ -26,15 +27,11 @@ export function createPartCollection<Value>(changed: () => void = () => {}) {
     const entry = { node, signal, value };
     entries.set(node, entry);
     changed();
-    signal.addEventListener(
-      "abort",
-      () => {
-        if (entries.get(node) !== entry) return;
-        entries.delete(node);
-        changed();
-      },
-      { once: true },
-    );
+    onAbort(signal, () => {
+      if (entries.get(node) !== entry) return;
+      entries.delete(node);
+      changed();
+    });
     return true;
   }
   return {
@@ -55,15 +52,11 @@ export function createPartSlot(changed: () => void = () => {}) {
     const registration = { node, signal };
     current = registration;
     changed();
-    signal.addEventListener(
-      "abort",
-      () => {
-        if (current !== registration) return;
-        current = null;
-        changed();
-      },
-      { once: true },
-    );
+    onAbort(signal, () => {
+      if (current !== registration) return;
+      current = null;
+      changed();
+    });
     return true;
   }
   return { bind, node: () => current?.node ?? null };
@@ -111,21 +104,14 @@ export function createDomRegistry<
     if (__DEV__) items();
   }
 
-  function containerNode(): HTMLElement | null {
-    return container.node();
-  }
-
   /** Every mounted item this container owns, in DOM order. */
   function items(): readonly Item[] {
     const owner = container.node();
-    if (owner === null) return [];
+    if (!owner) return [];
     const ordered: Item[] = [];
     for (const node of owner.querySelectorAll<HTMLElement>(itemSelector)) {
       const registration = registrations.get(node);
-      if (
-        registration !== undefined &&
-        node.closest(containerSelector) === owner
-      ) {
+      if (registration && node.closest(containerSelector) === owner) {
         ordered.push(registration);
       }
     }
@@ -135,20 +121,18 @@ export function createDomRegistry<
 
   /** The registered item an event happened inside, when this container owns it. */
   function itemAt(target: EventTarget | null): Item | undefined {
-    if (!(target instanceof Element)) return undefined;
+    if (!(target instanceof Element)) return;
     const owner = container.node();
-    if (owner === null) return undefined;
+    if (!owner) return;
     const node = target.closest<HTMLElement>(itemSelector);
-    if (node === null || node.closest(containerSelector) !== owner) {
-      return undefined;
-    }
+    if (!node || node.closest(containerSelector) !== owner) return;
     return registrations.get(node);
   }
 
   return {
     bindContainer,
     bindEntry,
-    containerNode,
+    containerNode: container.node,
     itemAt,
     items,
   };

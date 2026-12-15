@@ -75,7 +75,7 @@ export function createListbox(name: string, registrationChanged: () => void) {
   function bindContainer(node: HTMLElement, signal: AbortSignal): void {
     if (!registry.bindContainer(node, signal)) return;
     onAbort(signal, () => {
-      if (searchTimer !== undefined) clearTimeout(searchTimer);
+      clearTimeout(searchTimer);
       searchTimer = undefined;
       search = "";
     });
@@ -98,23 +98,27 @@ export function createListbox(name: string, registrationChanged: () => void) {
 
   function move(current: unknown, key: string): ListboxOption | undefined {
     const enabled = registry.items().filter((entry) => !entry.disabled);
-    if (enabled.length === 0) return undefined;
+    const count = enabled.length;
+    if (!count) return;
     if (key === "Home") return enabled[0];
-    if (key === "End") return enabled.at(-1);
-    if (key !== "ArrowDown" && key !== "ArrowUp") return undefined;
+    if (key === "End") return enabled[count - 1];
+    if (key !== "ArrowDown" && key !== "ArrowUp") return;
     const currentIndex = enabled.findIndex((entry) =>
       sameValue(entry.value, current),
     );
-    if (currentIndex === -1) {
-      return key === "ArrowDown" ? enabled[0] : enabled.at(-1);
-    }
     const delta = key === "ArrowDown" ? 1 : -1;
-    return enabled[(currentIndex + delta + enabled.length) % enabled.length];
+    return enabled[
+      currentIndex === -1
+        ? delta > 0
+          ? 0
+          : count - 1
+        : (currentIndex + delta + count) % count
+    ];
   }
 
   function typeahead(current: unknown, key: string): ListboxOption | undefined {
-    if (key.length !== 1 || key === " ") return undefined;
-    if (searchTimer !== undefined) clearTimeout(searchTimer);
+    if (key.length !== 1 || key === " ") return;
+    clearTimeout(searchTimer);
     searchTimer = setTimeout(() => {
       search = "";
     }, 500);
@@ -130,11 +134,9 @@ export function createListbox(name: string, registrationChanged: () => void) {
       const candidate = enabled[(start + offset) % enabled.length]!;
       const text =
         candidate.textValue ?? candidate.node.textContent?.trim() ?? "";
-      if (text.toLocaleLowerCase().startsWith(search)) {
-        return candidate;
-      }
+      if (text.toLocaleLowerCase().startsWith(search)) return candidate;
     }
-    return undefined;
+    return;
   }
 
   return {

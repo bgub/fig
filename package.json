@@ -59,7 +59,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "1.8 kB"
+      "limit": "2 kB"
     },
     {
       "path": "packages/fig-headless/dist/combobox.js",
@@ -67,7 +67,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "5.3 kB"
+      "limit": "5.4 kB"
     },
     {
       "path": "packages/fig-headless/dist/field.js",
@@ -75,7 +75,23 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "1.4 kB"
+      "limit": "3 kB"
+    },
+    {
+      "path": "packages/fig-headless/dist/form.js",
+      "ignore": [
+        "@bgub/fig",
+        "@bgub/fig-dom"
+      ],
+      "limit": "1.15 kB"
+    },
+    {
+      "path": "packages/fig-headless/dist/number-field.js",
+      "ignore": [
+        "@bgub/fig",
+        "@bgub/fig-dom"
+      ],
+      "limit": "2.7 kB"
     },
     {
       "path": "packages/fig-headless/dist/listbox.js",
@@ -91,7 +107,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "1.8 kB"
+      "limit": "2 kB"
     },
     {
       "path": "packages/fig-headless/dist/dialog.js",
