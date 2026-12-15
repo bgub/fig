@@ -5,6 +5,7 @@ import {
   NoFlags,
   PlacementFlag,
 } from "./fiber-work.ts";
+import { DefaultLane, NoLanes, SyncLane } from "./lanes.ts";
 import { RenderAttempt } from "./render-attempt.ts";
 
 const owner = () => ({ flags: NoFlags });
@@ -21,7 +22,7 @@ it("accumulates work while indexing each owner once", () => {
 it("releases discarded work for re-indexing without removing its other flags", () => {
   const attempt = new RenderAttempt();
   const kept = owner();
-  const discarded = { flags: NoFlags, retryQueueReads: ["pending"] };
+  const discarded = owner();
   attempt.record(kept);
   const checkpoint = attempt.checkpoint();
   attempt.record(discarded, EffectFlag);
@@ -29,9 +30,30 @@ it("releases discarded work for re-indexing without removing its other flags", (
   expect(attempt.commitIndex).toEqual([kept]);
   expect(kept.flags & CommitIndexedFlag).toBe(CommitIndexedFlag);
   expect(discarded.flags).toBe(EffectFlag);
-  expect(discarded.retryQueueReads).toBeUndefined();
   attempt.record(discarded);
   expect(attempt.commitIndex).toEqual([kept, discarded]);
+});
+
+it("preserves nested retry lanes only while the fallback is retained", () => {
+  const attempt = new RenderAttempt();
+  attempt.recordQueuedHook("sibling", "before");
+  const outer = attempt.checkpoint();
+  attempt.recordQueuedHook("outer", "before");
+  const inner = attempt.checkpoint();
+  attempt.recordQueuedHook("inner", "before");
+  attempt.rollback(inner, SyncLane);
+  attempt.rollback(outer, DefaultLane);
+  expect(attempt.queuedHooks.map((read) => read.retryLanes)).toEqual([
+    NoLanes,
+    DefaultLane,
+    SyncLane,
+  ]);
+  attempt.rollback(outer);
+  expect(attempt.queuedHooks.map((read) => read.candidate)).toEqual([
+    "sibling",
+  ]);
+  attempt.dispose();
+  expect(attempt.queuedHooks).toEqual([]);
 });
 
 it("clears membership from every owner when disposing the attempt", () => {
@@ -89,12 +111,15 @@ it("isolates observations when attempts reuse the same fiber", () => {
 it("discards shadow observations before the real invocation", () => {
   const attempt = new RenderAttempt();
   const reader = owner();
+  const checkpoint = attempt.checkpoint();
   const reads = attempt.dataReads(reader);
   reads.set("key", { value: "shadow" });
   attempt.observeStore(reader, () => "shadow", "shadow");
-  attempt.resetReads(reader);
+  attempt.recordQueuedHook("shadow", "previous");
+  attempt.rollback(checkpoint);
   expect(reads.size).toBe(0);
-  expect(attempt.reads.get(reader)?.stores).toEqual([]);
+  expect(attempt.reads.has(reader)).toBe(false);
+  expect(attempt.queuedHooks).toEqual([]);
   attempt.observeStore(reader, () => "real", "real");
   expect(attempt.reads.get(reader)?.stores).toHaveLength(1);
 });

@@ -239,51 +239,34 @@ export function createElement<P extends Props>(
   config?: (P & { key?: Key | null }) | null,
   child?: FigNode,
 ): FigElement<P> {
-  const argLen = arguments.length;
-  let childrenArg: FigNode | undefined;
-  if (argLen === 3) {
-    childrenArg = child;
-  } else if (argLen > 3) {
-    const list: FigNode[] = [];
-    for (let i = 2; i < argLen; i += 1) list.push(arguments[i]);
-    childrenArg = list;
-  }
-
-  if (config == null) {
-    return {
-      $$typeof: FigElementSymbol,
-      type,
-      key: null,
-      props: (argLen > 2 ? { children: childrenArg } : {}) as P & {
-        children?: FigNode;
-      },
-    };
-  }
-
+  // Keep the common zero- and one-child calls free of rest arrays.
+  const children =
+    arguments.length > 3
+      ? (Array.prototype.slice.call(arguments, 2) as FigNode[])
+      : child;
   let key: Key | null = null;
   let props: P & { children?: FigNode };
-  if (Object.prototype.propertyIsEnumerable.call(config, "key")) {
-    // Destructure `key` via object rest so keyed elements stay in V8 fast
-    // properties mode (no `delete props.key`) while preserving exact own
-    // enumerable string/symbol spread semantics and safe `__proto__` handling.
-    const { key: rawKey, ...rest } = config;
-    key = rawKey ?? null;
-    props = rest as P & { children?: FigNode };
+  if (config == null) {
+    props = (arguments.length > 2 ? { children } : {}) as P & {
+      children?: FigNode;
+    };
   } else {
-    props = { ...config } as P & { children?: FigNode };
+    if (Object.prototype.propertyIsEnumerable.call(config, "key")) {
+      // Destructure `key` via object rest so keyed elements stay in V8 fast
+      // properties mode (no `delete props.key`) while preserving exact own
+      // enumerable string/symbol spread semantics and safe `__proto__` handling.
+      const { key: rawKey, ...rest } = config;
+      key = rawKey ?? null;
+      props = rest as P & { children?: FigNode };
+    } else {
+      props = { ...config } as P & { children?: FigNode };
+    }
+
+    if (arguments.length > 2) props.children = children;
+    if (typeof type === "string" && "mix" in props)
+      props = resolveHostMix(type, props);
   }
-
-  if (argLen > 2) props.children = childrenArg;
-
-  return {
-    $$typeof: FigElementSymbol,
-    type,
-    key,
-    props:
-      typeof type === "string" && "mix" in props
-        ? resolveHostMix(type, props)
-        : props,
-  };
+  return { $$typeof: FigElementSymbol, type, key, props };
 }
 
 /** Checks whether valid element. */

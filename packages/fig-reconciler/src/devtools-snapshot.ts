@@ -77,7 +77,7 @@ interface DevtoolsFiber {
   index: number;
   props: Props;
   memoizedProps: Props | null;
-  memoizedState: DevtoolsHook[] | null;
+  memoizedState: readonly DevtoolsHook[];
   stateNode: unknown;
   boundaryState: unknown;
   child: DevtoolsFiber | null;
@@ -332,10 +332,9 @@ function devtoolsProps(node: DevtoolsFiber): Props {
 }
 
 function devtoolsHooks(
-  fiberHooks: DevtoolsHook[] | null,
+  fiberHooks: readonly DevtoolsHook[],
 ): FigDevtoolsHookSnapshot[] {
   const hooks: FigDevtoolsHookSnapshot[] = [];
-  if (fiberHooks === null) return hooks;
 
   for (let i = 0; i < fiberHooks.length; i += 1) {
     const hook = fiberHooks[i];

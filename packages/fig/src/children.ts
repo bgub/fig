@@ -5,8 +5,6 @@ import {
   type FigNode,
   type FigPortal,
   FigPortalSymbol,
-  isPortal,
-  isValidElement,
 } from "./element.ts";
 import { isThenable } from "./thenables.ts";
 
@@ -48,6 +46,15 @@ export function collectChildren(
   return children;
 }
 
+function isElementOrPortal(
+  node: FigNode,
+): node is FigElement<any> | FigPortal<any> {
+  if (typeof node !== "object" || node === null || !("$$typeof" in node))
+    return false;
+  const brand = node.$$typeof;
+  return brand === FigElementSymbol || brand === FigPortalSymbol;
+}
+
 function collectArrayChildren(
   children: FigNode[],
   slots: ChildSlot[] | undefined,
@@ -56,31 +63,21 @@ function collectArrayChildren(
   let index = 0;
   for (; index < children.length; index += 1) {
     const child = children[index];
-    if (typeof child === "object" && child !== null) {
-      const brand = "$$typeof" in child ? child.$$typeof : undefined;
-      if (brand === FigElementSymbol || brand === FigPortalSymbol) {
-        previousWasText = false;
-        continue;
-      }
-      if (Array.isArray(child)) break;
-    } else if (typeof child === "string") {
-      if (child !== "" && !previousWasText) {
-        previousWasText = true;
-        continue;
-      }
-      break;
-    } else if (
-      child == null ||
-      typeof child === "boolean" ||
-      typeof child === "number"
-    ) {
-      break;
-    }
-    if (isThenable(child)) {
+    if (typeof child === "string") {
+      if (child === "" || previousWasText) break;
+      previousWasText = true;
+    } else {
       previousWasText = false;
-      continue;
+      if (isElementOrPortal(child)) continue;
+      if (
+        Array.isArray(child) ||
+        child == null ||
+        typeof child === "boolean" ||
+        typeof child === "number"
+      )
+        break;
+      if (!isThenable(child)) throw invalidChildError(child);
     }
-    throw invalidChildError(child);
   }
   if (index === children.length) return children as NormalizedChild[];
 
@@ -124,7 +121,7 @@ function collectChild(
     return;
   }
 
-  if (isValidElement(node) || isPortal(node)) {
+  if (isElementOrPortal(node)) {
     children.push(node);
     // A keyed child is matched by key; its slot is never read.
     slots?.push(node.key === null ? slotPath(path, index) : index);

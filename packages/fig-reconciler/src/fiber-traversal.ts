@@ -35,10 +35,8 @@ function walkFiberTree<Node extends TreeNode<Node>>(
     if (shouldDescend) {
       if (sibling !== null) (stack ??= []).push(sibling);
       cursor = cursor.child!;
-    } else if (sibling !== null) {
-      cursor = sibling;
     } else {
-      cursor = stack !== null && stack.length > 0 ? stack.pop()! : null;
+      cursor = sibling ?? stack?.pop() ?? null;
     }
   }
 }

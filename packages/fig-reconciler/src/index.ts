@@ -582,6 +582,10 @@ interface Hook<S = any> {
   memoizedState: S;
 }
 
+// Shared by fibers with no hooks. A render allocates its own array on
+// the first write and may reuse the entire previous array on a clean pass.
+const NoHooks: readonly Hook[] = [];
+
 interface QueuedHook<S = any> extends Hook<S> {
   kind: QueuedHookKind;
   baseState: S;
@@ -589,12 +593,6 @@ interface QueuedHook<S = any> extends Hook<S> {
   // Absolute queue position observed by this render candidate.
   readThrough: number;
   queue: HookQueue<S>;
-}
-
-interface RetryQueueRead {
-  candidate: QueuedHook;
-  committed: QueuedHook | null;
-  lanes: Lanes;
 }
 
 interface EffectInstance extends RunInstance {
@@ -765,7 +763,7 @@ interface Fiber<
   props: Props;
   memoizedProps: Props | null;
   committedProps: Props | null;
-  memoizedState: Hook<any>[] | null;
+  memoizedState: readonly Hook[];
   stateNode:
     | HostNode<Instance, TextInstance>
     | FiberRoot<Container, Instance, TextInstance>
@@ -795,8 +793,6 @@ interface Fiber<
   // Activity state is shared by both generations so stale return chains see
   // the committed visibility state.
   boundaryState: BoundaryState<Container, Instance, TextInstance> | null;
-  // Queue reads from a discarded primary, released only if fallback commits.
-  retryQueueReads: RetryQueueRead[] | undefined;
   // Suspense/ErrorBoundary only: attempt ownership when this boundary began,
   // so capture releases all observations and work from its discarded subtree.
   renderCheckpoint?: RenderCheckpoint;
@@ -819,7 +815,7 @@ function createFiber<Container, Instance, TextInstance>(
     props,
     memoizedProps: null,
     committedProps: null,
-    memoizedState: null,
+    memoizedState: NoHooks,
     stateNode,
     return: null,
     child: null,
@@ -838,7 +834,6 @@ function createFiber<Container, Instance, TextInstance>(
     assetResourceOwner: null,
     boundaryState: null,
     hiddenPrimaryChild: null,
-    retryQueueReads: undefined,
   };
 }
 
@@ -1018,7 +1013,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   let hasDataReads = false;
   let renderingFiber: F | null = null;
   let renderingRoot: R | null = null;
-  let currentHooks: Hook[] | null = null;
+  let currentHooks = NoHooks;
   let wipHooks: Hook[] | null = null;
   let hookIndex = 0;
   let localIdCounter = 0;
@@ -1399,7 +1394,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     const lane = requestUpdateLane();
     if (__DEV__) root.element = children;
-    const state = root.current.memoizedState![0] as QueuedHook<FigNode>;
+    const state = root.current.memoizedState[0] as QueuedHook<FigNode>;
     // Root renders follow the same priority/rebase rules as component state.
     // A high-priority child update must not publish pending transition props.
     scheduleHookUpdate(root.current, state.queue, () => children, lane);
@@ -1964,10 +1959,9 @@ export function createRenderer<Container, Instance, TextInstance>(
         pushContextProvider(node, root);
         break;
       case RootTag: {
-        const state = {
-          ...(node.memoizedState![0] as QueuedHook<FigNode>),
-        };
-        processHookQueue(root, node, state);
+        const previous = node.memoizedState[0] as QueuedHook<FigNode>;
+        const state = { ...previous };
+        processHookQueue(root, node, state, previous);
         node.memoizedState = [state];
         node.props.children = state.memoizedState;
         break;
@@ -2442,32 +2436,37 @@ export function createRenderer<Container, Instance, TextInstance>(
         // trace so impure renders surface in development. Skipping
         // reconciliation keeps the pass free of child and deletion effects.
         const nextClientIdBefore = root.nextClientId;
+        const checkpoint = root.attempt.checkpoint();
+        const flags = node.flags;
         const shadowResult = (node.type as Component)(node.props);
         // Discarded promise children can still reject. Observe them without
         // comparing identities: mount-time useMemo intentionally recomputes
         // between the passes, while the committed result owns rendering.
         observeDiscardedPromiseChildren(shadowResult);
-        if (currentHooks !== null && hookIndex < currentHooks.length) {
+        if (hookIndex < currentHooks.length) {
           throw hookOrderError("fewer");
         }
         // Client ids are attempt-scoped during the strict shadow pass: the
         // real invocation must observe the same allocation sequence.
         root.nextClientId = nextClientIdBefore;
+        // Discard queue acknowledgements along with reads and effects.
+        root.attempt.rollback(checkpoint);
+        node.flags = flags;
         prepareHookRender(node, root);
         node.effects = null;
       }
       const rendered = (node.type as Component)(node.props);
-      if (currentHooks !== null && hookIndex < currentHooks.length) {
+      if (hookIndex < currentHooks.length) {
         throw hookOrderError("fewer");
       }
       reconcileCurrentChildren(node, rendered, root);
     } finally {
-      node.memoizedState = wipHooks ?? (hookIndex > 0 ? currentHooks : null);
+      node.memoizedState = wipHooks ?? (hookIndex > 0 ? currentHooks : NoHooks);
       setCurrentDataStore(previousDataStore);
       setCurrentDispatcher(previousDispatcher);
       renderingFiber = null;
       renderingRoot = null;
-      currentHooks = null;
+      currentHooks = NoHooks;
       wipHooks = null;
       hookIndex = 0;
       localIdCounter = 0;
@@ -2477,14 +2476,13 @@ export function createRenderer<Container, Instance, TextInstance>(
   function prepareHookRender(node: F, root: R): void {
     renderingFiber = node;
     renderingRoot = root;
-    currentHooks = node.alternate?.memoizedState ?? null;
+    currentHooks = node.alternate?.memoizedState ?? NoHooks;
     wipHooks = null;
     hookIndex = 0;
     localIdCounter = 0;
-    node.memoizedState = null;
+    node.memoizedState = NoHooks;
     node.contextDependencies = null;
     node.flags &= ~LiveHookStaticFlag;
-    root.attempt.resetReads(node);
     if (hasDataReads) root.attempt.record(node, DataDependencyFlag);
   }
 
@@ -2796,21 +2794,20 @@ export function createRenderer<Container, Instance, TextInstance>(
   ): [S, StateSetter<S>] {
     const hook = updateQueuedHook(StateHook, initialState);
     const queue = hook.queue;
-    const fiber = renderingFiber!;
+    queue.dispatch ??= createStateSetter(renderingFiber!, queue);
+    return [hook.memoizedState, queue.dispatch];
+  }
 
-    // The queue object persists across renders, so the dispatch created on
-    // mount is always present afterwards.
-    queue.dispatch ??= (action: StateUpdate<S>) => {
+  // Only mount captures a fiber and queue. Updates reuse this closure.
+  function createStateSetter<S>(fiber: F, queue: HookQueue<S>): StateSetter<S> {
+    return (action) => {
       if (renderingFiber !== null) {
         throw new Error(
           "State updates are not allowed while rendering a component.",
         );
       }
-
       scheduleHookUpdate(fiber, queue, action, requestUpdateLane());
     };
-
-    return [hook.memoizedState, queue.dispatch];
   }
 
   function updateActionStateHook<S, Args extends unknown[]>(
@@ -2820,7 +2817,6 @@ export function createRenderer<Container, Instance, TextInstance>(
     const hook: QueuedHook<ActionState<S, Args>> = updateQueuedHook(
       ActionStateHook,
       () => createActionState(action, initialState),
-      true,
     );
     const queue = hook.queue;
     const fiber = renderingFiber!;
@@ -2886,16 +2882,12 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function updateIdHook(): string {
     const oldHook = readOldHook(IdHook) as Hook<string> | null;
-    localIdCounter += 1;
+    const localId = localIdCounter++;
     if (oldHook !== null) {
       keepOldHook(oldHook);
       return oldHook.memoizedState;
     }
-    const id = createFiberId(
-      renderingRoot!,
-      renderingFiber!,
-      localIdCounter - 1,
-    );
+    const id = createFiberId(renderingRoot!, renderingFiber!, localId);
     writeHook(createHook(IdHook, id));
     return id;
   }
@@ -3077,29 +3069,25 @@ export function createRenderer<Container, Instance, TextInstance>(
   function updateQueuedHook<S>(
     kind: QueuedHookKind,
     initialState: S | (() => S),
-    alwaysClone = false,
   ): QueuedHook<S> {
     const oldHook = readOldHook(kind) as QueuedHook<S> | null;
+    // Action state also publishes a new action when its queue is idle.
     if (
-      !alwaysClone &&
       oldHook !== null &&
+      kind !== ActionStateHook &&
       oldHook.baseQueue === null &&
       oldHook.queue.pending === null
     ) {
       keepOldHook(oldHook);
       return oldHook;
     }
-    const hook: QueuedHook<S> =
+    const hook =
       oldHook === null
         ? createQueuedHook(kind, resolveInitialState(initialState))
         : { ...oldHook };
-
     writeHook(hook);
-
-    if (hook.baseQueue !== null || hook.queue.pending !== null) {
-      processHookQueue(renderingRoot!, renderingFiber!, hook);
-    }
-
+    if (oldHook !== null)
+      processHookQueue(renderingRoot!, renderingFiber!, hook, oldHook);
     return hook;
   }
 
@@ -3212,34 +3200,34 @@ export function createRenderer<Container, Instance, TextInstance>(
     return getServerSnapshot();
   }
 
-  function processHookQueue<S>(root: R, owner: F, hook: QueuedHook<S>): void {
+  function processHookQueue<S>(
+    root: R,
+    owner: F,
+    hook: QueuedHook<S>,
+    committed: QueuedHook<S>,
+  ): void {
     const queue = hook.queue;
     const pending = queue.pending;
-    const pStart = pending === null ? 0 : hook.readThrough - queue.offset;
-    const unread =
-      pending === null || pStart >= pending.length
-        ? null
-        : pStart === 0
-          ? pending
-          : pending.slice(pStart);
-    if (unread !== null) hook.readThrough = queue.offset + pending!.length;
-    const updates =
-      hook.baseQueue === null
-        ? unread
-        : unread === null
-          ? hook.baseQueue
-          : hook.baseQueue.concat(unread);
-    // A retry can inherit readThrough from an uncommitted primary. Even
-    // without unread updates, commit must acknowledge that pending prefix.
+    let updates = hook.baseQueue;
     if (
-      pending !== null ||
-      hook.baseQueue !== null ||
-      queue.transitionLanes !== NoLanes
-    ) {
-      root.attempt.recordQueuedHook(hook);
+      pending === null &&
+      updates === null &&
+      queue.transitionLanes === NoLanes
+    )
+      return;
+
+    // A suspended mount may already have read the pending prefix. Commit
+    // still owes the acknowledgement even when there is nothing to replay.
+    root.attempt.recordQueuedHook(hook, committed);
+    if (pending !== null) {
+      const start = hook.readThrough - queue.offset;
+      if (start < pending.length) {
+        const unread = start === 0 ? pending : pending.slice(start);
+        hook.readThrough = queue.offset + pending.length;
+        updates = updates === null ? unread : updates.concat(unread);
+      }
     }
     if (updates === null) return;
-    root.attempt.record(owner);
     const { renderLanes } = root;
 
     let state = hook.baseState;
@@ -3365,9 +3353,10 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function writeHook(hook: Hook): void {
-    wipHooks ??= hookIndex > 0 ? currentHooks!.slice(0, hookIndex) : [];
-    wipHooks.push(hook);
-    hookIndex += 1;
+    // Include the slot being replaced so updating the last hook does not
+    // immediately grow and recopy the array after slicing its prefix.
+    wipHooks ??= hookIndex === 0 ? [] : currentHooks.slice(0, hookIndex + 1);
+    wipHooks[hookIndex++] = hook;
   }
 
   function keepOldHook(oldHook: Hook): void {
@@ -3482,17 +3471,14 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function readOldHook(kind: HookKind): Hook | null {
-    const fiber = requireRenderingFiber();
-    const hooks = currentHooks;
-    if (hooks === null || hookIndex >= hooks.length) {
-      const previous = fiber.alternate;
-      if (previous !== null && previous.memoizedProps !== null) {
+    if (hookIndex >= currentHooks.length) {
+      if (requireRenderingFiber().alternate?.memoizedProps != null) {
         throw hookOrderError("more");
       }
       return null;
     }
 
-    const hook = hooks[hookIndex];
+    const hook = currentHooks[hookIndex];
     if (hook.kind !== kind) {
       throw new Error(
         `Hook order changed: expected ${hookKindName(hook.kind)}, ` +
@@ -3513,13 +3499,12 @@ export function createRenderer<Container, Instance, TextInstance>(
     if (root.hydrationScope !== null) completeHydration(root, node);
 
     if ((node.flags & AdoptedFlag) !== 0) {
+      // The clone already carries the current lanes, context mask and
+      // memoized props. A bailout only needs the skipped subtree's flags.
       const alternate = node.alternate!;
-      node.childLanes = alternate.childLanes;
       node.subtreeFlags = alternate.subtreeFlags;
-      node.contextMask = alternate.contextMask;
       node.flags |= alternate.flags & StaticFlagsMask;
       if (!__DEV__) node.flags &= ~AdoptedFlag;
-      node.memoizedProps = node.props;
       return;
     }
 
@@ -3629,9 +3614,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     // Zero-allocation fast paths for empty, text, and single-element children.
     if (children == null || typeof children === "boolean" || children === "") {
-      if (currentFirstChild !== null) {
-        appendDeletions(root, parent, currentFirstChild);
-      }
+      appendDeletions(root, parent, currentFirstChild);
       return;
     }
 
@@ -3654,89 +3637,68 @@ export function createRenderer<Container, Instance, TextInstance>(
     const nextLen = nextChildren?.length ?? 1;
 
     let previous: F | null = null;
-    let old: F | null = currentFirstChild;
-    let index = 0;
+    let old = currentFirstChild;
     let lastPlacedIndex = 0;
+    let remaining:
+      | { keyed: Map<string, F>; unkeyed: Map<ChildSlot, F> }
+      | undefined;
 
-    for (; old !== null && index < nextLen; index += 1) {
+    for (let index = 0; index < nextLen; index += 1) {
       const child = single ?? nextChildren![index];
       const slot = slots[index] ?? index;
-      if (!sameChildKey(old, child, slot) || !sameType(old, child)) break;
       if (__DEV__) validateChildKey(child, seenKeys!);
 
-      const next = createWorkInProgress(old, propsFor(child, old));
-      next.index = index;
-      next.slot = slot;
-      next.return = parent;
-      if (forcePlacement) next.flags |= PlacementFlag;
-      else lastPlacedIndex = old.index;
-
-      previous = appendChild(parent, previous, next);
-      old = old.sibling;
-    }
-
-    if (index === nextLen) {
-      if (old !== null) appendDeletions(root, parent, old);
-      return;
-    }
-
-    if (old === null) {
-      for (; index < nextLen; index += 1) {
-        const child = single ?? nextChildren![index];
-        if (__DEV__) validateChildKey(child, seenKeys!);
-        const next = fiberFrom(child);
-        next.index = index;
-        next.slot = slots[index] ?? index;
-        next.return = parent;
-        if (!isHydratingNewTree) next.flags |= PlacementFlag;
-        previous = appendChild(parent, previous, next);
+      // Consume the matching prefix directly. Only a mismatch needs maps,
+      // with separate namespaces for explicit keys and implicit slots.
+      let next: F | null = null;
+      if (old !== null && sameChildKey(old, child, slot)) {
+        next = reuseChild(old, child);
+        if (next !== null) old = old.sibling;
       }
-      return;
-    }
-
-    // Explicit keys and implicit slots are separate namespaces: key "1" and
-    // slot 1 never match each other.
-    const keyed = new Map<string, F>();
-    const unkeyed = new Map<ChildSlot, F>();
-    for (; old !== null; old = old.sibling) {
-      if (old.key === null) unkeyed.set(old.slot, old);
-      else keyed.set(String(old.key), old);
-    }
-
-    for (; index < nextLen; index += 1) {
-      const child = single ?? nextChildren![index];
-      if (__DEV__) validateChildKey(child, seenKeys!);
-      const slot = slots[index] ?? index;
-      const rawKey = childRawKey(child);
-      const key = rawKey === null ? null : String(rawKey);
-      const matched = key === null ? unkeyed.get(slot) : keyed.get(key);
-      const canReuse = matched !== undefined && sameType(matched, child);
-      const next = canReuse
-        ? createWorkInProgress(matched, propsFor(child, matched))
-        : fiberFrom(child);
-
-      next.index = index;
-      next.slot = slot;
-      next.return = parent;
-
-      if (canReuse) {
-        if (key === null) unkeyed.delete(slot);
-        else keyed.delete(key);
-        if (forcePlacement || matched.index < lastPlacedIndex) {
-          next.flags |= PlacementFlag;
-        } else {
-          lastPlacedIndex = matched.index;
+      if (next === null) {
+        if (old !== null) {
+          remaining = { keyed: new Map(), unkeyed: new Map() };
+          for (; old !== null; old = old.sibling) {
+            if (old.key === null) remaining.unkeyed.set(old.slot, old);
+            else remaining.keyed.set(String(old.key), old);
+          }
         }
-      } else if (!isHydratingNewTree) {
-        next.flags |= PlacementFlag;
+        if (remaining !== undefined) {
+          const key = childRawKey(child);
+          const map: Map<ChildSlot, F> =
+            key === null ? remaining.unkeyed : remaining.keyed;
+          const identity = key === null ? slot : String(key);
+          const candidate = map.get(identity);
+          if (candidate !== undefined) {
+            next = reuseChild(candidate, child);
+            if (next !== null) map.delete(identity);
+          }
+        }
       }
 
+      // Reused work still carries its old index until placement is decided.
+      if (next === null) {
+        next = fiberFrom(child);
+        if (!isHydratingNewTree) next.flags |= PlacementFlag;
+      } else if (forcePlacement || next.index < lastPlacedIndex) {
+        next.flags |= PlacementFlag;
+      } else {
+        lastPlacedIndex = next.index;
+      }
+      next.index = index;
+      next.slot = slot;
+      next.return = parent;
       previous = appendChild(parent, previous, next);
     }
 
-    // Preserve the existing keyed-before-unkeyed cleanup order.
-    for (const child of keyed.values()) appendDeletion(root, parent, child);
-    for (const child of unkeyed.values()) appendDeletion(root, parent, child);
+    if (old !== null) appendDeletions(root, parent, old);
+    if (remaining !== undefined) {
+      // Preserve the existing keyed-before-unkeyed cleanup order.
+      for (const child of remaining.keyed.values())
+        appendDeletion(root, parent, child);
+      for (const child of remaining.unkeyed.values())
+        appendDeletion(root, parent, child);
+    }
   }
 
   function appendDeletions(root: R, parent: F, firstChild: F | null): void {
@@ -3746,8 +3708,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function appendDeletion(root: R, parent: F, child: F): void {
-    parent.deletions ??= [];
-    parent.deletions.push(child);
+    (parent.deletions ??= []).push(child);
     root.attempt.record(parent, DeletionFlag);
   }
 
@@ -5163,14 +5124,14 @@ export function createRenderer<Container, Instance, TextInstance>(
         root,
         boundary.alternate ?? boundary,
         lanes,
-        root.attempt.readKeys(checkpoint),
+        root.attempt.readKeys(checkpoint.readers),
       );
       if (checkpoint.readers > 0) {
         holdSuspendedDataReads(
           root,
           root.current,
           lanes,
-          root.attempt.readKeysBefore(checkpoint),
+          root.attempt.readKeys(0, checkpoint.readers),
         );
       }
       markRootSuspended(root, lanes);
@@ -5184,32 +5145,23 @@ export function createRenderer<Container, Instance, TextInstance>(
         : null;
     const currentPrimary =
       hydratingScope === null ? suspensePrimaryFiber(boundary.alternate) : null;
-    // Only a fallback that retains a committed primary releases queue lanes on
-    // commit; dehydrated boundaries and initial suspensions have no committed
-    // primary to replay.
-    const retryReads =
-      currentPrimary === null
-        ? undefined
-        : collectRetryQueueReads(root, checkpoint, lanes);
-
     const nestedRetries = root.attempt.retries.slice(checkpoint.retries);
     const suspendedReads =
-      root.attempt.reads.size > 0 ? root.attempt.readKeys(checkpoint) : null;
-    rollbackBoundaryCommitWork(root, boundary);
-    if (suspendedReads !== null && suspendedReads.length > 0) {
+      root.attempt.reads.size > checkpoint.readers
+        ? root.attempt.readKeys(checkpoint.readers)
+        : null;
+    // Only a fallback retaining a committed primary will replay its queues.
+    rollbackBoundaryCommitWork(
+      root,
+      boundary,
+      currentPrimary === null ? NoLanes : lanes,
+    );
+    if (suspendedReads?.length) {
       const reads = root.attempt.dataReads(boundary);
       for (const key of suspendedReads) root.dataStore.holdDataRead(reads, key);
     }
-    if (
-      hasDataReads ||
-      boundary.deletions !== null ||
-      retryReads !== undefined
-    ) {
-      root.attempt.record(
-        boundary,
-        hasDataReads ? DataDependencyFlag : NoFlags,
-      );
-    }
+    if (hasDataReads) root.attempt.record(boundary, DataDependencyFlag);
+    else if (boundary.deletions !== null) root.attempt.record(boundary);
     // A suspended fallback abandons its inner boundary, but resolving that
     // boundary's primary must still wake the surviving outer boundary. Keep
     // its promises without attaching retries to discarded fiber identities.
@@ -5237,7 +5189,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       boundary.boundaryState = { kind: "fallback", primaryChild: null };
       boundary.deletions = null;
       boundary.flags &= ~DeletionFlag;
-      boundary.retryQueueReads = retryReads;
       const primary = suspensePrimaryWorkInProgress(
         boundary,
         currentPrimary,
@@ -5287,44 +5238,6 @@ export function createRenderer<Container, Instance, TextInstance>(
     return fallback;
   }
 
-  function collectRetryQueueReads(
-    root: R,
-    checkpoint: RenderCheckpoint,
-    lanes: Lanes,
-  ): RetryQueueRead[] {
-    const retryReads: RetryQueueRead[] = [];
-    const commitIndex = root.attempt.commitIndex;
-    for (let i = checkpoint.work; i < commitIndex.length; i += 1) {
-      const owner = commitIndex[i];
-      if (owner.retryQueueReads !== undefined)
-        retryReads.push(...owner.retryQueueReads);
-      const hooks = owner.memoizedState;
-      const previousHooks = owner.alternate?.memoizedState ?? null;
-      // Preserved clones did not attempt their queues. Nested fallbacks carry
-      // their actual reads above; do not release an unvisited sibling's lanes.
-      if (hooks === null || hooks === previousHooks) continue;
-      for (let j = 0; j < hooks.length; j += 1) {
-        const hook = hooks[j];
-        const previous =
-          previousHooks !== null && j < previousHooks.length
-            ? previousHooks[j]
-            : null;
-        if (hook === previous) continue;
-        if (isQueuedHook(hook)) {
-          const committed =
-            previous !== null && isQueuedHook(previous) ? previous : null;
-          if (
-            hook.readThrough > hook.queue.offset ||
-            committed?.baseQueue != null
-          ) {
-            retryReads.push({ candidate: hook, committed, lanes });
-          }
-        }
-      }
-    }
-    return retryReads;
-  }
-
   function captureErrorBoundary(
     root: R,
     boundary: F,
@@ -5343,7 +5256,11 @@ export function createRenderer<Container, Instance, TextInstance>(
     return boundary.child ?? completeUnit(root, boundary);
   }
 
-  function rollbackBoundaryCommitWork(root: R, boundary: F): void {
+  function rollbackBoundaryCommitWork(
+    root: R,
+    boundary: F,
+    retryLanes = NoLanes,
+  ): void {
     const checkpoint = boundary.renderCheckpoint!;
     const commitIndex = root.attempt.commitIndex;
     for (let i = checkpoint.work; i < commitIndex.length; i += 1) {
@@ -5362,7 +5279,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         frame.memoizedProps = null;
       }
     }
-    root.attempt.rollback(checkpoint);
+    root.attempt.rollback(checkpoint, retryLanes);
   }
 
   function captureCommittedErrorBoundary(
@@ -5595,7 +5512,6 @@ export function createRenderer<Container, Instance, TextInstance>(
     next.contextMask = current.contextMask;
     next.boundaryState = current.boundaryState;
     next.hiddenPrimaryChild = null;
-    next.retryQueueReads = undefined;
     next.alternate = current;
     current.alternate = next;
 
@@ -5621,6 +5537,31 @@ export function createRenderer<Container, Instance, TextInstance>(
     if (previous === null) parent.child = child;
     else previous.sibling = child;
     return child;
+  }
+
+  // Check type and select props together to avoid repeating brand checks.
+  function reuseChild(fiber: F, child: NormalizedChild): F | null {
+    if (isValidElement(child)) {
+      const matches = __DEV__
+        ? matchesComponentFamily(fiber.type, child.type)
+        : fiber.type === child.type;
+      return matches ? createWorkInProgress(fiber, child.props) : null;
+    }
+    if (typeof child === "string") {
+      if (fiber.tag !== TextTag) return null;
+      return createWorkInProgress(
+        fiber,
+        fiber.props.nodeValue === child ? fiber.props : { nodeValue: child },
+      );
+    }
+    if (isPortal(child)) {
+      return fiber.tag === PortalTag && fiber.props.target === child.target
+        ? createWorkInProgress(fiber, portalProps(child))
+        : null;
+    }
+    return fiber.tag === ThenableTag
+      ? createWorkInProgress(fiber, { thenable: child })
+      : null;
   }
 
   function fiberFrom(child: NormalizedChild): F {
@@ -5980,12 +5921,26 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function commitLiveHookInstances(root: R): void {
-    for (const queued of root.attempt.queuedHooks) {
-      const queue = queued.queue;
-      acknowledgeQueue(queue, queued.readThrough);
-      // Entanglement survives speculative reads until their prefix commits.
-      if (queued.baseQueue === null && queue.pending === null) {
-        queue.transitionLanes = NoLanes;
+    for (const { candidate, committed, retryLanes } of root.attempt
+      .queuedHooks) {
+      const queue = candidate.queue;
+      if (retryLanes === NoLanes) {
+        acknowledgeQueue(queue, candidate.readThrough);
+        // Entanglement survives speculative reads until their prefix commits.
+        if (candidate.baseQueue === null && queue.pending === null) {
+          queue.transitionLanes = NoLanes;
+        }
+      } else {
+        // The hidden clone shares its committed hook. Publish retry lanes
+        // only now; an abandoned fallback must leave rebase history intact.
+        releaseQueueLanes(queue, candidate.readThrough, retryLanes);
+        if (committed.baseQueue !== null) {
+          committed.baseQueue = committed.baseQueue.map((update) =>
+            includesSomeLane(update.lane, retryLanes)
+              ? { action: update.action, lane: NoLane }
+              : update,
+          );
+        }
       }
     }
 
@@ -5995,26 +5950,10 @@ export function createRenderer<Container, Instance, TextInstance>(
           child.return = owner;
         owner.hiddenPrimaryChild = null;
       }
-      if (owner.retryQueueReads !== undefined) {
-        for (const { candidate, committed, lanes } of owner.retryQueueReads) {
-          releaseQueueLanes(candidate.queue, candidate.readThrough, lanes);
-          if (committed?.baseQueue != null) {
-            // The hidden clone shares its committed hook. Publish retry lanes
-            // only now; an abandoned fallback must leave rebase history intact.
-            committed.baseQueue = committed.baseQueue.map((update) =>
-              includesSomeLane(update.lane, lanes)
-                ? { action: update.action, lane: NoLane }
-                : update,
-            );
-          }
-        }
-        owner.retryQueueReads = undefined;
-      }
       if ((owner.flags & LiveHookStaticFlag) === 0) continue;
-      const hooks = owner.memoizedState;
-      if (hooks === null) continue;
+
       let hidden: boolean | undefined;
-      for (const hook of hooks) {
+      for (const hook of owner.memoizedState) {
         if (isStableEventHook(hook)) {
           hook.memoizedState.instance.handler = hook.memoizedState.next;
         } else if (hook.kind === ActionStateHook) {
@@ -6046,74 +5985,68 @@ export function createRenderer<Container, Instance, TextInstance>(
       const { node, hidden, revealing } = stack.pop()!;
       for (let owner: F | null = node; owner !== null; owner = owner.sibling) {
         const visible = !hidden;
-        if (owner.memoizedState !== null) {
-          for (const hook of owner.memoizedState) {
-            if (isStableEventHook(hook)) {
-              const instance = hook.memoizedState.instance;
-              if (
-                instance.handler !== hook.memoizedState.next ||
-                instance.live !== visible
-              ) {
-                throw new Error(
-                  "Fig internal parity error: a stable-event hook was not " +
-                    "published by the commit index.",
-                );
-              }
-              continue;
+        for (const hook of owner.memoizedState) {
+          if (isStableEventHook(hook)) {
+            const instance = hook.memoizedState.instance;
+            if (
+              instance.handler !== hook.memoizedState.next ||
+              instance.live !== visible
+            ) {
+              throw new Error(
+                "Fig internal parity error: a stable-event hook was not " +
+                  "published by the commit index.",
+              );
             }
+            continue;
+          }
 
-            if (hook.kind === ActionStateHook) {
-              const state = hook.memoizedState as ActionState<
-                unknown,
-                unknown[]
-              >;
-              if (
-                state.instance.action !== state.action ||
-                state.instance.value !== state.value ||
-                state.instance.live !== visible
-              ) {
-                throw new Error(
-                  "Fig internal parity error: an action-state hook was not " +
-                    "published by the commit index.",
-                );
-              }
-              continue;
+          if (hook.kind === ActionStateHook) {
+            const state = hook.memoizedState as ActionState<unknown, unknown[]>;
+            if (
+              state.instance.action !== state.action ||
+              state.instance.value !== state.value ||
+              state.instance.live !== visible
+            ) {
+              throw new Error(
+                "Fig internal parity error: an action-state hook was not " +
+                  "published by the commit index.",
+              );
             }
+            continue;
+          }
 
-            if (hook.kind === TransitionHook) {
-              if (
-                (hook.memoizedState as TransitionState).instance.live !==
-                visible
-              ) {
-                throw new Error(
-                  "Fig internal parity error: a transition hook was not " +
-                    "published by the commit index.",
-                );
-              }
-              continue;
+          if (hook.kind === TransitionHook) {
+            if (
+              (hook.memoizedState as TransitionState).instance.live !== visible
+            ) {
+              throw new Error(
+                "Fig internal parity error: a transition hook was not " +
+                  "published by the commit index.",
+              );
             }
+            continue;
+          }
 
-            if (isEffectHook(hook.kind)) {
-              const effect = hook.memoizedState as Effect;
-              if (effect.instance.live !== visible) {
-                throw new Error(
-                  "Fig internal parity error: an effect hook was not " +
-                    "published by the commit index.",
-                );
-              }
-              if (
-                revealing &&
-                visible &&
-                effect.instance.controller === null &&
-                (owner.effects === null ||
-                  !owner.effects.includes(effect) ||
-                  (owner.flags & effectPhaseFlag(effect.phase)) === 0)
-              ) {
-                throw new Error(
-                  "Fig internal parity error: a revealed effect was not " +
-                    "re-armed by render.",
-                );
-              }
+          if (isEffectHook(hook.kind)) {
+            const effect = hook.memoizedState as Effect;
+            if (effect.instance.live !== visible) {
+              throw new Error(
+                "Fig internal parity error: an effect hook was not " +
+                  "published by the commit index.",
+              );
+            }
+            if (
+              revealing &&
+              visible &&
+              effect.instance.controller === null &&
+              (owner.effects === null ||
+                !owner.effects.includes(effect) ||
+                (owner.flags & effectPhaseFlag(effect.phase)) === 0)
+            ) {
+              throw new Error(
+                "Fig internal parity error: a revealed effect was not " +
+                  "re-armed by render.",
+              );
             }
           }
         }
@@ -6201,9 +6134,8 @@ export function createRenderer<Container, Instance, TextInstance>(
       if ((cursor.flags & ExternalStoreFlag) === 0) continue;
       // Subscriptions under hidden boundaries are deferred until reveal.
       if (isCommittedHidden(cursor)) continue;
-      const hooks = cursor.memoizedState;
-      if (hooks === null) continue;
-      for (const hook of hooks) {
+
+      for (const hook of cursor.memoizedState) {
         if (isExternalStoreHook(hook))
           commitExternalStore(root, cursor, hook.memoizedState);
       }
@@ -6214,10 +6146,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     walkFiberForest(node, (cursor) => {
       if ((cursor.flags & AdoptedFlag) !== 0) return false;
 
-      if (
-        (cursor.flags & ExternalStoreFlag) !== 0 &&
-        cursor.memoizedState !== null
-      ) {
+      if ((cursor.flags & ExternalStoreFlag) !== 0) {
         for (const hook of cursor.memoizedState) {
           if (!isExternalStoreHook(hook)) continue;
           const state = hook.memoizedState;
@@ -6531,10 +6460,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   // This pass invokes no user code. Controllers stay attached until cleanup
   // so their signals and pending slots are retired exactly once as before.
   function deactivateFiberHooks(owner: F): boolean {
-    if (
-      (owner.flags & LiveHookStaticFlag) !== 0 &&
-      owner.memoizedState !== null
-    ) {
+    if ((owner.flags & LiveHookStaticFlag) !== 0) {
       for (const hook of owner.memoizedState) {
         const instance = liveHookInstance(hook);
         if (instance !== null) instance.live = false;
@@ -6544,11 +6470,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function abortFiberHooks(owner: F, retirePending: boolean): void {
-    if (
-      (owner.flags & LiveHookStaticFlag) === 0 ||
-      owner.memoizedState === null
-    )
-      return;
+    if ((owner.flags & LiveHookStaticFlag) === 0) return;
     for (const hook of owner.memoizedState) {
       if (isExternalStoreHook(hook)) {
         unsubscribeExternalStore(hook.memoizedState);
@@ -6623,14 +6545,6 @@ function createHook<S>(kind: HookKind, state: S): Hook<S> {
   return { kind, memoizedState: state };
 }
 
-function isQueuedHook(hook: Hook): hook is QueuedHook {
-  return (
-    hook.kind === StateHook ||
-    hook.kind === TransitionHook ||
-    hook.kind === ActionStateHook
-  );
-}
-
 function createQueuedHook<S>(kind: QueuedHookKind, state: S): QueuedHook<S> {
   return {
     kind,
@@ -6683,42 +6597,6 @@ function resolveInitialState<S>(initialState: S | (() => S)): S {
     : initialState;
 }
 
-function sameType<Container, Instance, TextInstance>(
-  fiber: Fiber<Container, Instance, TextInstance>,
-  child: NormalizedChild,
-): boolean {
-  if (isValidElement(child)) {
-    return __DEV__
-      ? matchesComponentFamily(fiber.type, child.type)
-      : fiber.type === child.type;
-  }
-
-  if (typeof child === "string") {
-    return fiber.tag === TextTag;
-  }
-
-  if (isPortal(child)) {
-    return fiber.tag === PortalTag && fiber.props.target === child.target;
-  }
-
-  return fiber.tag === ThenableTag;
-}
-
-function propsFor<Container, Instance, TextInstance>(
-  child: NormalizedChild,
-  previous: Fiber<Container, Instance, TextInstance>,
-): Props {
-  if (isValidElement(child)) return child.props;
-  if (typeof child === "string") {
-    return previous.props.nodeValue === child
-      ? previous.props
-      : { nodeValue: child };
-  }
-
-  if (isPortal(child)) return portalProps(child);
-  return { thenable: child };
-}
-
 function portalProps(child: FigPortal): Props {
   return { children: child.children, target: child.target };
 }
@@ -6744,10 +6622,9 @@ function sameChildKey<Container, Instance, TextInstance>(
   slot: ChildSlot,
 ): boolean {
   const key = childRawKey(child);
-  if (key === null) return fiber.key === null && fiber.slot === slot;
+  if (fiber.key === key) return key !== null || fiber.slot === slot;
   return (
-    fiber.key !== null &&
-    (fiber.key === key || String(fiber.key) === String(key))
+    key !== null && fiber.key !== null && String(fiber.key) === String(key)
   );
 }
 
