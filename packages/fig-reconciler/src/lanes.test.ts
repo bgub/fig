@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
-  AllTransitionLanes,
   claimNextRetryLane,
   createLaneMap,
   DefaultLane,
+  DeferredLane,
   getEntangledLanes,
   getHighestPriorityLane,
+  getHighestPriorityLanes,
   getLanePriority,
   getLaneSchedulerPriority,
   getNextLanes,
@@ -24,6 +25,8 @@ import {
   NonIdleLanes,
   NoTimestamp,
   OffscreenLane,
+  RetryLane1,
+  RetryLane2,
   RetryLanes,
   requestUpdateLane,
   runWithPriority,
@@ -36,6 +39,7 @@ import {
   TransitionLane1,
   TransitionLane2,
   TransitionLane3,
+  TransitionLanes,
 } from "./lanes.ts";
 import {
   getCurrentTransitionTypes,
@@ -108,7 +112,7 @@ describe("lanes", () => {
   it("tracks scoped transition priority", () => {
     runWithTransition(() => {
       const lane = requestUpdateLane();
-      expect(includesSomeLane(AllTransitionLanes, lane)).toBe(true);
+      expect(includesSomeLane(TransitionLanes, lane)).toBe(true);
 
       runWithTransition(() => {
         expect(requestUpdateLane()).toBe(lane);
@@ -116,6 +120,14 @@ describe("lanes", () => {
     });
 
     expect(requestUpdateLane()).toBe(DefaultLane);
+  });
+
+  it("batches retry lanes together while keeping deferred lane distinct", () => {
+    expect(getHighestPriorityLanes(RetryLane1 | RetryLane2 | IdleLane)).toBe(
+      RetryLane1 | RetryLane2,
+    );
+    expect(getLanePriority(DeferredLane)).toBe("deferred");
+    expect(DeferredLane).toBe(1 << 30);
   });
 
   it("unions transition types within a lane and releases them with the scope", () => {

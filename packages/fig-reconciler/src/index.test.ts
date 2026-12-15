@@ -7,6 +7,7 @@ import {
   createDataStore,
   createElement,
   dataResource,
+  type DataResourceWatchContext,
   ErrorBoundary,
   meta,
   type Props,
@@ -30,7 +31,11 @@ import {
   ViewTransition,
 } from "@bgub/fig";
 import { Assets, createPortalNode } from "@bgub/fig/internal";
-import type { DataStoreEntrySnapshot } from "@bgub/fig/internal";
+import type {
+  DataStoreEntrySnapshot,
+  FigDataReads,
+  FigDataStore,
+} from "@bgub/fig/internal";
 import type { ReconcilerCommitCoordinator } from "@bgub/fig-reconciler/commit-coordinator";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -1291,6 +1296,79 @@ describe("reconciler", () => {
     flushSync(() => root.render(createElement(Counter, { label: "Again " })));
 
     expect(commits.at(-1)?.tree.children[0]?.id).toBe(counterId);
+  });
+
+  it("reports effect hook active state accurately across Activity hide and reveal in DevTools snapshots", async () => {
+    const commits = collectDevtoolsCommits();
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+    let setMode!: (mode: "visible" | "hidden") => void;
+    let setTick!: (next: number) => void;
+
+    function EffectChild() {
+      useBeforeLayout(() => undefined, []);
+      useBeforePaint(() => undefined, []);
+      useReactive(() => undefined, []);
+      return createElement("span", null, "Child");
+    }
+
+    function App() {
+      const [mode, setM] = useState<"visible" | "hidden">("visible");
+      const [tick, setT] = useState(0);
+      setMode = setM;
+      setTick = setT;
+      return createElement(
+        "div",
+        { "data-tick": tick },
+        createElement(Activity, { mode }, createElement(EffectChild, null)),
+      );
+    }
+
+    const effectStates = () => {
+      const activity =
+        commits.at(-1)?.tree.children[0]?.children[0]?.children[0];
+      const child = activity?.children[0];
+      return child?.hooks.map((hook) => ({
+        phase: hook.phase,
+        active: hook.active,
+      }));
+    };
+
+    flushSync(() => root.render(createElement(App, null)));
+    // Before reactive effects flush, only commit-phase effects are active.
+    expect(effectStates()).toEqual([
+      { phase: "before-layout", active: true },
+      { phase: "before-paint", active: true },
+      { phase: "reactive", active: false },
+    ]);
+
+    // After reactive effects run, a subsequent commit snapshot shows all three active.
+    await waitForHostTurns();
+    flushSync(() => setTick(1));
+    expect(effectStates()).toEqual([
+      { phase: "before-layout", active: true },
+      { phase: "before-paint", active: true },
+      { phase: "reactive", active: true },
+    ]);
+
+    // Hiding the Activity aborts all three effects; snapshot reports all inactive.
+    flushSync(() => setMode("hidden"));
+    expect(effectStates()).toEqual([
+      { phase: "before-layout", active: false },
+      { phase: "before-paint", active: false },
+      { phase: "reactive", active: false },
+    ]);
+
+    // Revealing re-arms all three effects; after reactive flush all three are active.
+    flushSync(() => setMode("visible"));
+    await waitForHostTurns();
+    flushSync(() => setTick(2));
+    expect(effectStates()).toEqual([
+      { phase: "before-layout", active: true },
+      { phase: "before-paint", active: true },
+      { phase: "reactive", active: true },
+    ]);
   });
 
   it("can disable DevTools publishing for a root", () => {
@@ -3286,5 +3364,646 @@ describe("reconciler", () => {
     expect(textAfterFlush).toBe("count:1first");
     await waitForHostTurns();
     expect(container.textContent).toBe("count:1second");
+  });
+
+  it("derives effect phase and deletion commit gates from the finished tree after rollback and Activity reveal", async () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+    const log: string[] = [];
+    const gate = deferred<string>();
+    let ready = false;
+
+    function DiscardedEffects() {
+      useBeforeLayout((signal) => {
+        log.push("discarded:before-layout");
+        signal.addEventListener("abort", () =>
+          log.push("discarded:before-layout:abort"),
+        );
+      }, []);
+      useBeforePaint((signal) => {
+        log.push("discarded:before-paint");
+        signal.addEventListener("abort", () =>
+          log.push("discarded:before-paint:abort"),
+        );
+      }, []);
+      return createElement("span", null, "BeforeSuspend");
+    }
+
+    function Suspender() {
+      if (!ready) readPromise(gate.promise);
+      return createElement("span", null, "Ready");
+    }
+
+    function HiddenEffects() {
+      useBeforeLayout((signal) => {
+        log.push("activity:before-layout");
+        signal.addEventListener("abort", () =>
+          log.push("activity:before-layout:abort"),
+        );
+      }, []);
+      useBeforePaint((signal) => {
+        log.push("activity:before-paint");
+        signal.addEventListener("abort", () =>
+          log.push("activity:before-paint:abort"),
+        );
+      }, []);
+      return createElement("span", null, "Panel");
+    }
+
+    function Fallback() {
+      useBeforePaint((signal) => {
+        log.push("fallback:before-paint");
+        signal.addEventListener("abort", () =>
+          log.push("fallback:before-paint:abort"),
+        );
+      }, []);
+      return createElement("span", null, "Loading");
+    }
+
+    const suspendedBranch = createElement(
+      Suspense,
+      { fallback: createElement(Fallback, null) },
+      createElement(DiscardedEffects, null),
+      createElement(Suspender, null),
+    );
+
+    // Mount a Suspense fallback whose discarded primary attempted effects,
+    // alongside a hidden Activity whose effects must stay deferred until reveal.
+    flushSync(() =>
+      root.render(
+        createElement(
+          "main",
+          null,
+          suspendedBranch,
+          createElement(
+            Activity,
+            { mode: "hidden" },
+            createElement(HiddenEffects, null),
+          ),
+        ),
+      ),
+    );
+    expect(container.textContent).toBe("Loading");
+    expect(log).toEqual([
+      "fallback:before-paint",
+      "fallback:before-paint:abort",
+      "fallback:before-paint",
+    ]);
+
+    // Reveal the hidden Activity: both before-layout and before-paint phase
+    // flags must propagate through the finished tree in phase order.
+    log.length = 0;
+    flushSync(() =>
+      root.render(
+        createElement(
+          "main",
+          null,
+          suspendedBranch,
+          createElement(
+            Activity,
+            { mode: "visible" },
+            createElement(HiddenEffects, null),
+          ),
+        ),
+      ),
+    );
+    expect(container.textContent).toBe("LoadingPanel");
+    expect(log).toEqual([
+      "activity:before-layout",
+      "activity:before-layout:abort",
+      "activity:before-layout",
+      "activity:before-paint",
+      "activity:before-paint:abort",
+      "activity:before-paint",
+    ]);
+
+    // Resolve the suspended boundary and confirm fallback DOM removal, fallback
+    // effect cleanup, and primary effects in phase order.
+    log.length = 0;
+    ready = true;
+    gate.resolve("ok");
+    await waitForHostTurns();
+    expect(container.textContent).toBe("BeforeSuspendReadyPanel");
+    expect(log).toEqual([
+      "discarded:before-layout",
+      "discarded:before-layout:abort",
+      "discarded:before-layout",
+      "fallback:before-paint:abort",
+      "discarded:before-paint",
+      "discarded:before-paint:abort",
+      "discarded:before-paint",
+    ]);
+  });
+
+  it("isolates hidden-boundary tracking per root when another root commits while a hidden root is deferred", async () => {
+    const renderer = createRenderer(host);
+    const containerA = new TestElement("root-a");
+    const containerB = new TestElement("root-b");
+    const rootA = renderer.createRoot(containerA);
+    const rootB = renderer.createRoot(containerB);
+    const log: string[] = [];
+    let resumeA: (() => void) | null = null;
+
+    renderer.installCommitCoordinator({
+      name: "defer-root-a",
+      commit(context) {
+        if (context.container !== containerA || resumeA !== null) {
+          context.runMutation(() => undefined);
+          return "committed";
+        }
+        resumeA = () => {
+          context.runMutation(() => undefined);
+          context.captureFinished();
+        };
+        return { kind: "deferred", interrupt: () => undefined };
+      },
+    });
+
+    function HiddenChild() {
+      useBeforeLayout(() => {
+        log.push("hidden:before-layout");
+      }, []);
+      useBeforePaint(() => {
+        log.push("hidden:before-paint");
+      }, []);
+      return createElement("span", null, "Secret");
+    }
+
+    // Root A defers a commit mounting a hidden Activity.
+    rootA.render(
+      createElement(
+        Activity,
+        { mode: "hidden" },
+        createElement(HiddenChild, null),
+      ),
+    );
+    await waitForHostTurns();
+    expect(resumeA).not.toBeNull();
+
+    // Root B commits an ordinary visible tree on the same renderer; this must
+    // not clear Root A's hidden-boundary gating.
+    rootB.render(createElement("span", null, "B"));
+    await waitForHostTurns();
+    expect(containerB.textContent).toBe("B");
+
+    // Resuming Root A must commit cleanly without running hidden effects or
+    // failing dev effect parity checks.
+    expect(() => resumeA!()).not.toThrow();
+    expect(log).toEqual([]);
+  });
+
+  it("does not expose stale hidden state for one commit after a blocked offscreen retry on a retained primary", async () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+    const gate = deferred<string>();
+    let suspend = false;
+    let setCount!: (next: number) => void;
+    let setSuspend!: (next: boolean) => void;
+    const observedCounts: number[] = [];
+
+    function Suspender({ blocked }: { blocked: boolean }) {
+      if (blocked) readPromise(gate.promise);
+      return createElement("span", null, "OK:");
+    }
+
+    function Counter() {
+      const [count, set] = useState(0);
+      setCount = set;
+      useBeforePaint(() => {
+        observedCounts.push(count);
+      }, [count]);
+      return createElement("span", null, count);
+    }
+
+    const stableCounter = createElement(Counter, null);
+
+    function App() {
+      const [blocked, set] = useState(false);
+      setSuspend = set;
+      return createElement(
+        Suspense,
+        { fallback: createElement("span", null, "Loading") },
+        createElement(Suspender, { blocked }),
+        stableCounter,
+      );
+    }
+
+    flushSync(() => root.render(createElement(App, null)));
+    expect(container.textContent).toBe("OK:0");
+    observedCounts.length = 0;
+
+    // Suspend the first child to hide the committed primary behind its fallback.
+    suspend = true;
+    flushSync(() => setSuspend(suspend));
+    expect(container.textContent).toBe("Loading");
+
+    // Update the hidden counter while the primary is blocked, then let the
+    // idle/offscreen retry attempt run and re-suspend before reaching Counter.
+    setCount(5);
+    await waitForHostTurns();
+    expect(container.textContent).toBe("Loading");
+    expect(observedCounts).toEqual([]);
+
+    // Resolve the promise: reveal must include the parked offscreen update
+    // immediately so useBeforePaint never observes stale 0.
+    gate.resolve("done");
+    await waitForHostTurns();
+    expect(container.textContent).toBe("OK:5");
+    expect(observedCounts).toEqual([5]);
+  });
+
+  it("subscribes once to a single-consumption thenable in useTransition", () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+    let start!: StartTransition;
+    let subscriptions = 0;
+    let finish!: () => void;
+    const singleUseThenable: PromiseLike<void> = {
+      // oxlint-disable-next-line unicorn/no-thenable -- exercises single-subscription custom thenable
+      then(onFulfilled) {
+        subscriptions += 1;
+        if (subscriptions > 1) {
+          throw new Error("useTransition subscribed more than once.");
+        }
+        finish = () => {
+          onFulfilled?.(undefined);
+        };
+        return new Promise(() => undefined);
+      },
+    };
+
+    function App() {
+      const [isPending, startTransition] = useTransition();
+      start = startTransition;
+      return createElement("span", null, isPending ? "pending" : "idle");
+    }
+
+    flushSync(() => root.render(createElement(App, null)));
+    expect(container.textContent).toBe("idle");
+
+    let capturedSignal!: AbortSignal;
+    flushSync(() => {
+      start((signal) => {
+        capturedSignal = signal;
+        return singleUseThenable;
+      });
+    });
+    expect(subscriptions).toBe(1);
+    expect(capturedSignal.aborted).toBe(false);
+    expect(container.textContent).toBe("pending");
+
+    flushSync(() => finish());
+    expect(capturedSignal.aborted).toBe(true);
+    expect(container.textContent).toBe("idle");
+  });
+
+  it("checks live hook instance parity iteratively on deep component trees without overflowing the stack", () => {
+    // Null-leaf hydration skips host placement recursion so commit walks
+    // straight into assertLiveHookInstanceParity across all 7,000 frames,
+    // exceeding V8's recursive call-stack limit for that walk.
+    const { hydrateRoot, flushSync } = createRenderer({
+      ...host,
+      getFirstHydratableChild: () => null,
+      getNextHydratableSibling: () => null,
+      canHydrateInstance: () => false,
+      canHydrateTextInstance: () => false,
+      clearContainer: () => undefined,
+    });
+    const container = new TestElement("root");
+    let setLeafValue!: (next: number) => void;
+    let readLeafValue!: () => number;
+
+    function Leaf() {
+      const [value, setValue] = useState(0);
+      setLeafValue = setValue;
+      readLeafValue = useStableEvent(() => value);
+      return null;
+    }
+
+    function Chain({
+      depth,
+    }: {
+      depth: number;
+    }): ReturnType<typeof createElement> {
+      return depth <= 0
+        ? createElement(Leaf, null)
+        : createElement(Chain, { depth: depth - 1 });
+    }
+
+    flushSync(() =>
+      hydrateRoot(container, createElement(Chain, { depth: 7000 }), {
+        devtools: false,
+      }),
+    );
+    expect(readLeafValue()).toBe(0);
+
+    flushSync(() => setLeafValue(1));
+    expect(readLeafValue()).toBe(1);
+  }, 20_000);
+
+  it("merges colliding suspended data holds across repeated parked transition commits", async () => {
+    const renderer = createRenderer(host);
+    let parkNext = false;
+    let resumeParked: (() => void) | null = null;
+    renderer.installCommitCoordinator({
+      name: "parked-hold-merge-test",
+      suspend(_root, resume) {
+        if (!parkNext) return false;
+        parkNext = false;
+        resumeParked = resume;
+        return true;
+      },
+      commit: () => false,
+    });
+
+    const watches: DataResourceWatchContext<string>[] = [];
+    const liveWatch = dataResource<[], string>({
+      key: () => ["parked-hold-merge"],
+      watch: (context) => {
+        watches.push(context);
+      },
+    });
+
+    const container = new TestElement("root");
+    const root = renderer.createRoot(container);
+    const store = root.data as FigDataStore;
+    const liveHolds = new Set<FigDataReads>();
+    let holdCalls = 0;
+
+    const originalHold = store.holdDataRead.bind(store);
+    const originalRelease = store.releaseDataReads.bind(store);
+    store.holdDataRead = (reads, key) => {
+      holdCalls += 1;
+      liveHolds.add(reads);
+      originalHold(reads, key);
+    };
+    store.releaseDataReads = (reads) => {
+      liveHolds.delete(reads);
+      originalRelease(reads);
+    };
+
+    let startWatch!: StartTransition;
+    let startCounter!: StartTransition;
+    let setShowWatch!: (next: boolean) => void;
+    let setCount!: (next: (prev: number) => number) => void;
+
+    function WatchValue({ active }: { active: boolean }) {
+      return createElement("span", null, active ? readData(liveWatch) : "idle");
+    }
+
+    function WatchBranch() {
+      const [showWatch, set] = useState(false);
+      const [, start] = useTransition();
+      setShowWatch = set;
+      startWatch = start;
+      return createElement(
+        Suspense,
+        { fallback: createElement("span", null, "loading") },
+        createElement(WatchValue, { active: showWatch }),
+      );
+    }
+
+    function CounterBranch() {
+      const [count, set] = useState(0);
+      const [, start] = useTransition();
+      setCount = set;
+      startCounter = start;
+      return createElement("span", null, `:${count}`);
+    }
+
+    renderer.flushSync(() =>
+      root.render(
+        createElement(
+          "div",
+          null,
+          createElement(WatchBranch, null),
+          createElement(CounterBranch, null),
+        ),
+      ),
+    );
+    expect(container.textContent).toBe("idle:0");
+
+    // Start a preserved transition suspended on the push-only watch.
+    startWatch(() => setShowWatch(true));
+    await waitForHostTurns();
+    expect(container.textContent).toBe("idle:0");
+    expect(watches).toHaveLength(1);
+    expect(watches[0]?.signal.aborted).toBe(false);
+    expect(liveHolds.size).toBe(1);
+
+    // Repeatedly park independent counter transitions so each speculative
+    // extension coalesces with the suspended transition lane, then commits and
+    // masks the surviving hold back to the suspended lane. Skip past the
+    // suspended lane whenever the 10-lane transition ring wraps around.
+    for (let i = 1; i <= 25; i += 1) {
+      if (i > 1 && (i - 1) % 9 === 0) transition(() => undefined);
+      parkNext = true;
+      resumeParked = null;
+      startCounter(() => setCount((c) => c + 1));
+      await waitForHostTurns();
+      expect(resumeParked).not.toBeNull();
+      resumeParked!();
+      await waitForHostTurns();
+      expect(container.textContent).toBe(`idle:${i}`);
+      expect(liveHolds.size).toBe(1);
+      expect(watches).toHaveLength(1);
+      expect(watches[0]?.signal.aborted).toBe(false);
+    }
+
+    // Confirm speculative extensions actually created colliding holds that
+    // were merged rather than skipped.
+    expect(holdCalls).toBeGreaterThan(25);
+
+    // Publishing the watch commits the suspended transition and releases the
+    // single merged hold cleanly.
+    watches[0]!.publish("ready");
+    await waitForHostTurns();
+    expect(container.textContent).toBe("ready:25");
+    expect(liveHolds.size).toBe(0);
+  });
+
+  it("skips queued reactive effects for siblings removed or hidden synchronously by an earlier effect", async () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const uncaught: unknown[] = [];
+    const root = createRoot(container, {
+      onUncaughtError: (error) => uncaught.push(error),
+    });
+
+    const removerSignals: AbortSignal[] = [];
+    const deletedSignals: AbortSignal[] = [];
+    const hiddenSignals: AbortSignal[] = [];
+    let setShowDeleted!: (show: boolean) => void;
+    let setActivityMode!: (mode: "visible" | "hidden") => void;
+
+    function Remover() {
+      useReactive((signal) => {
+        removerSignals.push(signal);
+        flushSync(() => {
+          setShowDeleted(false);
+          setActivityMode("hidden");
+        });
+      }, []);
+      return createElement("span", null, "A");
+    }
+
+    function RemovedSibling() {
+      useReactive((signal) => {
+        deletedSignals.push(signal);
+      }, []);
+      return createElement("span", null, "B");
+    }
+
+    function HiddenSibling() {
+      useReactive((signal) => {
+        hiddenSignals.push(signal);
+      }, []);
+      return createElement("span", null, "C");
+    }
+
+    function App() {
+      const [showDeleted, setShow] = useState(true);
+      const [mode, setMode] = useState<"visible" | "hidden">("visible");
+      setShowDeleted = setShow;
+      setActivityMode = setMode;
+      return createElement(
+        "div",
+        null,
+        createElement(Remover, null),
+        showDeleted ? createElement(RemovedSibling, null) : null,
+        createElement(Activity, { mode }, createElement(HiddenSibling, null)),
+      );
+    }
+
+    flushSync(() => root.render(createElement(App, null)));
+    await waitForHostTurns();
+
+    expect(uncaught).toEqual([]);
+    expect(deletedSignals).toEqual([]);
+    expect(hiddenSignals).toEqual([]);
+
+    // Revealing the hidden Activity runs its deferred effect cleanly, and
+    // unmounting the root aborts every signal (including Remover's) with no leaks.
+    flushSync(() => setActivityMode("visible"));
+    await waitForHostTurns();
+    expect(hiddenSignals.length).toBeGreaterThan(0);
+    expect(hiddenSignals.at(-1)?.aborted).toBe(false);
+
+    root.unmount();
+    expect(uncaught).toEqual([]);
+    expect(deletedSignals).toEqual([]);
+    expect(removerSignals.length).toBeGreaterThan(0);
+    expect(removerSignals.every((signal) => signal.aborted)).toBe(true);
+    expect(hiddenSignals.every((signal) => signal.aborted)).toBe(true);
+  });
+
+  it("does not run a replacement reactive effect when the previous abort listener unmounts the root", async () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const uncaught: unknown[] = [];
+    const root = createRoot(container, {
+      onUncaughtError: (error) => uncaught.push(error),
+    });
+
+    const runs: number[] = [];
+    const signals: AbortSignal[] = [];
+    let setDep!: (next: number) => void;
+    let unmountOnAbort = false;
+
+    function App() {
+      const [dep, set] = useState(0);
+      setDep = set;
+      useReactive(
+        (signal) => {
+          runs.push(dep);
+          signals.push(signal);
+          signal.addEventListener("abort", () => {
+            if (unmountOnAbort) {
+              unmountOnAbort = false;
+              root.unmount();
+            }
+          });
+        },
+        [dep],
+      );
+      return createElement("span", null, dep);
+    }
+
+    flushSync(() => root.render(createElement(App, null)));
+    await waitForHostTurns();
+    expect(runs).toEqual([0, 0]);
+    expect(signals.at(-1)?.aborted).toBe(false);
+
+    // Updating dep aborts the active signal; its listener synchronously
+    // unmounts the root, so the dep=1 replacement must not run or leak.
+    unmountOnAbort = true;
+    flushSync(() => setDep(1));
+    await waitForHostTurns();
+
+    expect(uncaught).toEqual([]);
+    expect(runs).toEqual([0, 0]);
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+  });
+
+  it("does not orphan sibling reactive effect controllers when an earlier effect hides and re-reveals an Activity", async () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const uncaught: unknown[] = [];
+    const root = createRoot(container, {
+      onUncaughtError: (error) => uncaught.push(error),
+    });
+
+    const togglerSignals: AbortSignal[] = [];
+    const siblingSignals: AbortSignal[] = [];
+    let setMode!: (mode: "visible" | "hidden") => void;
+    let didToggle = false;
+
+    function Toggler() {
+      useReactive((signal) => {
+        togglerSignals.push(signal);
+        if (didToggle) return;
+        didToggle = true;
+        flushSync(() => setMode("hidden"));
+        flushSync(() => setMode("visible"));
+      }, []);
+      return createElement("span", null, "T");
+    }
+
+    function Sibling() {
+      useReactive((signal) => {
+        siblingSignals.push(signal);
+      }, []);
+      return createElement("span", null, "S");
+    }
+
+    function App() {
+      const [mode, set] = useState<"visible" | "hidden">("visible");
+      setMode = set;
+      return createElement(
+        "div",
+        null,
+        createElement(Toggler, null),
+        createElement(Activity, { mode }, createElement(Sibling, null)),
+      );
+    }
+
+    flushSync(() => root.render(createElement(App, null)));
+    await waitForHostTurns();
+
+    expect(uncaught).toEqual([]);
+    expect(siblingSignals.length).toBeGreaterThan(0);
+    expect(siblingSignals.at(-1)?.aborted).toBe(false);
+    // Only the latest sibling signal should remain active while mounted.
+    expect(siblingSignals.slice(0, -1).every((signal) => signal.aborted)).toBe(
+      true,
+    );
+
+    root.unmount();
+    expect(uncaught).toEqual([]);
+    expect(togglerSignals.every((signal) => signal.aborted)).toBe(true);
+    expect(siblingSignals.every((signal) => signal.aborted)).toBe(true);
   });
 });

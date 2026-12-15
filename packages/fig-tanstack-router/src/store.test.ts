@@ -2,8 +2,10 @@
 import { createElement } from "@bgub/fig";
 import { createRoot } from "@bgub/fig-dom";
 import { act } from "@bgub/fig-dom/test-utils";
+import { createMemoryHistory } from "@tanstack/history";
 import { createAtom, ReadonlyStore } from "@tanstack/store";
 import { describe, expect, it } from "vitest";
+import { createRootRoute, createRoute, createRouter } from "./router.tsx";
 import { useReadableStore } from "./store.ts";
 
 describe("useReadableStore", () => {
@@ -39,6 +41,47 @@ describe("useReadableStore", () => {
       expect(container.textContent).toBe("20");
     } finally {
       await act(() => root.unmount());
+    }
+  });
+});
+
+describe("router store @tanstack/store interop", () => {
+  it("keeps createAtom derivations of router.state.location.pathname reactive across navigations", async () => {
+    const rootRoute = createRootRoute({ component: () => null });
+    const homeRoute = createRoute({
+      component: () => null,
+      getParentRoute: () => rootRoute,
+      path: "/",
+    });
+    const aboutRoute = createRoute({
+      component: () => null,
+      getParentRoute: () => rootRoute,
+      path: "/about",
+    });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([homeRoute, aboutRoute]),
+    });
+    await router.load();
+
+    const pathnameAtom = createAtom(() => router.state.location.pathname);
+    const seen: string[] = [];
+    const subscription = pathnameAtom.subscribe((value) => {
+      seen.push(value);
+    });
+
+    try {
+      expect(pathnameAtom.get()).toBe("/");
+
+      await router.navigate({ to: "/about" } as never);
+      expect(pathnameAtom.get()).toBe("/about");
+      expect(seen).toEqual(["/about"]);
+
+      await router.navigate({ to: "/" } as never);
+      expect(pathnameAtom.get()).toBe("/");
+      expect(seen).toEqual(["/about", "/"]);
+    } finally {
+      subscription.unsubscribe();
     }
   });
 });

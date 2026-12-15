@@ -10,15 +10,18 @@ import { Link } from "@bgub/fig-tanstack-router";
 import { useAccordion } from "@bgub/fig-headless/accordion";
 import { useCheckbox } from "@bgub/fig-headless/checkbox";
 import { useCombobox } from "@bgub/fig-headless/combobox";
+import { useCommand } from "@bgub/fig-headless/command";
 import { useDialog } from "@bgub/fig-headless/dialog";
 import { useField } from "@bgub/fig-headless/field";
 import { useListbox } from "@bgub/fig-headless/listbox";
 import { useMenu } from "@bgub/fig-headless/menu";
+import { useContextMenu } from "@bgub/fig-headless/menu/context-menu";
 import { useMenuSubmenu } from "@bgub/fig-headless/menu/submenu";
 import { usePopupPosition } from "@bgub/fig-headless/popup/position";
 import { usePopover } from "@bgub/fig-headless/popover";
 import { useRadioGroup } from "@bgub/fig-headless/radio-group";
 import { useSelect } from "@bgub/fig-headless/select";
+import { useSlider } from "@bgub/fig-headless/slider";
 import { useSwitch } from "@bgub/fig-headless/switch";
 import { useTabs } from "@bgub/fig-headless/tabs";
 import { useTabsIndicator } from "@bgub/fig-headless/tabs/indicator";
@@ -65,7 +68,7 @@ function Home(): FigNode {
           </ViewTransition>
         </Link>
       </p>
-      <section class="space-y-3 pt-4">
+      <section id="components" class="space-y-3 pt-4">
         <h2 class="text-2xl font-semibold tracking-tight">Components</h2>
         <p class="text-demo-fg">
           Headless widget state with behavior attached directly to the host
@@ -84,6 +87,9 @@ function Home(): FigNode {
         <ToolbarExample />
         <ToastRegionExample />
         <FormExample />
+        <SliderExample />
+        <ContextMenuExample />
+        <CommandExample />
       </section>
     </section>
   );
@@ -468,6 +474,7 @@ function SelectExample(): FigNode {
     <div>
       <button
         class="rounded-md border border-demo-border bg-demo-card px-3 py-1.5 text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-demo-link"
+        aria-label={`Fruit: ${select.value}`}
         data-select-demo-trigger=""
         mix={[select.trigger(), position.anchor()]}
       >
@@ -475,6 +482,7 @@ function SelectExample(): FigNode {
       </button>
       <div
         class="w-40 rounded-lg border border-demo-border bg-demo-card p-1 shadow-lg"
+        aria-label="Fruit"
         data-select-demo=""
         mix={[select.popup(), position.popup()]}
       >
@@ -741,7 +749,8 @@ function ToastRegionExample(): FigNode {
 
 function FormExample(): FigNode {
   const [submitted, setSubmitted] = useState("nothing yet");
-  const email = useField({ required: true });
+  const [invalid, setInvalid] = useState(false);
+  const email = useField({ required: true, invalid });
   const terms = useCheckbox({ name: "terms", value: "accepted" });
   const notifications = useSwitch({
     defaultChecked: true,
@@ -759,19 +768,22 @@ function FormExample(): FigNode {
     <form
       class="space-y-3 rounded-lg border border-demo-border bg-demo-card p-4"
       data-form-demo=""
-      mix={on("submit", (event) => {
-        event.preventDefault();
-        const form = event.currentTarget as HTMLFormElement;
-        const entries = [...new FormData(form).entries()];
-        setSubmitted(
-          entries
-            .map(
-              ([key, value]) =>
-                `${key}=${typeof value === "string" ? value : value.name}`,
-            )
-            .join(" "),
-        );
-      })}
+      mix={[
+        on("reset", () => setInvalid(false)),
+        on("submit", (event) => {
+          event.preventDefault();
+          const form = event.currentTarget as HTMLFormElement;
+          const entries = [...new FormData(form).entries()];
+          setSubmitted(
+            entries
+              .map(
+                ([key, value]) =>
+                  `${key}=${typeof value === "string" ? value : value.name}`,
+              )
+              .join(" "),
+          );
+        }),
+      ]}
     >
       <div class="space-y-1">
         <label
@@ -786,7 +798,11 @@ function FormExample(): FigNode {
           data-form-demo-email=""
           name="email"
           type="email"
-          mix={email.control()}
+          mix={[
+            email.control(),
+            on("invalid", () => setInvalid(true)),
+            on("input", () => setInvalid(false)),
+          ]}
         />
         <p
           class="text-xs text-demo-muted"
@@ -795,6 +811,9 @@ function FormExample(): FigNode {
         >
           Native validity and submission, wired by the field.
         </p>
+        {invalid ? (
+          <p mix={email.error()}>Enter a valid email address.</p>
+        ) : null}
       </div>
       <label class="flex items-center gap-2 text-sm">
         <input data-form-demo-terms="" mix={terms.control()} />
@@ -826,5 +845,83 @@ function FormExample(): FigNode {
         {submitted}
       </p>
     </form>
+  );
+}
+
+function SliderExample(): FigNode {
+  const volume = useSlider({ defaultValue: 50 });
+  return (
+    <label class="flex items-center gap-3 text-sm">
+      Volume
+      <input mix={volume.control()} />
+      <span aria-hidden="true">{volume.value}%</span>
+    </label>
+  );
+}
+
+function ContextMenuExample(): FigNode {
+  const [pinned, setPinned] = useState(false);
+  const menu = useContextMenu({ onSelect: () => setPinned((value) => !value) });
+  return (
+    <div>
+      <div
+        role="group"
+        aria-label="Draft"
+        class="rounded-md border border-demo-border p-3 text-sm"
+        mix={menu.trigger()}
+      >
+        {pinned ? "Pinned draft" : "Draft"} · Right-click or press Shift+F10 for
+        options
+      </div>
+      <div
+        aria-label="Draft options"
+        class="rounded-md border border-demo-border bg-demo-card p-2 text-demo-fg"
+        mix={menu.menu()}
+      >
+        <button
+          class="rounded px-3 py-1.5 text-sm hover:bg-demo-hover"
+          mix={menu.item("pin")}
+        >
+          {pinned ? "Unpin draft" : "Pin draft"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+const commands = [
+  { value: "copy", label: "Copy selection" },
+  { value: "paste", label: "Paste selection", disabled: true },
+  { value: "undo", label: "Undo edit" },
+];
+
+function CommandExample(): FigNode {
+  const [action, setAction] = useState("None");
+  const command = useCommand({
+    items: commands,
+    onAction: (item) => setAction(item.label),
+  });
+  return (
+    <div class="space-y-2 text-sm">
+      <input
+        aria-label="Find a command"
+        placeholder="Find a command"
+        class="w-full rounded-md border border-demo-border px-2 py-1.5"
+        mix={command.input()}
+      />
+      <div mix={command.list()}>
+        {command.items.map((item) => (
+          <button
+            key={item.value}
+            class="block w-full rounded px-3 py-1.5 text-left data-highlighted:bg-demo-selected data-highlighted:text-demo-selected-fg aria-disabled:text-demo-muted"
+            mix={command.item(item)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+      <p mix={command.emptyMessage()}>No matching commands</p>
+      <p role="status">Last command: {action}</p>
+    </div>
   );
 }

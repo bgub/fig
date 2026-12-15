@@ -31,7 +31,7 @@ export function requireStartDataStore(
     (typeof context === "object" || typeof context === "function") &&
     context !== null
   ) {
-    const data = Reflect.get(context, "data");
+    const data = (context as { data?: unknown }).data;
     if (isDataStoreController(data)) return data;
   }
   throw new Error(

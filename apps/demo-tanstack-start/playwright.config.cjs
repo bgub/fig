@@ -1,6 +1,11 @@
 const { defineConfig } = require("@playwright/test");
 
 const port = 4185;
+const crossBrowser = [
+  "submenu-position.spec.ts",
+  "floating-widgets.spec.ts",
+  "accessibility.spec.ts",
+];
 
 module.exports = defineConfig({
   expect: {
@@ -10,12 +15,12 @@ module.exports = defineConfig({
     { name: "chromium", use: { browserName: "chromium" } },
     {
       name: "firefox",
-      testMatch: ["submenu-position.spec.ts", "floating-widgets.spec.ts"],
+      testMatch: crossBrowser,
       use: { browserName: "firefox" },
     },
     {
       name: "webkit",
-      testMatch: ["submenu-position.spec.ts", "floating-widgets.spec.ts"],
+      testMatch: crossBrowser,
       use: { browserName: "webkit" },
     },
   ],

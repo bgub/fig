@@ -23,6 +23,7 @@ import { deferBindCallbacks, resumeBind, suspendBind } from "./bind.ts";
 import {
   type Container,
   disableRootHydration,
+  enableRootHydration,
   registerPortalContainer,
   removePortalContainer,
   replayQueuedEvents,
@@ -225,6 +226,7 @@ const hostConfig: HostConfig<Container, Element, TextLike> = {
     // boundary hook to re-drain them; root completion is their backstop.
     queueMicrotask(replayQueuedEvents);
   },
+  resumeRootHydration: enableRootHydration,
   preparePortalContainer: registerPortalContainer,
   removePortalContainer,
 };

@@ -217,6 +217,7 @@ export function useMenu<Value = unknown>(
   registerMenuController(parts, {
     closeTree: close,
     bindTrigger: noteTrigger,
+    triggerNode: trigger.node,
     popup: registry.containerNode,
     setOpen,
     submenuTrigger: (value, itemDisabled) =>

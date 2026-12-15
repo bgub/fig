@@ -4,7 +4,8 @@ export type MenuFocusTarget = "first" | "last" | false;
 
 export interface MenuController {
   closeTree(focusOrigin?: Element): void;
-  bindTrigger(node: HTMLElement, signal: AbortSignal): void;
+  readonly bindTrigger: (node: HTMLElement, signal: AbortSignal) => void;
+  triggerNode(): HTMLElement | null;
   popup(): HTMLElement | null;
   setOpen(open: boolean, focus?: MenuFocusTarget): void;
   submenuTrigger(value: unknown, disabled: boolean): MixinDescriptor;

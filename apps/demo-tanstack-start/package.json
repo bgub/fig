@@ -20,18 +20,20 @@
     "@bgub/fig": "workspace:*",
     "@bgub/fig-devtools": "workspace:*",
     "@bgub/fig-dom": "workspace:*",
+    "@bgub/fig-headless": "workspace:*",
     "@bgub/fig-tanstack-router": "workspace:*",
     "@bgub/fig-tanstack-start": "workspace:*",
-    "@bgub/fig-headless": "workspace:*",
     "@tanstack/history": "catalog:",
     "@tanstack/router-core": "catalog:",
     "@tanstack/store": "catalog:"
   },
   "devDependencies": {
+    "@axe-core/playwright": "catalog:",
     "@playwright/test": "catalog:",
     "@tailwindcss/vite": "4.3.3",
     "@tanstack/devtools": "catalog:",
     "@types/node": "catalog:node24",
+    "playwright-core": "catalog:",
     "seroval": "^1.6.7",
     "tailwindcss": "catalog:",
     "vite": "catalog:"

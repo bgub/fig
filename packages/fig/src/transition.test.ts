@@ -82,3 +82,60 @@ it("accepts synchronous return values and rejects PromiseLike update results", (
     }).toThrow("Transition update callbacks must be synchronous.");
   });
 });
+
+it("subscribes once to a single-consumption thenable and invokes onSettle once", () => {
+  let subscriptions = 0;
+  let resolve!: (value: string) => void;
+  const singleUseThenable: PromiseLike<string> = {
+    // oxlint-disable-next-line unicorn/no-thenable -- exercises single-subscription custom thenable
+    then(onFulfilled) {
+      subscriptions += 1;
+      if (subscriptions > 1) {
+        throw new Error("Thenable subscribed more than once.");
+      }
+      resolve = (value) => {
+        onFulfilled?.(value);
+      };
+      return new Promise(() => undefined);
+    },
+  };
+  let capturedSignal!: AbortSignal;
+  const settlements: Array<{
+    value: unknown;
+    failed: boolean;
+    asynchronous: boolean;
+    abortedBeforeSettle: boolean;
+  }> = [];
+
+  const returned = runTransitionScope(
+    (signal) => {
+      capturedSignal = signal;
+      return singleUseThenable;
+    },
+    (run) => run(),
+    new AbortController(),
+    (value, failed, asynchronous) => {
+      settlements.push({
+        value,
+        failed,
+        asynchronous,
+        abortedBeforeSettle: capturedSignal.aborted,
+      });
+    },
+  );
+
+  expect(returned).toBe(singleUseThenable);
+  expect(subscriptions).toBe(1);
+  expect(capturedSignal.aborted).toBe(false);
+
+  resolve("done");
+  expect(capturedSignal.aborted).toBe(true);
+  expect(settlements).toEqual([
+    {
+      value: "done",
+      failed: false,
+      asynchronous: true,
+      abortedBeforeSettle: true,
+    },
+  ]);
+});

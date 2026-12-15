@@ -38,11 +38,9 @@ import {
   MemoHook,
 } from "./hook-kinds.ts";
 import {
-  AllTransitionLanes,
   DefaultHydrationLane,
   DefaultLane,
   DeferredLane,
-  GestureLane,
   IdleHydrationLane,
   IdleLane,
   InputContinuousHydrationLane,
@@ -54,7 +52,7 @@ import {
   SelectiveHydrationLane,
   SyncHydrationLane,
   SyncLane,
-  TransitionHydrationLane,
+  TransitionLanes,
 } from "./lanes.ts";
 import { now } from "./scheduler.ts";
 
@@ -218,8 +216,7 @@ function devtoolsWorkLabels(lanes: Lanes): FigDevtoolsWorkLabel[] {
   if (includesSomeLane(lanes, DefaultHydrationLane | DefaultLane)) {
     labels.push("default");
   }
-  if (includesSomeLane(lanes, GestureLane)) labels.push("gesture");
-  if (includesSomeLane(lanes, AllTransitionLanes | TransitionHydrationLane)) {
+  if (includesSomeLane(lanes, TransitionLanes)) {
     labels.push("transition");
   }
   if (includesSomeLane(lanes, RetryLanes)) labels.push("retry");
@@ -347,7 +344,7 @@ function devtoolsHooks(
     const kind = hookKindNames[hook.kind];
     if (isEffectHook(hook.kind)) {
       const effect = hook.memoizedState as {
-        controller: AbortController | null;
+        instance: { controller: AbortController | null };
         deps: DependencyList | null;
       };
       hooks.push({
@@ -355,7 +352,7 @@ function devtoolsHooks(
         kind,
         deps: effect.deps,
         phase: kind as FigDevtoolsEffectPhase,
-        active: effect.controller !== null,
+        active: effect.instance.controller !== null,
       });
     } else if (hook.kind === MemoHook) {
       const memo = hook.memoizedState as {

@@ -69,6 +69,36 @@ describe("@bgub/fig", () => {
     expect(explicit.props).toEqual({});
   });
 
+  it("copies keyed element props with object-rest semantics (proto-safe, preserves symbols, ignores inherited keys)", () => {
+    const raw = JSON.parse(
+      '{"key":1,"id":"safe","__proto__":{"unsafeHTML":"<b>raw</b>"}}',
+    ) as Record<string, unknown>;
+    const protoElement = createElement("div", raw);
+    expect(protoElement.key).toBe(1);
+    expect(Object.getPrototypeOf(protoElement.props)).toBe(Object.prototype);
+    expect(protoElement.props.unsafeHTML).toBeUndefined();
+    expect(protoElement.props.id).toBe("safe");
+
+    const marked = preventAssetResourceHoist({
+      href: "/a.css",
+      key: "sheet",
+      rel: "stylesheet",
+    });
+    const symbolElement = createElement("link", marked);
+    expect(symbolElement.key).toBe("sheet");
+    expect(assetResourceFromHostProps("link", symbolElement.props)).toBeNull();
+
+    const inherited = Object.create({
+      inheritedProp: "nope",
+      key: "inherited-key",
+    }) as Record<string, unknown>;
+    inherited.id = "own";
+    const ownOnlyElement = createElement("div", inherited);
+    expect(ownOnlyElement.key).toBeNull();
+    expect(ownOnlyElement.props).toEqual({ id: "own" });
+    expect(Object.hasOwn(ownOnlyElement.props, "inheritedProp")).toBe(false);
+  });
+
   it("composes host mixins in order and retains their authored value", () => {
     const label = createMixin((context, value: string) => ({
       "aria-label": value,

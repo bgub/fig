@@ -197,23 +197,17 @@ export function useStableEvent<Args extends unknown[], Result>(
 
 /** Reads context. */
 export function readContext<T>(context: FigContext<T>): T {
-  return resolveDispatcher(
-    "readContext can only be called while rendering a component.",
-  ).readContext(context);
+  return resolveDispatcher("readContext").readContext(context);
 }
 
 /** Marks the current component as requiring browser rendering. */
 export function readBrowser(reason?: BrowserRenderReason): void {
-  resolveDispatcher(
-    "readBrowser can only be called while rendering a component.",
-  ).readBrowser(reason);
+  resolveDispatcher("readBrowser").readBrowser(reason);
 }
 
 /** Reads promise. */
 export function readPromise<T>(promise: PromiseLike<T>): T {
-  return resolveDispatcher(
-    "readPromise can only be called while rendering a component.",
-  ).readPromise(promise);
+  return resolveDispatcher("readPromise").readPromise(promise);
 }
 
 /** Reads data. */
@@ -221,9 +215,7 @@ export function readData<TArgs extends unknown[], TValue>(
   resource: DataResource<TArgs, TValue>,
   ...args: TArgs
 ): TValue {
-  return resolveDispatcher(
-    "readData can only be called while rendering a component.",
-  ).readData(resource, args);
+  return resolveDispatcher("readData").readData(resource, args);
 }
 
 /** Sets current dispatcher. */
@@ -235,11 +227,11 @@ export function setCurrentDispatcher(
   return previousDispatcher;
 }
 
-function resolveDispatcher(
-  message = "Hooks can only be called while rendering a component.",
-): RenderDispatcher {
+function resolveDispatcher(caller = "Hooks"): RenderDispatcher {
   if (currentDispatcher === null) {
-    throw new Error(message);
+    throw new Error(
+      `${caller} can only be called while rendering a component.`,
+    );
   }
 
   return currentDispatcher;
