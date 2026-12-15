@@ -58,10 +58,10 @@ export function useValueOwner<Value>(options: ValueOptions<Value>) {
         setLocal({ value: next });
       }
     }
-    function begin(next: Value) {
+    function begin(next: Value, previous = pending) {
       const token = {
         value: next,
-        changed: !(committed.equal ?? Object.is)(pending, next),
+        changed: !(committed.equal ?? Object.is)(previous, next),
       };
       active = token;
       return token;
@@ -87,8 +87,8 @@ export function useValueOwner<Value>(options: ValueOptions<Value>) {
       owns: (token: object) => active === token,
       reset: () =>
         accept(committed.value === undefined ? options.defaultValue : pending),
-      change(next: Value, details: ChangeDetails) {
-        const token = begin(next);
+      change(next: Value, details: ChangeDetails, previous?: Value) {
+        const token = begin(next, previous);
         if (token.changed) notify(next, details);
         return settle(token, !details.isCanceled, details);
       },

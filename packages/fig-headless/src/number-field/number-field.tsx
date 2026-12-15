@@ -260,7 +260,13 @@ export function useNumberField(
     if (
       event.defaultPrevented ||
       locked(node) ||
-      (!bad && !owner.change(next, createChangeDetails(event, node)))
+      // Normalization may undo a same-task edit back to the controlled prop.
+      (!bad &&
+        !owner.change(
+          next,
+          createChangeDetails(event, node),
+          tracker.lastEdited,
+        ))
     ) {
       writeValue(node, owner.current());
       return;
@@ -272,8 +278,9 @@ export function useNumberField(
   const commit = (event: Event) => {
     const node = event.currentTarget as HTMLInputElement;
     if (node.validity.badInput || locked(node)) return;
-    let next = owner.current();
-    if (next !== null && tracker.lastEdited === next) {
+    // A controlled edit can reach change or blur before its prop commits.
+    let next = tracker.lastEdited;
+    if (next != null && next === node.valueAsNumber) {
       const step = Number(node.step);
       if (options.snapOnStep !== false && step > 0) {
         // defaultValue reflects the value attribute used by native stepping.
@@ -289,7 +296,7 @@ export function useNumberField(
       change(node, next);
     }
     tracker.lastEdited = undefined;
-    if (event.type === "blur") writeValue(node, owner.current());
+    if (event.type === "blur") writeValue(node, finite(node.valueAsNumber));
   };
   const keydown = (event: KeyboardEvent) => {
     const node = event.currentTarget as HTMLInputElement;

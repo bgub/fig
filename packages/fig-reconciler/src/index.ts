@@ -385,6 +385,8 @@ export interface HostConfig<Container, Instance, TextInstance> {
     parent: Parent<Container, Instance>,
     child: HostNode<Instance, TextInstance>,
     before: HostNode<Instance, TextInstance> | null,
+    // Direct portal children may share a physical target across logical branches.
+    portal?: { root: Container; logicalParent: Parent<Container, Instance> },
   ): void;
   removeChild(
     parent: Parent<Container, Instance>,
@@ -4356,7 +4358,18 @@ export function createRenderer<Container, Instance, TextInstance>(
         return;
       }
       if (shouldCommitPlacementUpdate(node)) commitUpdate(node);
-      host.insertBefore(hostParent(node), hostNode(node), before);
+      const parent = hostParentFiber(node);
+      host.insertBefore(
+        hostParentFor(parent),
+        hostNode(node),
+        before,
+        parent.tag === PortalTag
+          ? {
+              root: rootOf(parent).container,
+              logicalParent: hostParent(parent, true),
+            }
+          : undefined,
+      );
       markHostCommitted(node);
       if (isPreassembledHostSubtree(node)) markHostSubtreeCommitted(node.child);
     } else {
@@ -4849,9 +4862,17 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
   }
 
-  function hostParent(node: F): Parent<Container, Instance> {
+  function hostParent(
+    node: F,
+    skipPortals = false,
+  ): Parent<Container, Instance> {
+    return hostParentFor(hostParentFiber(node, skipPortals));
+  }
+
+  function hostParentFiber(node: F, skipPortals = false): F {
     for (let parent = node.return; parent !== null; parent = parent.return) {
-      if (isHostParent(parent)) return hostParentFor(parent);
+      if (skipPortals && parent.tag === PortalTag) continue;
+      if (isHostParent(parent)) return parent;
     }
 
     throw new Error("Could not find a host parent for fiber.");

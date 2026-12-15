@@ -772,6 +772,58 @@ it("keeps native steps based on the default value across change and blur", async
   expect(input.value).toBe("17");
 });
 
+it.each([
+  ["999", 20],
+  ["2.5", 3],
+  ["5.1", 5],
+] as const)(
+  "normalizes controlled %s before same-task blur validation",
+  async (text, expected) => {
+    const changes: (number | null)[] = [];
+    const validated: string[] = [];
+    function Example() {
+      const [value, setValue] = useState<number | null>(5);
+      const field = useField({
+        validationMode: "onBlur",
+        validate: (value) => {
+          validated.push(value);
+          return null;
+        },
+      });
+      const count = useNumberField({
+        value,
+        min: 0,
+        max: 20,
+        step: 1,
+        onValueChange: (next) => {
+          changes.push(next);
+          setValue(next);
+        },
+      });
+      return (
+        <input aria-label="Count" mix={[field.control(), count.input()]} />
+      );
+    }
+    const { host } = await mount(<Example />);
+    const input = host.querySelector("input")!;
+    await act(() => {
+      input.focus();
+      input.blur();
+    });
+    expect(changes).toEqual([]);
+    expect(input.value).toBe("5");
+    await act(() => {
+      input.focus();
+      input.value = text;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.blur();
+    });
+    expect(changes).toEqual([Number(text), expected]);
+    expect(input.value).toBe(String(expected));
+    expect(validated).toEqual(["5", String(expected)]);
+  },
+);
+
 it("leaves untouched controlled numbers alone, including after a refused edit", async () => {
   const changes = vi.fn();
   const { host } = await mount(

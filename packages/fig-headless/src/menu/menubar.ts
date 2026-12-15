@@ -129,7 +129,15 @@ export function useMenubar(): MenubarParts {
   useBeforePaint(() => {
     bar.sync();
   });
-  return { root: () => root(bar), trigger: (menu) => barTrigger(bar, menu) };
+  // Both methods close over the stable registry. A registration-only render
+  // must not invalidate context consumers and rebind the menu's trigger.
+  return useMemo<MenubarParts>(
+    () => ({
+      root: () => root(bar),
+      trigger: (menu) => barTrigger(bar, menu),
+    }),
+    [],
+  );
 }
 
 export function Menubar(props: MenubarProps): FigNode {

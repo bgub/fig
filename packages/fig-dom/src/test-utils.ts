@@ -334,7 +334,9 @@ export class FakeElement {
           capture: current.capture,
         });
       }
+      Reflect.set(event, "currentTarget", this);
       current.listener(event);
+      Reflect.set(event, "currentTarget", null);
     }
   }
 
