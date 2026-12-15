@@ -28,7 +28,7 @@ export function createAnchoredPopup(
     const anchor = part("anchor");
     anchor?.style.setProperty("anchor-name", anchorName);
     const popup = part("popup");
-    if (popup === undefined) return;
+    if (!popup) return;
     popup.style.setProperty("position-anchor", anchorName);
     if (typeof popup.showPopover !== "function") {
       popup.hidden = !open;
@@ -39,7 +39,7 @@ export function createAnchoredPopup(
     // is mounted outside its parent popup (for example through a portal).
     if (open) {
       const source = part("source") ?? anchor;
-      popup.showPopover(source === undefined ? undefined : { source });
+      popup.showPopover(source && { source });
     } else popup.hidePopover();
   }
 
@@ -59,7 +59,5 @@ export function createAnchoredPopup(
 
 export function toggledOpen(event: Event): boolean | undefined {
   const state = (event as Event & { newState?: unknown }).newState;
-  if (state === "open") return true;
-  if (state === "closed") return false;
-  return undefined;
+  return state === "open" ? true : state === "closed" ? false : undefined;
 }

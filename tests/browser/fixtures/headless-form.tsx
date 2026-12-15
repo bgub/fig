@@ -1177,6 +1177,212 @@ function RetainedHiddenAfterVisibleMoveSection() {
   );
 }
 
+function PartialRetainedAfterHiddenReassignSection({
+  mode,
+}: {
+  mode: "inplace" | "keyed";
+}) {
+  const [blueOwner, setBlueOwner] = useState<string>(`partial-${mode}-b`);
+  const [submittedB, setSubmittedB] = useState("");
+  const [submitCountB, setSubmitCountB] = useState(0);
+  const select = useSelect<string>({
+    multiple: true,
+    name: "fruit",
+    defaultValue: ["red", "blue"],
+  });
+  const combo = useCombobox<string>({
+    multiple: true,
+    name: "tag",
+    defaultValue: ["red", "blue"],
+  });
+  const formA = useForm({ onSubmit: () => {} });
+  const formB = useForm({
+    onSubmit: (data) => {
+      setSubmitCountB((n) => n + 1);
+      setSubmittedB(serializeFormData(data));
+    },
+  });
+  const idA = `partial-${mode}-a`;
+  const idB = `partial-${mode}-b`;
+  return (
+    <section data-partial-section={mode}>
+      <form id={idA} data-partial-form-a={mode} mix={formA.root()} />
+      <form id={idB} data-partial-form-b={mode} mix={formB.root()}>
+        <span data-partial-form-b-output={mode}>
+          {submitCountB}:{submittedB}
+        </span>
+      </form>
+      <button
+        aria-label={`Partial Select ${mode}`}
+        form={idA}
+        mix={select.trigger()}
+      >
+        Fruit
+      </button>
+      <div mix={select.popup()}>
+        <div mix={select.option("red")}>Red</div>
+        <div mix={select.option("blue")}>Blue</div>
+      </div>
+      {select.value.map((item) => {
+        const owner = item === "blue" ? blueOwner : idB;
+        return (
+          <input
+            key={
+              mode === "keyed"
+                ? `partial-select-${item}-${owner}`
+                : `partial-select-${item}`
+            }
+            data-partial-select-hidden={`${mode}-${item}`}
+            form={owner}
+            mix={select.hiddenInput(item)}
+          />
+        );
+      })}
+      <input
+        aria-label={`Partial Combo ${mode}`}
+        form={idA}
+        mix={combo.input()}
+      />
+      <div mix={combo.popup()}>
+        <div mix={combo.option("red")}>Red</div>
+        <div mix={combo.option("blue")}>Blue</div>
+      </div>
+      {combo.value.map((item) => {
+        const owner = item === "blue" ? blueOwner : idB;
+        return (
+          <input
+            key={
+              mode === "keyed"
+                ? `partial-combo-${item}-${owner}`
+                : `partial-combo-${item}`
+            }
+            data-partial-combo-hidden={`${mode}-${item}`}
+            form={owner}
+            mix={combo.hiddenInput(item)}
+          />
+        );
+      })}
+      <button
+        type="button"
+        data-partial-remove={mode}
+        mix={on("click", () => {
+          select.remove("red");
+          combo.remove("red");
+        })}
+      >
+        Remove Partial Red
+      </button>
+      <button
+        type="button"
+        data-partial-move={mode}
+        mix={on("click", () => setBlueOwner(idA))}
+      >
+        Move Partial Blue To A
+      </button>
+    </section>
+  );
+}
+
+function KeyedHiddenMoveResetSection({
+  mode,
+}: {
+  mode: "default" | "non-default";
+}) {
+  const idA = `kh-${mode}-a`;
+  const idB = `kh-${mode}-b`;
+  const [owner, setOwner] = useState<string>(idB);
+  const [submittedB, setSubmittedB] = useState("");
+  const [submitCountB, setSubmitCountB] = useState(0);
+  const select = useSelect<string>({
+    multiple: true,
+    name: "fruit",
+    defaultValue: mode === "default" ? ["red"] : [],
+  });
+  const combo = useCombobox<string>({
+    multiple: true,
+    name: "tag",
+    defaultValue: mode === "default" ? ["red"] : [],
+  });
+  const formA = useForm({ onSubmit: () => {} });
+  const formB = useForm({
+    onSubmit: (data) => {
+      setSubmitCountB((n) => n + 1);
+      setSubmittedB(serializeFormData(data));
+    },
+  });
+  return (
+    <section data-kh-section={mode}>
+      <form id={idA} data-kh-form-a={mode} mix={formA.root()} />
+      <form id={idB} data-kh-form-b={mode} mix={formB.root()}>
+        <input
+          aria-label={`KH Note B ${mode}`}
+          data-kh-form-b-input={mode}
+          name="note"
+          defaultValue="before"
+        />
+        <button
+          type="submit"
+          data-kh-form-b-submit={mode}
+          name="intent"
+          value="save"
+        >
+          Submit KH B
+        </button>
+        <span data-kh-form-b-output={mode}>
+          {submitCountB}:{submittedB}
+        </span>
+      </form>
+      <button
+        aria-label={`KH Select ${mode}`}
+        data-kh-select-trigger={mode}
+        form={idA}
+        mix={select.trigger()}
+      >
+        Fruit
+      </button>
+      <div mix={select.popup()}>
+        <div data-kh-select-red={mode} mix={select.option("red")}>
+          Red
+        </div>
+      </div>
+      {select.value.map((item) => (
+        <input
+          key={`kh-select-${item}-${owner}`}
+          data-kh-select-hidden={`${mode}-${item}`}
+          form={owner}
+          mix={select.hiddenInput(item)}
+        />
+      ))}
+      <input
+        aria-label={`KH Combo ${mode}`}
+        data-kh-combo-input={mode}
+        form={idA}
+        mix={combo.input()}
+      />
+      <div mix={combo.popup()}>
+        <div data-kh-combo-red={mode} mix={combo.option("red")}>
+          Red
+        </div>
+      </div>
+      {combo.value.map((item) => (
+        <input
+          key={`kh-combo-${item}-${owner}`}
+          data-kh-combo-hidden={`${mode}-${item}`}
+          form={owner}
+          mix={combo.hiddenInput(item)}
+        />
+      ))}
+      <button
+        type="button"
+        data-kh-move={mode}
+        mix={on("click", () => setOwner(idA))}
+      >
+        Move KH Hidden To A
+      </button>
+    </section>
+  );
+}
+
 function Example() {
   const [result, setResult] = useState("");
   const count = useNumberField({
@@ -1307,6 +1513,10 @@ function Example() {
       <ReassignedControlResetSection />
       <KeyedControlResetSection />
       <RetainedHiddenAfterVisibleMoveSection />
+      <PartialRetainedAfterHiddenReassignSection mode="inplace" />
+      <PartialRetainedAfterHiddenReassignSection mode="keyed" />
+      <KeyedHiddenMoveResetSection mode="default" />
+      <KeyedHiddenMoveResetSection mode="non-default" />
     </>
   );
 }

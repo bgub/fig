@@ -20,26 +20,21 @@ export function ownerForm(node: HTMLElement): HTMLFormElement | null {
 export function createFormReset(
   onReset: (form: HTMLFormElement) => void,
   onSchedule?: () => () => boolean,
+  extraOwners?: () => Iterable<HTMLFormElement>,
 ) {
   const forms = new Map<HTMLFormElement, AbortController>();
-  const retained = new Set<HTMLFormElement>();
   const inputs = new Map<
     HTMLElement,
-    [HTMLFormElement, AbortSignal, (reassigned?: boolean | Event) => void]
+    [HTMLFormElement, AbortSignal, () => void]
   >();
   const flushers = new Set<(sync?: boolean) => boolean>();
 
-  function bind(
-    node: HTMLElement,
-    signal: AbortSignal,
-    retain?: boolean,
-  ): void {
+  function bind(node: HTMLElement, signal: AbortSignal): void {
     const previous = inputs.get(node);
     const form = ownerForm(node);
     if (previous?.[1] === signal && previous[0] === form) return;
-    previous?.[2](true);
+    previous?.[2]();
     if (!form) return;
-    if (retain) retained.delete(form);
     let controller = forms.get(form);
     if (!controller) {
       forms.set(form, (controller = new AbortController()));
@@ -54,15 +49,16 @@ export function createFormReset(
             done = resolve;
           });
           const owners: Set<Promise<void>>[] = [];
-          const track = (owner: HTMLFormElement) => {
+          const active = new Set(forms.keys());
+          if (extraOwners) {
+            for (const owner of extraOwners()) {
+              if (owner.isConnected) active.add(owner);
+            }
+          }
+          for (const owner of active) {
             let set = pendingResets.get(owner);
             if (!set) pendingResets.set(owner, (set = new Set()));
             owners.push(set.add(pending));
-          };
-          for (const [owner] of forms) track(owner);
-          for (const owner of retained) {
-            if (owner.isConnected) track(owner);
-            else retained.delete(owner);
           }
           const finish = (sync?: boolean): boolean => {
             if (
@@ -99,13 +95,9 @@ export function createFormReset(
         { capture: true, signal: controller.signal },
       );
     }
-    const release = (reassigned?: boolean | Event) => {
+    const release = () => {
       inputs.delete(node);
       signal.removeEventListener("abort", release);
-      if (retain) {
-        if (reassigned === true) retained.delete(form);
-        else retained.add(form);
-      }
       for (const [, [owner]] of inputs) if (owner === form) return;
       controller.abort();
       forms.delete(form);

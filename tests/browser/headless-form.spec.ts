@@ -1672,3 +1672,135 @@ test("removed defaultValue hidden inputs keep Form B retained when only visible 
   await expect(outputB).toHaveText("1:fruit=red&tag=red");
   expect(errors()).toEqual([]);
 });
+
+test("removed default hidden inputs keep Form B retained after reassigning a remaining hidden input to Form A", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+
+  for (const mode of ["inplace", "keyed"] as const) {
+    const outputB = page.locator(`[data-partial-form-b-output="${mode}"]`);
+
+    await expect(
+      page.locator(`[data-partial-select-hidden="${mode}-blue"]`),
+    ).toHaveAttribute("form", `partial-${mode}-b`);
+    await expect(
+      page.locator(`[data-partial-combo-hidden="${mode}-blue"]`),
+    ).toHaveAttribute("form", `partial-${mode}-b`);
+
+    // 1. Remove "red" while both hidden inputs belong to Form B.
+    await page.locator(`[data-partial-remove="${mode}"]`).click();
+    await expect(
+      page.locator(`[data-partial-select-hidden="${mode}-red"]`),
+    ).toHaveCount(0);
+    await expect(
+      page.locator(`[data-partial-combo-hidden="${mode}-red"]`),
+    ).toHaveCount(0);
+
+    // 2. Reassign remaining "blue" hidden input from Form B to Form A.
+    await page.locator(`[data-partial-move="${mode}"]`).click();
+    await expect(
+      page.locator(`[data-partial-select-hidden="${mode}-blue"]`),
+    ).toHaveAttribute("form", `partial-${mode}-a`);
+    await expect(
+      page.locator(`[data-partial-combo-hidden="${mode}-blue"]`),
+    ).toHaveAttribute("form", `partial-${mode}-a`);
+
+    // 3. Reset Form A and immediately submit Form B -> Form B waits for Form A's reset and submits red.
+    await page.evaluate((currentMode) => {
+      const formA = document.querySelector<HTMLFormElement>(
+        `[data-partial-form-a="${currentMode}"]`,
+      )!;
+      const formB = document.querySelector<HTMLFormElement>(
+        `[data-partial-form-b="${currentMode}"]`,
+      )!;
+      formA.reset();
+      formB.requestSubmit();
+    }, mode);
+    await expect(outputB).toHaveText("1:fruit=red&tag=red");
+  }
+  expect(errors()).toEqual([]);
+});
+
+test("keyed sole selected hidden inputs moved from Form B to Form A release Form B immediately", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+
+  for (const mode of ["default", "non-default"] as const) {
+    const outputB = page.locator(`[data-kh-form-b-output="${mode}"]`);
+
+    if (mode === "non-default") {
+      await page.locator(`[data-kh-select-trigger="${mode}"]`).click();
+      await page.locator(`[data-kh-select-red="${mode}"]`).click();
+      await page.locator(`[data-kh-combo-input="${mode}"]`).click();
+      await page.locator(`[data-kh-combo-red="${mode}"]`).click();
+    }
+
+    await expect(
+      page.locator(`[data-kh-select-hidden="${mode}-red"]`),
+    ).toHaveAttribute("form", `kh-${mode}-b`);
+    await expect(
+      page.locator(`[data-kh-combo-hidden="${mode}-red"]`),
+    ).toHaveAttribute("form", `kh-${mode}-b`);
+
+    // Move sole selected hidden inputs from Form B to Form A via key={item + owner}.
+    await page.locator(`[data-kh-move="${mode}"]`).click();
+    await expect(
+      page.locator(`[data-kh-select-hidden="${mode}-red"]`),
+    ).toHaveAttribute("form", `kh-${mode}-a`);
+    await expect(
+      page.locator(`[data-kh-combo-hidden="${mode}-red"]`),
+    ).toHaveAttribute("form", `kh-${mode}-a`);
+
+    // 1. Unprevented A.reset() followed synchronously by B.requestSubmit(button), then edit B + disable button.
+    await page.evaluate((currentMode) => {
+      const formA = document.querySelector<HTMLFormElement>(
+        `[data-kh-form-a="${currentMode}"]`,
+      )!;
+      const formB = document.querySelector<HTMLFormElement>(
+        `[data-kh-form-b="${currentMode}"]`,
+      )!;
+      const inputB = document.querySelector<HTMLInputElement>(
+        `[data-kh-form-b-input="${currentMode}"]`,
+      )!;
+      const buttonB = document.querySelector<HTMLButtonElement>(
+        `[data-kh-form-b-submit="${currentMode}"]`,
+      )!;
+      formA.reset();
+      formB.requestSubmit(buttonB);
+      inputB.value = "after";
+      inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      buttonB.disabled = true;
+    }, mode);
+    await expect(outputB).toHaveText("1:note=before&intent=save");
+
+    // 2. Prevented A.reset() followed synchronously by B.requestSubmit(button), then edit B + disable button.
+    await page.evaluate((currentMode) => {
+      const formA = document.querySelector<HTMLFormElement>(
+        `[data-kh-form-a="${currentMode}"]`,
+      )!;
+      const formB = document.querySelector<HTMLFormElement>(
+        `[data-kh-form-b="${currentMode}"]`,
+      )!;
+      const inputB = document.querySelector<HTMLInputElement>(
+        `[data-kh-form-b-input="${currentMode}"]`,
+      )!;
+      const buttonB = document.querySelector<HTMLButtonElement>(
+        `[data-kh-form-b-submit="${currentMode}"]`,
+      )!;
+      inputB.value = "before-prevented";
+      buttonB.disabled = false;
+      formA.addEventListener("reset", (event) => event.preventDefault(), {
+        once: true,
+      });
+      formA.reset();
+      formB.requestSubmit(buttonB);
+      inputB.value = "after-prevented";
+      inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      buttonB.disabled = true;
+    }, mode);
+    await expect(outputB).toHaveText("2:note=before-prevented&intent=save");
+  }
+  expect(errors()).toEqual([]);
+});

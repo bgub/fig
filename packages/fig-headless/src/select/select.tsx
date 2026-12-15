@@ -152,19 +152,18 @@ const selectTriggerBehavior = /* @__PURE__ */ createMixin(
       disabled: disabled || undefined,
       bind: bindPart(context, state.registry, state.bindTrigger),
       mix: on("keydown", (event) => {
-        if (event.defaultPrevented) return;
         if (
+          event.defaultPrevented ||
           disabled ||
           event.isComposing ||
           event.altKey ||
           event.ctrlKey ||
           event.metaKey ||
           event.shiftKey
-        ) {
+        )
           return;
-        }
         const moved = state.registry.move(state.highlighted, event.key);
-        if (moved !== undefined) {
+        if (moved) {
           event.preventDefault();
           state.setHighlighted(moved.value, true);
           if (!state.open) state.popover.setOpen(true);
@@ -177,13 +176,11 @@ const selectTriggerBehavior = /* @__PURE__ */ createMixin(
             return;
           }
           const highlighted = state.registry.option(state.highlighted);
-          if (highlighted !== undefined && !state.readOnly) {
-            state.select(highlighted, event);
-          }
+          if (highlighted && !state.readOnly) state.select(highlighted, event);
           return;
         }
         const match = state.registry.typeahead(state.highlighted, event.key);
-        if (match === undefined) return;
+        if (!match) return;
         state.setHighlighted(match.value, true);
         if (!state.open && state.multiple) state.popover.setOpen(true);
         else if (!state.open && !state.readOnly) state.select(match, event);
@@ -216,21 +213,19 @@ const selectPopupBehavior = /* @__PURE__ */ createMixin(
       }),
       mix: [
         on("pointerdown", (event) => {
-          if (state.registry.optionAt(event.target) !== undefined) {
-            event.preventDefault();
-          }
+          if (state.registry.optionAt(event.target)) event.preventDefault();
         }),
         on("click", (event) => {
           if (event.defaultPrevented) return;
           const option = state.registry.optionAt(event.target);
-          if (option === undefined) return;
+          if (!option) return;
           if (option.disabled) event.preventDefault();
           else if (event.button === 0) state.select(option, event);
         }),
         on("pointermove", (event) => {
           if (event.pointerType === "touch") return;
           const option = state.registry.optionAt(event.target);
-          if (option !== undefined && !option.disabled) {
+          if (option && !option.disabled) {
             state.setHighlighted(option.value, false);
           }
         }),
@@ -346,30 +341,26 @@ export function useSelect<Value = unknown>(
   );
 
   useBeforePaint((signal) => {
-    formReset.commit(values);
+    formReset.commit(values, selection.atDefault());
     const opening = popover.open && !navigation.open;
     navigation.open = popover.open;
     const mounted = registry.options();
-    if (!multiple && !controlled && mounted.length > 0) {
+    if (!multiple && !controlled && mounted.length) {
       const selected =
         value === null ? undefined : registry.option(value, mounted);
-      const shouldRepair =
-        (value !== null && selected === undefined) ||
-        (value === null && !explicitDefault);
-      if (shouldRepair) {
-        const fallback = mounted.find((entry) => !entry.disabled);
-        const next = fallback === undefined ? null : fallback.value;
-        if (!sameValue(next, value)) {
-          const details = createChangeDetails(null);
-          if (
-            selection.request(
-              () => (next === null ? [] : [next as Value]),
-              details,
-            )
-          ) {
-            setHighlighted(next, undefined);
-          }
-        }
+      if (
+        (value !== null && !selected) ||
+        (value === null && !explicitDefault)
+      ) {
+        const next = mounted.find((entry) => !entry.disabled)?.value ?? null;
+        if (
+          !sameValue(next, value) &&
+          selection.request(
+            () => (next === null ? [] : [next as Value]),
+            createChangeDetails(null),
+          )
+        )
+          setHighlighted(next, undefined);
       }
     }
     if (popover.open) {
@@ -382,10 +373,10 @@ export function useSelect<Value = unknown>(
       setHighlighted(next, undefined);
       // Wait until every layout hook (including optional positioning) has
       // applied its size constraints. Keep intent across interrupted commits.
-      if (opening && navigation.scrollTo === undefined)
+      if (opening && !navigation.scrollTo)
         navigation.scrollTo = { value: next };
       const scrollTo = navigation.scrollTo;
-      if (scrollTo !== undefined && sameValue(scrollTo.value, next)) {
+      if (scrollTo && sameValue(scrollTo.value, next)) {
         queueMicrotask(() => {
           if (signal.aborted || navigation.scrollTo !== scrollTo) return;
           navigation.scrollTo = undefined;
@@ -397,14 +388,16 @@ export function useSelect<Value = unknown>(
     } else navigation.scrollTo = undefined;
     const triggerNode = trigger.node();
     const popupNode = registry.containerNode();
-    if (triggerNode !== null && popupNode !== null) {
+    if (triggerNode && popupNode) {
       labels.get(popupNode)?.sync(popupNode, triggerNode.id);
-      const optionId =
+      setIdReference(
+        triggerNode,
+        "aria-activedescendant",
         popover.open && highlighted.value !== null
           ? (registry.option(highlighted.value, mounted)?.node.id ??
-            idFor(highlighted.value, "option"))
-          : undefined;
-      setIdReference(triggerNode, "aria-activedescendant", optionId);
+              idFor(highlighted.value, "option"))
+          : undefined,
+      );
     }
   });
 

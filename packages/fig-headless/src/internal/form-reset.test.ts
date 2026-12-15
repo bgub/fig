@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import { createFormReset, waitFormResets } from "./form-reset.ts";
+import { createSelectionForm } from "./selection.ts";
 afterEach(() => document.body.replaceChildren());
 
 it("delivers a reset across synchronous binding replacement", async () => {
@@ -206,152 +207,44 @@ it("flushes settled resets synchronously while honoring preventDefault and mid-d
   lifetime.abort();
 });
 
-it("retains disconnected hidden-input owners only per retained node, while reassignment and non-retained unmounts release immediately", async () => {
+it("tracks connected extraOwners on active form resets and deduplicates active owners", async () => {
   const formA = document.createElement("form");
   const formB = document.createElement("form");
-  formA.id = "retain-a";
-  formB.id = "retain-b";
+  const formC = document.createElement("form");
   const inputA = document.createElement("input");
-  const inputB = document.createElement("input");
   formA.append(inputA);
-  formB.append(inputB);
-  document.body.append(formA, formB);
+  document.body.append(formA, formB, formC);
+  const extras = new Set<HTMLFormElement>([formA, formB]);
   const reset = vi.fn();
-  const registry = createFormReset(reset);
+  const registry = createFormReset(reset, undefined, () => extras);
   const lifetimeA = new AbortController();
-  const lifetimeB = new AbortController();
   registry.bind(inputA, lifetimeA.signal);
-  registry.bind(inputB, lifetimeB.signal, true);
 
   formA.reset();
   const pendingA = waitFormResets(formA);
   const pendingB = waitFormResets(formB);
   expect(pendingA).not.toBeNull();
   expect(pendingB).not.toBeNull();
+  expect(waitFormResets(formC)).toBeNull();
   await Promise.all([pendingA, pendingB]);
   expect(reset).toHaveBeenCalledTimes(1);
   expect(reset).toHaveBeenLastCalledWith(formA);
   expect(waitFormResets(formA)).toBeNull();
   expect(waitFormResets(formB)).toBeNull();
 
-  // When retain=true on the bound node, unmounting Form B's hidden input keeps connected Form B awaiting Form A's reset.
-  lifetimeB.abort();
-  inputB.remove();
-  formA.reset();
-  const pendingA2 = waitFormResets(formA);
-  const pendingB2 = waitFormResets(formB);
-  expect(pendingA2).not.toBeNull();
-  expect(pendingB2).not.toBeNull();
-  await Promise.all([pendingA2, pendingB2]);
-  expect(reset).toHaveBeenCalledTimes(2);
-  expect(waitFormResets(formA)).toBeNull();
-  expect(waitFormResets(formB)).toBeNull();
-
-  // Once Form B disconnects, it is pruned and no longer tracked on Form A's reset.
+  // Disconnected extra owners are ignored.
   formB.remove();
   formA.reset();
   expect(waitFormResets(formA)).not.toBeNull();
   expect(waitFormResets(formB)).toBeNull();
   await waitFormResets(formA);
-  expect(reset).toHaveBeenCalledTimes(3);
-  expect(waitFormResets(formA)).toBeNull();
-
-  // Re-attach Form B and re-bind to confirm Form B's own reset works,
-  // then reassigning the retained node from Form B to Form A releases Form B immediately.
-  document.body.append(formB);
-  const reassigned = document.createElement("input");
-  document.body.append(reassigned);
-  reassigned.setAttribute("form", "retain-b");
-  const lifetimeB2 = new AbortController();
-  registry.bind(reassigned, lifetimeB2.signal, true);
-  formB.reset();
-  const pendingFromB = waitFormResets(formB);
-  expect(pendingFromB).not.toBeNull();
-  await pendingFromB;
-  expect(reset).toHaveBeenCalledTimes(4);
-  expect(reset).toHaveBeenLastCalledWith(formB);
-  expect(waitFormResets(formB)).toBeNull();
-
-  reassigned.setAttribute("form", "retain-a");
-  registry.bind(reassigned, lifetimeB2.signal, true);
-  formA.reset();
-  expect(waitFormResets(formA)).not.toBeNull();
-  expect(waitFormResets(formB)).toBeNull();
-  await waitFormResets(formA);
-  expect(reset).toHaveBeenCalledTimes(5);
-  expect(waitFormResets(formA)).toBeNull();
-  lifetimeA.abort();
-  lifetimeB2.abort();
-});
-
-it("preserves retained hidden-input ownership across visible-control reassignment while unmounting a visible control never retains its form", async () => {
-  const formA = document.createElement("form");
-  const formB = document.createElement("form");
-  formA.id = "split-retain-a";
-  formB.id = "split-retain-b";
-  document.body.append(formA, formB);
-  const reset = vi.fn();
-  const registry = createFormReset(reset);
-
-  // 1. Keyed visible control (retain=false) unmounting on Form B and mounting on Form A does NOT retain Form B.
-  const visibleB = document.createElement("button");
-  visibleB.setAttribute("form", "split-retain-b");
-  document.body.append(visibleB);
-  const lifeVisibleB = new AbortController();
-  registry.bind(visibleB, lifeVisibleB.signal);
-
-  lifeVisibleB.abort();
-  visibleB.remove();
-  const visibleA = document.createElement("button");
-  visibleA.setAttribute("form", "split-retain-a");
-  document.body.append(visibleA);
-  const lifeVisibleA = new AbortController();
-  registry.bind(visibleA, lifeVisibleA.signal);
-
-  formA.reset();
-  expect(waitFormResets(formA)).not.toBeNull();
-  expect(waitFormResets(formB)).toBeNull();
-  await waitFormResets(formA);
-  expect(reset).toHaveBeenCalledTimes(1);
-  lifeVisibleA.abort();
-  visibleA.remove();
-
-  // 2. Visible control + retained hidden input both on Form B:
-  // hidden input unmounts while visible control is still on B, then ONLY visible control moves B -> A.
-  // Form B MUST remain retained for Form A's reset!
-  const visible = document.createElement("input");
-  const hidden = document.createElement("input");
-  hidden.type = "hidden";
-  visible.setAttribute("form", "split-retain-b");
-  hidden.setAttribute("form", "split-retain-b");
-  document.body.append(visible, hidden);
-  const lifeVisible = new AbortController();
-  const lifeHidden = new AbortController();
-  registry.bind(visible, lifeVisible.signal);
-  registry.bind(hidden, lifeHidden.signal, true);
-
-  // Unmount hidden input first while visible control is still bound to Form B.
-  lifeHidden.abort();
-  hidden.remove();
-
-  // Reassign ONLY visible control from Form B to Form A.
-  visible.setAttribute("form", "split-retain-a");
-  registry.bind(visible, lifeVisible.signal);
-
-  // Form A reset must still delay Form B so remounted hidden input is observed by Form B.
-  formA.reset();
-  const pendingA = waitFormResets(formA);
-  const pendingB = waitFormResets(formB);
-  expect(pendingA).not.toBeNull();
-  expect(pendingB).not.toBeNull();
-  await Promise.all([pendingA, pendingB]);
   expect(reset).toHaveBeenCalledTimes(2);
   expect(waitFormResets(formA)).toBeNull();
-  expect(waitFormResets(formB)).toBeNull();
-  lifeVisible.abort();
+
+  lifetimeA.abort();
 });
 
-it("releases former form owners immediately by default on both reassignment and unmount", async () => {
+it("releases former form owners immediately on both reassignment and unmount", async () => {
   const formA = document.createElement("form");
   const formB = document.createElement("form");
   formA.id = "default-a";
@@ -374,7 +267,7 @@ it("releases former form owners immediately by default on both reassignment and 
   expect(reset).toHaveBeenCalledTimes(1);
   expect(reset).toHaveBeenLastCalledWith(formA);
 
-  // Unmounting from formB when retain=false also releases formB immediately.
+  // Unmounting from formB also releases formB immediately.
   const inputB = document.createElement("input");
   formB.append(inputB);
   const lifeB = new AbortController();
@@ -387,6 +280,129 @@ it("releases former form owners immediately by default on both reassignment and 
   await waitFormResets(formA);
   expect(reset).toHaveBeenCalledTimes(2);
   lifetime.abort();
+});
+
+it("createSelectionForm retains Form B after removing a default hidden input even when another hidden input moves from B to A", async () => {
+  const formA = document.createElement("form");
+  const formB = document.createElement("form");
+  formA.id = "sel-r1-a";
+  formB.id = "sel-r1-b";
+  const visible = document.createElement("button");
+  const hiddenRed = document.createElement("input");
+  const hiddenBlue = document.createElement("input");
+  visible.setAttribute("form", "sel-r1-a");
+  hiddenRed.setAttribute("form", "sel-r1-b");
+  hiddenBlue.setAttribute("form", "sel-r1-b");
+  document.body.append(formA, formB, visible, hiddenRed, hiddenBlue);
+
+  const onReset = vi.fn();
+  const selectionForm = createSelectionForm(["red", "blue"], onReset);
+  const lifeVisible = new AbortController();
+  const lifeRed = new AbortController();
+  const lifeBlue = new AbortController();
+  selectionForm.bind(visible, lifeVisible.signal);
+  selectionForm.bind(hiddenRed, lifeRed.signal, true);
+  selectionForm.bind(hiddenBlue, lifeBlue.signal, true);
+  selectionForm.commit(["red", "blue"], true);
+
+  // Remove "red" -> hiddenRed unmounts on B and selection changes away from default.
+  lifeRed.abort();
+  hiddenRed.remove();
+  selectionForm.commit(["blue"], false);
+
+  // Reassign "blue" from B to A (in-place) with no selection change -> B stays retained.
+  hiddenBlue.setAttribute("form", "sel-r1-a");
+  selectionForm.bind(hiddenBlue, lifeBlue.signal, true);
+  selectionForm.commit(["blue"], false);
+
+  formA.reset();
+  const pendingA = waitFormResets(formA);
+  const pendingB = waitFormResets(formB);
+  expect(pendingA).not.toBeNull();
+  expect(pendingB).not.toBeNull();
+  await Promise.all([pendingA, pendingB]);
+  expect(onReset).toHaveBeenCalledTimes(1);
+  expect(waitFormResets(formA)).toBeNull();
+  expect(waitFormResets(formB)).toBeNull();
+
+  // Returning to default clears retained forms so a subsequent reset does not hold Form B.
+  selectionForm.commit(["red", "blue"], true);
+  formA.reset();
+  expect(waitFormResets(formA)).not.toBeNull();
+  expect(waitFormResets(formB)).toBeNull();
+  await waitFormResets(formA);
+  expect(onReset).toHaveBeenCalledTimes(2);
+
+  lifeVisible.abort();
+  lifeBlue.abort();
+});
+
+it("createSelectionForm does not retain Form B on keyed hidden-input moves without selection change or after returning to default", async () => {
+  const formA = document.createElement("form");
+  const formB = document.createElement("form");
+  formA.id = "sel-r2-a";
+  formB.id = "sel-r2-b";
+  const visible = document.createElement("button");
+  visible.setAttribute("form", "sel-r2-a");
+  document.body.append(formA, formB, visible);
+
+  const onReset = vi.fn();
+  const selectionForm = createSelectionForm<string>([], onReset);
+  const lifeVisible = new AbortController();
+  selectionForm.bind(visible, lifeVisible.signal);
+  selectionForm.commit([], true);
+
+  // 1. Select "red" on Form B (non-default: atDefault=false), including a dev strict-mode double-bind on mount,
+  // then move via key change B -> A.
+  const hiddenB = document.createElement("input");
+  hiddenB.setAttribute("form", "sel-r2-b");
+  document.body.append(hiddenB);
+  const lifeHiddenBStrict = new AbortController();
+  const lifeHiddenB = new AbortController();
+  selectionForm.bind(hiddenB, lifeHiddenBStrict.signal, true);
+  lifeHiddenBStrict.abort();
+  selectionForm.bind(hiddenB, lifeHiddenB.signal, true);
+  selectionForm.commit(["red"], false);
+
+  // Keyed move: unmount old hidden input on B, mount new hidden input on A, selection unchanged.
+  lifeHiddenB.abort();
+  hiddenB.remove();
+  const hiddenA = document.createElement("input");
+  hiddenA.setAttribute("form", "sel-r2-a");
+  document.body.append(hiddenA);
+  const lifeHiddenA = new AbortController();
+  selectionForm.bind(hiddenA, lifeHiddenA.signal, true);
+  selectionForm.commit(["red"], false);
+
+  formA.reset();
+  expect(waitFormResets(formA)).not.toBeNull();
+  expect(waitFormResets(formB)).toBeNull();
+  await waitFormResets(formA);
+  expect(onReset).toHaveBeenCalledTimes(1);
+
+  // 2. Removing the non-default hidden input returns to default (atDefault=true) and never retains its form.
+  lifeHiddenA.abort();
+  hiddenA.remove();
+  selectionForm.commit([], true);
+
+  // Re-bind hidden input on B, then remove it back to default ([]).
+  const hiddenB2 = document.createElement("input");
+  hiddenB2.setAttribute("form", "sel-r2-b");
+  document.body.append(hiddenB2);
+  const lifeHiddenB2 = new AbortController();
+  selectionForm.bind(hiddenB2, lifeHiddenB2.signal, true);
+  selectionForm.commit(["red"], false);
+  lifeHiddenB2.abort();
+  hiddenB2.remove();
+  selectionForm.commit([], true);
+
+  formA.reset();
+  expect(waitFormResets(formA)).not.toBeNull();
+  expect(waitFormResets(formB)).toBeNull();
+  await waitFormResets(formA);
+  expect(onReset).toHaveBeenCalledTimes(2);
+
+  lifeVisible.abort();
 });
 
 it("scopes pending resets to related forms so unrelated form resets do not delay independent forms", async () => {

@@ -40,12 +40,12 @@ export function usePopupState(options: OpenStateOptions) {
     // beforetoggle is synchronous; toggle is a queued notification that can
     // arrive after a newer request. Once a host reports beforetoggle, its
     // later toggle notifications must not become fresh requests.
-    if (event.target !== null) {
+    if (event.target) {
       if (event.type === "beforetoggle") beforeToggleSources.add(event.target);
       else if (beforeToggleSources.has(event.target)) return;
     }
     const next = toggledOpen(event);
-    if (next === undefined) return;
+    if (next == null) return;
     // Before/after notifications describe one transition, not two requests.
     if (next !== tracker.requested && !requestOpen(next, event, undefined)) {
       event.preventDefault();
