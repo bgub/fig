@@ -8,6 +8,7 @@ import { onAbort, sameValue } from "./parts.ts";
 export function createSelectionForm<Value>(
   initial: readonly Value[],
   onReset: () => void,
+  getDefaults: () => readonly Value[] | undefined,
 ) {
   let committed = initial;
   let editToken = 0;
@@ -15,8 +16,7 @@ export function createSelectionForm<Value>(
   let notifiedForms: Set<HTMLFormElement> | undefined;
   const resettingForms = new Set<HTMLFormElement>();
   const removedForms = new Set<HTMLFormElement>();
-  const unmountedHidden = new Map<HTMLElement, HTMLFormElement>();
-  const retained = new Set<HTMLFormElement>();
+  const defaultOwners = new Map<Value, HTMLFormElement>();
   const reset = createFormReset(
     (form) => {
       resettingForms.add(form);
@@ -28,17 +28,29 @@ export function createSelectionForm<Value>(
       return () => editToken === token;
     },
     () => {
-      for (const form of retained) {
-        if (!form.isConnected) retained.delete(form);
+      const out: HTMLFormElement[] = [];
+      if (getDefaults()?.length) {
+        for (const [item, form] of defaultOwners) {
+          if (!form.isConnected) defaultOwners.delete(item);
+          else if (!committed.includes(item)) out.push(form);
+        }
       }
-      return retained;
+      return out;
     },
   );
   const nodes = new Map<HTMLElement, [AbortSignal, HTMLFormElement | null]>();
-  function bind(node: HTMLElement, signal: AbortSignal, hidden?: boolean) {
-    unmountedHidden.delete(node);
+  function bind(
+    node: HTMLElement,
+    signal: AbortSignal,
+    hasItem?: boolean,
+    item?: Value,
+  ) {
     reset.bind(node, signal);
     const form = ownerForm(node);
+    if (hasItem && getDefaults()?.includes(item as Value)) {
+      if (form) defaultOwners.set(item as Value, form);
+      else defaultOwners.delete(item as Value);
+    }
     const existing = nodes.get(node);
     if (existing?.[0] === signal) {
       if (existing[1] && existing[1] !== form) removedForms.add(existing[1]);
@@ -51,10 +63,7 @@ export function createSelectionForm<Value>(
       if (nodes.get(node) !== entry) return;
       nodes.delete(node);
       const detachedForm = ownerForm(node) ?? entry[1];
-      if (detachedForm) {
-        removedForms.add(detachedForm);
-        if (hidden) unmountedHidden.set(node, detachedForm);
-      }
+      if (detachedForm) removedForms.add(detachedForm);
     });
   }
   function notify(skip?: ReadonlySet<HTMLFormElement>): Set<HTMLFormElement> {
@@ -83,7 +92,7 @@ export function createSelectionForm<Value>(
       notifiedForms = notify();
     }
   }
-  function commit(values: readonly Value[], atDefault: boolean) {
+  function commit(values: readonly Value[]) {
     if (!sameValues(committed, values)) {
       committed = values;
       notify(
@@ -93,15 +102,10 @@ export function createSelectionForm<Value>(
             ? notifiedForms
             : undefined,
       );
-      if (!atDefault) {
-        for (const [, form] of unmountedHidden) retained.add(form);
-      }
     }
-    if (atDefault) retained.clear();
     notified = notifiedForms = undefined;
     resettingForms.clear();
     removedForms.clear();
-    unmountedHidden.clear();
     for (const [node, entry] of nodes) entry[1] = ownerForm(node);
   }
   return {

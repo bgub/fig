@@ -136,7 +136,12 @@ export interface MultipleComboboxProps<
 interface ComboboxState {
   readonly inline: boolean;
   readonly labels: WeakMap<HTMLElement, PartReference>;
-  readonly bindHiddenInput: (node: HTMLElement, signal: AbortSignal) => void;
+  readonly bindForm: (
+    node: HTMLElement,
+    signal: AbortSignal,
+    hasItem?: boolean,
+    item?: unknown,
+  ) => void;
   readonly bindInput: (node: HTMLElement, signal: AbortSignal) => void;
   readonly bindPopup: (node: HTMLElement, signal: AbortSignal) => void;
   readonly disabled: boolean;
@@ -297,10 +302,17 @@ const comboboxPopupMixin = /* @__PURE__ */ createMixin(
 );
 
 const comboboxHiddenInputMixin = /* @__PURE__ */ createMixin(
-  (context: MixinContext, state: ComboboxState, formValue: string) => {
+  (
+    context: MixinContext,
+    state: ComboboxState,
+    formValue: string,
+    item?: unknown,
+  ) => {
     if (__DEV__) expectHost(context, "combobox hidden input", "input");
     return {
-      bind: bindPart(context, state.registry, state.bindHiddenInput),
+      bind: bindPart(context, state.registry, (node, signal) =>
+        state.bindForm(node, signal, state.multiple, item),
+      ),
       disabled: state.disabled || undefined,
       name: context.props.name ?? state.name,
       type: "hidden",
@@ -362,10 +374,14 @@ export function useCombobox<Value = unknown>(
   }>(() => ({ anchored: false }), []);
   const formReset = useMemo(
     () =>
-      createSelectionForm(values, () => {
-        selection.reset();
-        query.reset();
-      }),
+      createSelectionForm(
+        values,
+        () => {
+          selection.reset();
+          query.reset();
+        },
+        selection.defaults,
+      ),
     [],
   );
   const setHighlighted = useStableEvent((next: unknown, scroll?: boolean) => {
@@ -410,7 +426,6 @@ export function useCombobox<Value = unknown>(
   );
   const select = useStableEvent((option: ListboxOption, event: Event) => {
     if (option.disabled || unavailable()) return;
-    const nextInput = option.textValue ?? option.node.textContent?.trim() ?? "";
     formReset.flush();
     const before = formReset.committed();
     const previous = selection.current();
@@ -420,7 +435,11 @@ export function useCombobox<Value = unknown>(
         requestChanges(
           createChangeDetails(event, option.node),
           selection.propose(() => nextSelection),
-          query.propose(() => (multiple ? "" : nextInput)),
+          query.propose(() =>
+            multiple
+              ? ""
+              : (option.textValue ?? option.node.textContent?.trim() ?? ""),
+          ),
         ),
       )
     )
@@ -443,7 +462,7 @@ export function useCombobox<Value = unknown>(
   });
 
   useBeforePaint((signal) => {
-    formReset.commit(values, selection.atDefault());
+    formReset.commit(values);
     const input = popup.anchor();
     if (inline) {
       if (trackers.anchored) {
@@ -528,7 +547,7 @@ export function useCombobox<Value = unknown>(
   const state: ComboboxState = {
     inline,
     labels,
-    bindHiddenInput: (node, signal) => formReset.bind(node, signal, true),
+    bindForm: formReset.bind as ComboboxState["bindForm"],
     bindInput: (node, signal) => {
       popup.bindAnchor(node, signal);
       formReset.bind(node, signal);
@@ -573,6 +592,7 @@ export function useCombobox<Value = unknown>(
           : value === null
             ? ""
             : getFormValue(value),
+        item,
       ),
   };
   if (multiple) (parts as { remove?: typeof remove }).remove = remove;

@@ -1383,6 +1383,190 @@ function KeyedHiddenMoveResetSection({
   );
 }
 
+function NonDefaultPartialRemoveResetSection() {
+  const [submittedB, setSubmittedB] = useState("");
+  const [submitCountB, setSubmitCountB] = useState(0);
+  const select = useSelect<string>({
+    multiple: true,
+    name: "fruit",
+    defaultValue: [],
+  });
+  const combo = useCombobox<string>({
+    multiple: true,
+    name: "tag",
+    defaultValue: [],
+  });
+  const formA = useForm({ onSubmit: () => {} });
+  const formB = useForm({
+    onSubmit: (data) => {
+      setSubmitCountB((n) => n + 1);
+      setSubmittedB(serializeFormData(data));
+    },
+  });
+  return (
+    <section>
+      <form id="r13-nondef-a" data-r13-nondef-form-a="" mix={formA.root()} />
+      <form id="r13-nondef-b" data-r13-nondef-form-b="" mix={formB.root()}>
+        <input
+          aria-label="R13 NonDef Note B"
+          data-r13-nondef-form-b-input=""
+          name="note"
+          defaultValue="before"
+        />
+        <button
+          type="submit"
+          data-r13-nondef-form-b-submit=""
+          name="intent"
+          value="save"
+        >
+          Submit R13 NonDef B
+        </button>
+        <span data-r13-nondef-form-b-output="">
+          {submitCountB}:{submittedB}
+        </span>
+      </form>
+      <button
+        aria-label="R13 NonDef Select"
+        data-r13-nondef-select-trigger=""
+        form="r13-nondef-a"
+        mix={select.trigger()}
+      >
+        Fruit
+      </button>
+      <div mix={select.popup()}>
+        <div data-r13-nondef-select-red="" mix={select.option("red")}>
+          Red
+        </div>
+        <div data-r13-nondef-select-blue="" mix={select.option("blue")}>
+          Blue
+        </div>
+      </div>
+      {select.value.map((item) => (
+        <input
+          key={`r13-nondef-select-${item}`}
+          data-r13-nondef-select-hidden={item}
+          form={item === "red" ? "r13-nondef-b" : "r13-nondef-a"}
+          mix={select.hiddenInput(item)}
+        />
+      ))}
+      <input
+        aria-label="R13 NonDef Combo"
+        data-r13-nondef-combo-input=""
+        form="r13-nondef-a"
+        mix={combo.input()}
+      />
+      <div mix={combo.popup()}>
+        <div data-r13-nondef-combo-red="" mix={combo.option("red")}>
+          Red
+        </div>
+        <div data-r13-nondef-combo-blue="" mix={combo.option("blue")}>
+          Blue
+        </div>
+      </div>
+      {combo.value.map((item) => (
+        <input
+          key={`r13-nondef-combo-${item}`}
+          data-r13-nondef-combo-hidden={item}
+          form={item === "red" ? "r13-nondef-b" : "r13-nondef-a"}
+          mix={combo.hiddenInput(item)}
+        />
+      ))}
+      <button
+        type="button"
+        data-r13-nondef-remove=""
+        mix={on("click", () => {
+          select.remove("red");
+          combo.remove("red");
+        })}
+      >
+        Remove NonDef Red
+      </button>
+    </section>
+  );
+}
+
+function IndexKeyedDefaultReuseResetSection() {
+  const [submittedB, setSubmittedB] = useState("");
+  const [submitCountB, setSubmitCountB] = useState(0);
+  const select = useSelect<string>({
+    multiple: true,
+    name: "fruit",
+    defaultValue: ["red", "blue"],
+  });
+  const combo = useCombobox<string>({
+    multiple: true,
+    name: "tag",
+    defaultValue: ["red", "blue"],
+  });
+  const formA = useForm({ onSubmit: () => {} });
+  const formB = useForm({
+    onSubmit: (data) => {
+      setSubmitCountB((n) => n + 1);
+      setSubmittedB(serializeFormData(data));
+    },
+  });
+  return (
+    <section>
+      <form id="r13-idx-a" data-r13-idx-form-a="" mix={formA.root()} />
+      <form id="r13-idx-b" data-r13-idx-form-b="" mix={formB.root()}>
+        <span data-r13-idx-form-b-output="">
+          {submitCountB}:{submittedB}
+        </span>
+      </form>
+      <button
+        aria-label="R13 Index Select"
+        form="r13-idx-a"
+        mix={select.trigger()}
+      >
+        Fruit
+      </button>
+      <div mix={select.popup()}>
+        <div mix={select.option("red")}>Red</div>
+        <div mix={select.option("blue")}>Blue</div>
+      </div>
+      <div>
+        {select.value.map((item, index) => (
+          <input
+            key={index}
+            data-r13-idx-select-slot={index}
+            form={item === "red" ? "r13-idx-b" : "r13-idx-a"}
+            mix={select.hiddenInput(item)}
+          />
+        ))}
+      </div>
+      <input
+        aria-label="R13 Index Combo"
+        form="r13-idx-a"
+        mix={combo.input()}
+      />
+      <div mix={combo.popup()}>
+        <div mix={combo.option("red")}>Red</div>
+        <div mix={combo.option("blue")}>Blue</div>
+      </div>
+      <div>
+        {combo.value.map((item, index) => (
+          <input
+            key={index}
+            data-r13-idx-combo-slot={index}
+            form={item === "red" ? "r13-idx-b" : "r13-idx-a"}
+            mix={combo.hiddenInput(item)}
+          />
+        ))}
+      </div>
+      <button
+        type="button"
+        data-r13-idx-remove=""
+        mix={on("click", () => {
+          select.remove("red");
+          combo.remove("red");
+        })}
+      >
+        Remove Index Red
+      </button>
+    </section>
+  );
+}
+
 function Example() {
   const [result, setResult] = useState("");
   const count = useNumberField({
@@ -1517,6 +1701,8 @@ function Example() {
       <PartialRetainedAfterHiddenReassignSection mode="keyed" />
       <KeyedHiddenMoveResetSection mode="default" />
       <KeyedHiddenMoveResetSection mode="non-default" />
+      <NonDefaultPartialRemoveResetSection />
+      <IndexKeyedDefaultReuseResetSection />
     </>
   );
 }

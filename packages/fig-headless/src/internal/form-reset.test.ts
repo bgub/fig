@@ -296,24 +296,27 @@ it("createSelectionForm retains Form B after removing a default hidden input eve
   document.body.append(formA, formB, visible, hiddenRed, hiddenBlue);
 
   const onReset = vi.fn();
-  const selectionForm = createSelectionForm(["red", "blue"], onReset);
+  const selectionForm = createSelectionForm(["red", "blue"], onReset, () => [
+    "red",
+    "blue",
+  ]);
   const lifeVisible = new AbortController();
   const lifeRed = new AbortController();
   const lifeBlue = new AbortController();
   selectionForm.bind(visible, lifeVisible.signal);
-  selectionForm.bind(hiddenRed, lifeRed.signal, true);
-  selectionForm.bind(hiddenBlue, lifeBlue.signal, true);
-  selectionForm.commit(["red", "blue"], true);
+  selectionForm.bind(hiddenRed, lifeRed.signal, true, "red");
+  selectionForm.bind(hiddenBlue, lifeBlue.signal, true, "blue");
+  selectionForm.commit(["red", "blue"]);
 
   // Remove "red" -> hiddenRed unmounts on B and selection changes away from default.
   lifeRed.abort();
   hiddenRed.remove();
-  selectionForm.commit(["blue"], false);
+  selectionForm.commit(["blue"]);
 
   // Reassign "blue" from B to A (in-place) with no selection change -> B stays retained.
   hiddenBlue.setAttribute("form", "sel-r1-a");
-  selectionForm.bind(hiddenBlue, lifeBlue.signal, true);
-  selectionForm.commit(["blue"], false);
+  selectionForm.bind(hiddenBlue, lifeBlue.signal, true, "blue");
+  selectionForm.commit(["blue"]);
 
   formA.reset();
   const pendingA = waitFormResets(formA);
@@ -325,8 +328,8 @@ it("createSelectionForm retains Form B after removing a default hidden input eve
   expect(waitFormResets(formA)).toBeNull();
   expect(waitFormResets(formB)).toBeNull();
 
-  // Returning to default clears retained forms so a subsequent reset does not hold Form B.
-  selectionForm.commit(["red", "blue"], true);
+  // Returning to default clears pending retention so a subsequent reset does not hold Form B.
+  selectionForm.commit(["red", "blue"]);
   formA.reset();
   expect(waitFormResets(formA)).not.toBeNull();
   expect(waitFormResets(formB)).toBeNull();
@@ -347,22 +350,22 @@ it("createSelectionForm does not retain Form B on keyed hidden-input moves witho
   document.body.append(formA, formB, visible);
 
   const onReset = vi.fn();
-  const selectionForm = createSelectionForm<string>([], onReset);
+  const selectionForm = createSelectionForm<string>([], onReset, () => []);
   const lifeVisible = new AbortController();
   selectionForm.bind(visible, lifeVisible.signal);
-  selectionForm.commit([], true);
+  selectionForm.commit([]);
 
-  // 1. Select "red" on Form B (non-default: atDefault=false), including a dev strict-mode double-bind on mount,
+  // 1. Select "red" on Form B (non-default), including a dev strict-mode double-bind on mount,
   // then move via key change B -> A.
   const hiddenB = document.createElement("input");
   hiddenB.setAttribute("form", "sel-r2-b");
   document.body.append(hiddenB);
   const lifeHiddenBStrict = new AbortController();
   const lifeHiddenB = new AbortController();
-  selectionForm.bind(hiddenB, lifeHiddenBStrict.signal, true);
+  selectionForm.bind(hiddenB, lifeHiddenBStrict.signal, true, "red");
   lifeHiddenBStrict.abort();
-  selectionForm.bind(hiddenB, lifeHiddenB.signal, true);
-  selectionForm.commit(["red"], false);
+  selectionForm.bind(hiddenB, lifeHiddenB.signal, true, "red");
+  selectionForm.commit(["red"]);
 
   // Keyed move: unmount old hidden input on B, mount new hidden input on A, selection unchanged.
   lifeHiddenB.abort();
@@ -371,8 +374,8 @@ it("createSelectionForm does not retain Form B on keyed hidden-input moves witho
   hiddenA.setAttribute("form", "sel-r2-a");
   document.body.append(hiddenA);
   const lifeHiddenA = new AbortController();
-  selectionForm.bind(hiddenA, lifeHiddenA.signal, true);
-  selectionForm.commit(["red"], false);
+  selectionForm.bind(hiddenA, lifeHiddenA.signal, true, "red");
+  selectionForm.commit(["red"]);
 
   formA.reset();
   expect(waitFormResets(formA)).not.toBeNull();
@@ -380,21 +383,21 @@ it("createSelectionForm does not retain Form B on keyed hidden-input moves witho
   await waitFormResets(formA);
   expect(onReset).toHaveBeenCalledTimes(1);
 
-  // 2. Removing the non-default hidden input returns to default (atDefault=true) and never retains its form.
+  // 2. Removing the non-default hidden input returns to default ([]) and never retains its form.
   lifeHiddenA.abort();
   hiddenA.remove();
-  selectionForm.commit([], true);
+  selectionForm.commit([]);
 
   // Re-bind hidden input on B, then remove it back to default ([]).
   const hiddenB2 = document.createElement("input");
   hiddenB2.setAttribute("form", "sel-r2-b");
   document.body.append(hiddenB2);
   const lifeHiddenB2 = new AbortController();
-  selectionForm.bind(hiddenB2, lifeHiddenB2.signal, true);
-  selectionForm.commit(["red"], false);
+  selectionForm.bind(hiddenB2, lifeHiddenB2.signal, true, "red");
+  selectionForm.commit(["red"]);
   lifeHiddenB2.abort();
   hiddenB2.remove();
-  selectionForm.commit([], true);
+  selectionForm.commit([]);
 
   formA.reset();
   expect(waitFormResets(formA)).not.toBeNull();
@@ -403,6 +406,90 @@ it("createSelectionForm does not retain Form B on keyed hidden-input moves witho
   expect(onReset).toHaveBeenCalledTimes(2);
 
   lifeVisible.abort();
+});
+
+it("createSelectionForm tracks per-default-item owners across non-default removals, index reuse, and controlled mode", async () => {
+  const formA = document.createElement("form");
+  const formB = document.createElement("form");
+  formA.id = "sel-r13-a";
+  formB.id = "sel-r13-b";
+  const visible = document.createElement("button");
+  visible.setAttribute("form", "sel-r13-a");
+  document.body.append(formA, formB, visible);
+
+  // 1. defaultValue: [] — removing non-default "red" on B while "blue" stays on A never retains B.
+  const onReset1 = vi.fn();
+  const nonDefault = createSelectionForm<string>([], onReset1, () => []);
+  const lifeVis1 = new AbortController();
+  nonDefault.bind(visible, lifeVis1.signal);
+  nonDefault.commit([]);
+  const nonDefRed = document.createElement("input");
+  const nonDefBlue = document.createElement("input");
+  nonDefRed.setAttribute("form", "sel-r13-b");
+  nonDefBlue.setAttribute("form", "sel-r13-a");
+  document.body.append(nonDefRed, nonDefBlue);
+  const lifeNonDefRed = new AbortController();
+  const lifeNonDefBlue = new AbortController();
+  nonDefault.bind(nonDefRed, lifeNonDefRed.signal, true, "red");
+  nonDefault.bind(nonDefBlue, lifeNonDefBlue.signal, true, "blue");
+  nonDefault.commit(["red", "blue"]);
+  lifeNonDefRed.abort();
+  nonDefRed.remove();
+  nonDefault.commit(["blue"]);
+
+  formA.reset();
+  expect(waitFormResets(formA)).not.toBeNull();
+  expect(waitFormResets(formB)).toBeNull();
+  await waitFormResets(formA);
+  expect(onReset1).toHaveBeenCalledTimes(1);
+  lifeVis1.abort();
+  lifeNonDefBlue.abort();
+  nonDefBlue.remove();
+
+  // 2. defaultValue: ["red", "blue"] with in-place DOM reuse (key={index}): removing "red" on B
+  // reuses its <input> for "blue" on A, yet Form B stays retained until "red" is restored.
+  let controlled = false;
+  const onReset2 = vi.fn();
+  const reused = createSelectionForm(["red", "blue"], onReset2, () =>
+    controlled ? undefined : ["red", "blue"],
+  );
+  const lifeVis2 = new AbortController();
+  const slot0 = document.createElement("input");
+  const slot1 = document.createElement("input");
+  slot0.setAttribute("form", "sel-r13-b");
+  slot1.setAttribute("form", "sel-r13-a");
+  document.body.append(slot0, slot1);
+  const lifeSlot0 = new AbortController();
+  const lifeSlot1 = new AbortController();
+  reused.bind(visible, lifeVis2.signal);
+  reused.bind(slot0, lifeSlot0.signal, true, "red");
+  reused.bind(slot1, lifeSlot1.signal, true, "blue");
+  reused.commit(["red", "blue"]);
+
+  // Remove "red": slot1 unmounts, slot0 is reused in-place for "blue" on A.
+  lifeSlot1.abort();
+  slot1.remove();
+  slot0.setAttribute("form", "sel-r13-a");
+  reused.bind(slot0, lifeSlot0.signal, true, "blue");
+  reused.commit(["blue"]);
+
+  formA.reset();
+  expect(waitFormResets(formA)).not.toBeNull();
+  expect(waitFormResets(formB)).not.toBeNull();
+  await Promise.all([waitFormResets(formA), waitFormResets(formB)]);
+  expect(onReset2).toHaveBeenCalledTimes(1);
+
+  // 3. Controlled mode (getDefaults() returns undefined) never retains Form B.
+  controlled = true;
+  formA.reset();
+  expect(waitFormResets(formA)).not.toBeNull();
+  expect(waitFormResets(formB)).toBeNull();
+  await waitFormResets(formA);
+  expect(onReset2).toHaveBeenCalledTimes(2);
+
+  lifeVis2.abort();
+  lifeSlot0.abort();
+  slot0.remove();
 });
 
 it("scopes pending resets to related forms so unrelated form resets do not delay independent forms", async () => {

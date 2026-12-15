@@ -120,7 +120,12 @@ export interface MultipleSelectProps<
 
 interface SelectState {
   readonly labels: WeakMap<HTMLElement, PartReference>;
-  readonly bindHiddenInput: (node: HTMLElement, signal: AbortSignal) => void;
+  readonly bindForm: (
+    node: HTMLElement,
+    signal: AbortSignal,
+    hasItem?: boolean,
+    item?: unknown,
+  ) => void;
   readonly bindTrigger: (node: HTMLElement, signal: AbortSignal) => void;
   readonly disabled: boolean;
   readonly multiple: boolean;
@@ -245,14 +250,21 @@ const selectPopupMixin = /* @__PURE__ */ createMixin(
 );
 
 const selectHiddenInputMixin = /* @__PURE__ */ createMixin(
-  (context: MixinContext, state: SelectState, formValue: string) => {
+  (
+    context: MixinContext,
+    state: SelectState,
+    formValue: string,
+    item?: unknown,
+  ) => {
     if (__DEV__) expectHost(context, "select hidden input", "input");
     return {
       disabled: state.disabled || undefined,
       name: context.props.name ?? state.name,
       type: "hidden",
       value: context.props.value ?? formValue,
-      bind: bindPart(context, state.registry, state.bindHiddenInput),
+      bind: bindPart(context, state.registry, (node, signal) =>
+        state.bindForm(node, signal, state.multiple, item),
+      ),
     };
   },
 );
@@ -295,7 +307,7 @@ export function useSelect<Value = unknown>(
     [],
   );
   const formReset = useMemo(
-    () => createSelectionForm(values, selection.reset),
+    () => createSelectionForm(values, selection.reset, selection.defaults),
     [],
   );
   const select = useStableEvent((option: ListboxOption, event: Event) => {
@@ -341,7 +353,7 @@ export function useSelect<Value = unknown>(
   );
 
   useBeforePaint((signal) => {
-    formReset.commit(values, selection.atDefault());
+    formReset.commit(values);
     const opening = popover.open && !navigation.open;
     navigation.open = popover.open;
     const mounted = registry.options();
@@ -407,7 +419,7 @@ export function useSelect<Value = unknown>(
   const getFormValue = options.getFormValue ?? String;
   const state: SelectState = {
     labels,
-    bindHiddenInput: (node, signal) => formReset.bind(node, signal, true),
+    bindForm: formReset.bind as SelectState["bindForm"],
     bindTrigger: (node, signal) => {
       trigger.bind(node, signal);
       formReset.bind(node, signal);
@@ -447,6 +459,7 @@ export function useSelect<Value = unknown>(
           : value === null
             ? ""
             : getFormValue(value),
+        item,
       ),
   };
   if (multiple) (parts as { remove?: typeof remove }).remove = remove;

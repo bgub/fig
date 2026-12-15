@@ -1804,3 +1804,166 @@ test("keyed sole selected hidden inputs moved from Form B to Form A release Form
   }
   expect(errors()).toEqual([]);
 });
+
+test("removing a non-default multi-selection item on Form B while another remains on Form A releases Form B immediately", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const outputB = page.locator("[data-r13-nondef-form-b-output]");
+
+  // Select "red" (Form B) and "blue" (Form A) on both Select and Combobox.
+  await page.locator("[data-r13-nondef-select-trigger]").click();
+  await page.locator("[data-r13-nondef-select-red]").click();
+  await page.locator("[data-r13-nondef-select-blue]").click();
+  await page.keyboard.press("Escape");
+  await page.locator("[data-r13-nondef-combo-input]").click();
+  await page.locator("[data-r13-nondef-combo-red]").click();
+  await page.locator("[data-r13-nondef-combo-blue]").click();
+  await page.keyboard.press("Escape");
+
+  await expect(
+    page.locator('[data-r13-nondef-select-hidden="red"]'),
+  ).toHaveAttribute("form", "r13-nondef-b");
+  await expect(
+    page.locator('[data-r13-nondef-combo-hidden="red"]'),
+  ).toHaveAttribute("form", "r13-nondef-b");
+
+  // Remove "red" -> leaves non-default ["blue"] on Form A.
+  await page.locator("[data-r13-nondef-remove]").click();
+  await expect(
+    page.locator('[data-r13-nondef-select-hidden="red"]'),
+  ).toHaveCount(0);
+  await expect(
+    page.locator('[data-r13-nondef-combo-hidden="red"]'),
+  ).toHaveCount(0);
+
+  // 1. Unprevented A.reset() followed synchronously by B.requestSubmit(button), then edit B + disable button.
+  await page.evaluate(() => {
+    const formA = document.querySelector<HTMLFormElement>(
+      "[data-r13-nondef-form-a]",
+    )!;
+    const formB = document.querySelector<HTMLFormElement>(
+      "[data-r13-nondef-form-b]",
+    )!;
+    const inputB = document.querySelector<HTMLInputElement>(
+      "[data-r13-nondef-form-b-input]",
+    )!;
+    const buttonB = document.querySelector<HTMLButtonElement>(
+      "[data-r13-nondef-form-b-submit]",
+    )!;
+    formA.reset();
+    formB.requestSubmit(buttonB);
+    inputB.value = "after";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  await expect(outputB).toHaveText("1:note=before&intent=save");
+
+  // 2. Repeat select/remove then prevented A.reset() + synchronous B.requestSubmit(button).
+  await page.locator("[data-r13-nondef-select-trigger]").click();
+  await page.locator("[data-r13-nondef-select-red]").click();
+  await page.locator("[data-r13-nondef-select-blue]").click();
+  await page.keyboard.press("Escape");
+  await page.locator("[data-r13-nondef-combo-input]").click();
+  await page.locator("[data-r13-nondef-combo-red]").click();
+  await page.locator("[data-r13-nondef-combo-blue]").click();
+  await page.keyboard.press("Escape");
+  await page.locator("[data-r13-nondef-remove]").click();
+
+  await page.evaluate(() => {
+    const formA = document.querySelector<HTMLFormElement>(
+      "[data-r13-nondef-form-a]",
+    )!;
+    const formB = document.querySelector<HTMLFormElement>(
+      "[data-r13-nondef-form-b]",
+    )!;
+    const inputB = document.querySelector<HTMLInputElement>(
+      "[data-r13-nondef-form-b-input]",
+    )!;
+    const buttonB = document.querySelector<HTMLButtonElement>(
+      "[data-r13-nondef-form-b-submit]",
+    )!;
+    inputB.value = "before-prevented";
+    buttonB.disabled = false;
+    formA.addEventListener("reset", (event) => event.preventDefault(), {
+      once: true,
+    });
+    formA.reset();
+    formB.requestSubmit(buttonB);
+    inputB.value = "after-prevented";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  await expect(outputB).toHaveText("2:note=before-prevented&intent=save");
+  expect(errors()).toEqual([]);
+});
+
+test("key={index} hidden input reuse after removing a default item keeps Form B retained across Form A reset", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const outputB = page.locator("[data-r13-idx-form-b-output]");
+
+  await expect(page.locator('[data-r13-idx-select-slot="0"]')).toHaveAttribute(
+    "form",
+    "r13-idx-b",
+  );
+  await expect(page.locator('[data-r13-idx-combo-slot="0"]')).toHaveAttribute(
+    "form",
+    "r13-idx-b",
+  );
+
+  // Mark slot 0 DOM nodes to verify in-place reuse when "red" is removed.
+  await page.evaluate(() => {
+    (
+      document.querySelector<HTMLInputElement>(
+        '[data-r13-idx-select-slot="0"]',
+      )! as HTMLInputElement & { __sameNode?: boolean }
+    ).__sameNode = true;
+    (
+      document.querySelector<HTMLInputElement>(
+        '[data-r13-idx-combo-slot="0"]',
+      )! as HTMLInputElement & { __sameNode?: boolean }
+    ).__sameNode = true;
+  });
+
+  await page.locator("[data-r13-idx-remove]").click();
+  await expect(page.locator('[data-r13-idx-select-slot="0"]')).toHaveAttribute(
+    "form",
+    "r13-idx-a",
+  );
+  await expect(page.locator('[data-r13-idx-combo-slot="0"]')).toHaveAttribute(
+    "form",
+    "r13-idx-a",
+  );
+  expect(
+    await page.evaluate(() => ({
+      selectReused:
+        (
+          document.querySelector<HTMLInputElement>(
+            '[data-r13-idx-select-slot="0"]',
+          )! as HTMLInputElement & { __sameNode?: boolean }
+        ).__sameNode === true,
+      comboReused:
+        (
+          document.querySelector<HTMLInputElement>(
+            '[data-r13-idx-combo-slot="0"]',
+          )! as HTMLInputElement & { __sameNode?: boolean }
+        ).__sameNode === true,
+    })),
+  ).toEqual({ selectReused: true, comboReused: true });
+
+  // Reset Form A and immediately submit Form B -> Form B waits for Form A's reset and submits red.
+  await page.evaluate(() => {
+    const formA = document.querySelector<HTMLFormElement>(
+      "[data-r13-idx-form-a]",
+    )!;
+    const formB = document.querySelector<HTMLFormElement>(
+      "[data-r13-idx-form-b]",
+    )!;
+    formA.reset();
+    formB.requestSubmit();
+  });
+  await expect(outputB).toHaveText("1:fruit=red&tag=red");
+  expect(errors()).toEqual([]);
+});

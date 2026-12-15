@@ -3805,3 +3805,338 @@ it("clears retained Form B ownership when non-default Select and Combobox hidden
   });
   expect(submissionsB).toEqual(["note=before&intent=save"]);
 });
+
+it("does not retain Form B when removing a non-default multi-selection item on Form B while another remains on Form A", async () => {
+  const submissionsB: string[] = [];
+  let removeSelect!: (item: string) => void;
+  let removeCombo!: (item: string) => void;
+
+  function Example(): FigNode {
+    const select = useSelect<string>({
+      multiple: true,
+      name: "fruit",
+      defaultValue: [],
+    });
+    const combo = useCombobox<string>({
+      multiple: true,
+      name: "tag",
+      defaultValue: [],
+    });
+    removeSelect = (item) => select.remove(item);
+    removeCombo = (item) => combo.remove(item);
+    const formA = useForm({ onSubmit: vi.fn() });
+    const formB = useForm({
+      onSubmit: (data) => {
+        submissionsB.push(
+          new URLSearchParams(
+            [...data].map(([key, value]) => [
+              key,
+              typeof value === "string" ? value : value.name,
+            ]),
+          ).toString(),
+        );
+      },
+    });
+    return (
+      <div>
+        <form id="r13-nondef-a" data-r13-nondef-a="" mix={formA.root()} />
+        <form id="r13-nondef-b" data-r13-nondef-b="" mix={formB.root()}>
+          <input
+            aria-label="Note B"
+            data-r13-nondef-b-input=""
+            name="note"
+            defaultValue="before"
+          />
+          <button
+            type="submit"
+            data-r13-nondef-b-submit=""
+            name="intent"
+            value="save"
+          >
+            Save B
+          </button>
+        </form>
+        <button
+          aria-label="Non-default Select"
+          form="r13-nondef-a"
+          data-r13-nondef-select-trigger=""
+          mix={select.trigger()}
+        >
+          Fruit
+        </button>
+        <div mix={select.popup()}>
+          <div data-r13-nondef-select-red="" mix={select.option("red")}>
+            Red
+          </div>
+          <div data-r13-nondef-select-blue="" mix={select.option("blue")}>
+            Blue
+          </div>
+        </div>
+        {select.value.map((item) => (
+          <input
+            key={`select-${item}`}
+            form={item === "red" ? "r13-nondef-b" : "r13-nondef-a"}
+            mix={select.hiddenInput(item)}
+          />
+        ))}
+        <input
+          aria-label="Non-default Combo"
+          form="r13-nondef-a"
+          mix={combo.input()}
+        />
+        <div mix={combo.popup()}>
+          <div data-r13-nondef-combo-red="" mix={combo.option("red")}>
+            Red
+          </div>
+          <div data-r13-nondef-combo-blue="" mix={combo.option("blue")}>
+            Blue
+          </div>
+        </div>
+        {combo.value.map((item) => (
+          <input
+            key={`combo-${item}`}
+            form={item === "red" ? "r13-nondef-b" : "r13-nondef-a"}
+            mix={combo.hiddenInput(item)}
+          />
+        ))}
+      </div>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  // Select "red" (Form B) and "blue" (Form A) on both Select and Combobox.
+  await act(() => {
+    container
+      .querySelector<HTMLElement>("[data-r13-nondef-select-trigger]")!
+      .click();
+    container
+      .querySelector<HTMLElement>("[data-r13-nondef-select-red]")!
+      .click();
+    container
+      .querySelector<HTMLElement>("[data-r13-nondef-select-blue]")!
+      .click();
+    container
+      .querySelector<HTMLElement>("[data-r13-nondef-combo-red]")!
+      .click();
+    container
+      .querySelector<HTMLElement>("[data-r13-nondef-combo-blue]")!
+      .click();
+  });
+
+  const formA = container.querySelector<HTMLFormElement>(
+    "[data-r13-nondef-a]",
+  )!;
+  const formB = container.querySelector<HTMLFormElement>(
+    "[data-r13-nondef-b]",
+  )!;
+  const inputB = container.querySelector<HTMLInputElement>(
+    "[data-r13-nondef-b-input]",
+  )!;
+  const buttonB = container.querySelector<HTMLButtonElement>(
+    "[data-r13-nondef-b-submit]",
+  )!;
+  expect(new FormData(formB).getAll("fruit")).toEqual(["red"]);
+  expect(new FormData(formB).getAll("tag")).toEqual(["red"]);
+  expect(new FormData(formA).getAll("fruit")).toEqual(["blue"]);
+  expect(new FormData(formA).getAll("tag")).toEqual(["blue"]);
+
+  // Remove "red" (leaves non-default ["blue"] on Form A).
+  await act(() => {
+    removeSelect("red");
+    removeCombo("red");
+  });
+  expect(new FormData(formB).getAll("fruit")).toEqual([]);
+  expect(new FormData(formB).getAll("tag")).toEqual([]);
+
+  // 1. Unprevented A.reset() followed synchronously by B submit + edit B + disable button.
+  await act(() => {
+    formA.reset();
+    formB.dispatchEvent(
+      new SubmitEvent("submit", {
+        bubbles: true,
+        cancelable: true,
+        submitter: buttonB,
+      }),
+    );
+    inputB.value = "after";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  expect(submissionsB).toEqual(["note=before&intent=save"]);
+
+  // 2. Prevented A.reset() after repeating select/remove flow still lets B submit synchronously.
+  await act(() => {
+    container
+      .querySelector<HTMLElement>("[data-r13-nondef-select-red]")!
+      .click();
+    container
+      .querySelector<HTMLElement>("[data-r13-nondef-select-blue]")!
+      .click();
+    container
+      .querySelector<HTMLElement>("[data-r13-nondef-combo-red]")!
+      .click();
+    container
+      .querySelector<HTMLElement>("[data-r13-nondef-combo-blue]")!
+      .click();
+  });
+  await act(() => {
+    removeSelect("red");
+    removeCombo("red");
+  });
+  inputB.value = "before-prevented";
+  buttonB.disabled = false;
+  await act(() => {
+    formA.addEventListener("reset", (event) => event.preventDefault(), {
+      once: true,
+    });
+    formA.reset();
+    formB.dispatchEvent(
+      new SubmitEvent("submit", {
+        bubbles: true,
+        cancelable: true,
+        submitter: buttonB,
+      }),
+    );
+    inputB.value = "after-prevented";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  expect(submissionsB).toEqual([
+    "note=before&intent=save",
+    "note=before-prevented&intent=save",
+  ]);
+});
+
+it("retains Form B for removed default items when key={index} reuses the hidden input DOM node for another item", async () => {
+  const submissionsB: string[] = [];
+  let removeSelect!: (item: string) => void;
+  let removeCombo!: (item: string) => void;
+
+  function Example(): FigNode {
+    const select = useSelect<string>({
+      multiple: true,
+      name: "fruit",
+      defaultValue: ["red", "blue"],
+    });
+    const combo = useCombobox<string>({
+      multiple: true,
+      name: "tag",
+      defaultValue: ["red", "blue"],
+    });
+    removeSelect = (item) => select.remove(item);
+    removeCombo = (item) => combo.remove(item);
+    const formA = useForm({ onSubmit: vi.fn() });
+    const formB = useForm({
+      onSubmit: (data) => {
+        submissionsB.push(
+          new URLSearchParams(
+            [...data].map(([key, value]) => [
+              key,
+              typeof value === "string" ? value : value.name,
+            ]),
+          ).toString(),
+        );
+      },
+    });
+    return (
+      <div>
+        <form id="r13-idx-a" data-r13-idx-a="" mix={formA.root()} />
+        <form id="r13-idx-b" data-r13-idx-b="" mix={formB.root()} />
+        <button
+          aria-label="Index Reuse Select"
+          form="r13-idx-a"
+          mix={select.trigger()}
+        >
+          Fruit
+        </button>
+        <div mix={select.popup()}>
+          <div mix={select.option("red")}>Red</div>
+          <div mix={select.option("blue")}>Blue</div>
+        </div>
+        <div>
+          {select.value.map((item, index) => (
+            <input
+              key={index}
+              data-r13-idx-select={index}
+              form={item === "red" ? "r13-idx-b" : "r13-idx-a"}
+              mix={select.hiddenInput(item)}
+            />
+          ))}
+        </div>
+        <input
+          aria-label="Index Reuse Combo"
+          form="r13-idx-a"
+          mix={combo.input()}
+        />
+        <div mix={combo.popup()}>
+          <div mix={combo.option("red")}>Red</div>
+          <div mix={combo.option("blue")}>Blue</div>
+        </div>
+        <div>
+          {combo.value.map((item, index) => (
+            <input
+              key={index}
+              data-r13-idx-combo={index}
+              form={item === "red" ? "r13-idx-b" : "r13-idx-a"}
+              mix={combo.hiddenInput(item)}
+            />
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const formA = container.querySelector<HTMLFormElement>("[data-r13-idx-a]")!;
+  const formB = container.querySelector<HTMLFormElement>("[data-r13-idx-b]")!;
+  const selectSlot0 = container.querySelector<HTMLInputElement>(
+    '[data-r13-idx-select="0"]',
+  )!;
+  const comboSlot0 = container.querySelector<HTMLInputElement>(
+    '[data-r13-idx-combo="0"]',
+  )!;
+  expect(new FormData(formB).getAll("fruit")).toEqual(["red"]);
+  expect(new FormData(formB).getAll("tag")).toEqual(["red"]);
+  expect(new FormData(formA).getAll("fruit")).toEqual(["blue"]);
+  expect(new FormData(formA).getAll("tag")).toEqual(["blue"]);
+
+  // Remove "red" -> key={index} reuses slot 0's <input> DOM node for "blue" on Form A.
+  await act(() => {
+    removeSelect("red");
+    removeCombo("red");
+  });
+  expect(
+    container.querySelector<HTMLInputElement>('[data-r13-idx-select="0"]'),
+  ).toBe(selectSlot0);
+  expect(
+    container.querySelector<HTMLInputElement>('[data-r13-idx-combo="0"]'),
+  ).toBe(comboSlot0);
+  expect(selectSlot0.getAttribute("form")).toBe("r13-idx-a");
+  expect(comboSlot0.getAttribute("form")).toBe("r13-idx-a");
+  expect([...new FormData(formB)]).toEqual([]);
+
+  // Reset Form A and immediately submit Form B -> Form B waits for Form A's reset and submits red.
+  await act(() => {
+    formA.reset();
+    formB.dispatchEvent(
+      new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+    );
+  });
+  expect(submissionsB).toEqual(["fruit=red&tag=red"]);
+});
