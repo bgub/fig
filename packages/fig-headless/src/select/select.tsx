@@ -121,12 +121,7 @@ export interface MultipleSelectProps<
 
 interface SelectState {
   readonly labels: WeakMap<HTMLElement, PartReference>;
-  readonly bindForm: (
-    node: HTMLElement,
-    signal: AbortSignal,
-    hasItem?: boolean,
-    item?: unknown,
-  ) => void;
+  readonly bindForm: (node: HTMLElement, signal: AbortSignal) => void;
   readonly bindTrigger: (node: HTMLElement, signal: AbortSignal) => void;
   readonly disabled: boolean;
   readonly multiple: boolean;
@@ -253,21 +248,14 @@ const selectPopupMixin = /* @__PURE__ */ createMixin(
 );
 
 const selectHiddenInputMixin = /* @__PURE__ */ createMixin(
-  (
-    context: MixinContext,
-    state: SelectState,
-    formValue: string,
-    item?: unknown,
-  ) => {
+  (context: MixinContext, state: SelectState, formValue: string) => {
     if (__DEV__) expectHost(context, "select hidden input", "input");
     return {
       disabled: state.disabled || undefined,
       name: context.props.name ?? state.name,
       type: "hidden",
       value: context.props.value ?? formValue,
-      bind: bindPart(context, state.registry, (node, signal) =>
-        state.bindForm(node, signal, state.multiple || item !== null, item),
-      ),
+      bind: bindPart(context, state.registry, state.bindForm),
     };
   },
 );
@@ -299,7 +287,7 @@ export function useSelect<Value = unknown>(
         new WeakMap<HTMLElement, PartReference>(),
         createPartSlot(registrationChanged),
         { open: false } as { open: boolean; scrollTo?: { value: unknown } },
-        createSelectionForm(values, selection.reset, selection.defaults),
+        createSelectionForm(values, selection.reset),
       ] as const,
     [],
   );
@@ -402,7 +390,7 @@ export function useSelect<Value = unknown>(
   const getFormValue = options.getFormValue ?? String;
   const state: SelectState = {
     labels,
-    bindForm: formReset.bind as SelectState["bindForm"],
+    bindForm: formReset.bind,
     bindTrigger: (node, signal) => {
       trigger.bind(node, signal);
       formReset.bind(node, signal);
@@ -439,7 +427,6 @@ export function useSelect<Value = unknown>(
       return selectHiddenInputMixin(
         state,
         !multiple && current === null ? "" : getFormValue(current as Value),
-        current,
       );
     },
   };

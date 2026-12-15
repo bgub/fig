@@ -137,12 +137,7 @@ export interface MultipleComboboxProps<
 interface ComboboxState {
   readonly inline: boolean;
   readonly labels: WeakMap<HTMLElement, PartReference>;
-  readonly bindForm: (
-    node: HTMLElement,
-    signal: AbortSignal,
-    hasItem?: boolean,
-    item?: unknown,
-  ) => void;
+  readonly bindForm: (node: HTMLElement, signal: AbortSignal) => void;
   readonly bindInput: (node: HTMLElement, signal: AbortSignal) => void;
   readonly bindPopup: (node: HTMLElement, signal: AbortSignal) => void;
   readonly disabled: boolean;
@@ -294,17 +289,10 @@ const comboboxPopupMixin = /* @__PURE__ */ createMixin(
 );
 
 const comboboxHiddenInputMixin = /* @__PURE__ */ createMixin(
-  (
-    context: MixinContext,
-    state: ComboboxState,
-    formValue: string,
-    item?: unknown,
-  ) => {
+  (context: MixinContext, state: ComboboxState, formValue: string) => {
     if (__DEV__) expectHost(context, "combobox hidden input", "input");
     return {
-      bind: bindPart(context, state.registry, (node, signal) =>
-        state.bindForm(node, signal, state.multiple || item !== null, item),
-      ),
+      bind: bindPart(context, state.registry, state.bindForm),
       disabled: state.disabled || undefined,
       name: context.props.name ?? state.name,
       type: "hidden",
@@ -367,14 +355,10 @@ export function useCombobox<Value = unknown>(
   }>(() => ({ anchored: false }), []);
   const formReset = useMemo(
     () =>
-      createSelectionForm(
-        values,
-        () => {
-          selection.reset();
-          query.reset();
-        },
-        selection.defaults,
-      ),
+      createSelectionForm(values, () => {
+        selection.reset();
+        query.reset();
+      }),
     [],
   );
   const setHighlighted = useStableEvent(
@@ -536,7 +520,7 @@ export function useCombobox<Value = unknown>(
   const state: ComboboxState = {
     inline,
     labels,
-    bindForm: formReset.bind as ComboboxState["bindForm"],
+    bindForm: formReset.bind,
     bindInput: (node, signal) => {
       popup.bindAnchor(node, signal);
       formReset.bind(node, signal);
@@ -576,7 +560,6 @@ export function useCombobox<Value = unknown>(
       return comboboxHiddenInputMixin(
         state,
         !multiple && current === null ? "" : getFormValue(current as Value),
-        current,
       );
     },
   };

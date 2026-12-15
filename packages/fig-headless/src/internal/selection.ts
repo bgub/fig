@@ -9,7 +9,6 @@ import { onAbort, sameValue } from "./parts.ts";
 export function createSelectionForm<Value>(
   initial: readonly Value[],
   onReset: () => void,
-  getDefaults: () => readonly Value[] | undefined,
 ) {
   let committed = initial;
   let editToken = 0;
@@ -17,7 +16,6 @@ export function createSelectionForm<Value>(
   let notifiedForms: Set<HTMLFormElement> | undefined;
   const resettingForms = new Set<HTMLFormElement>();
   const removedForms = new Set<HTMLFormElement>();
-  const defaultOwners = new Map<Value, HTMLFormElement>();
   const reset = createFormReset(
     (form) => {
       resettingForms.add(form);
@@ -28,33 +26,11 @@ export function createSelectionForm<Value>(
       const token = editToken;
       return () => editToken === token;
     },
-    () => {
-      const out: HTMLFormElement[] = [];
-      if (getDefaults()) {
-        for (const [item, form] of defaultOwners) {
-          if (!form.isConnected) defaultOwners.delete(item);
-          else if (!committed.includes(item)) out.push(form);
-        }
-      }
-      return out;
-    },
   );
   const nodes = new Map<HTMLElement, [AbortSignal, HTMLFormElement | null]>();
-  function bind(
-    node: HTMLElement,
-    signal: AbortSignal,
-    hasItem?: boolean,
-    item?: Value,
-  ) {
+  function bind(node: HTMLElement, signal: AbortSignal) {
     reset.bind(node, signal);
     const form = ownerForm(node);
-    if (hasItem !== undefined) {
-      const defaults = getDefaults();
-      const target = hasItem ? (item as Value) : defaults?.[0];
-      if (defaults?.includes(target as Value))
-        if (form) defaultOwners.set(target as Value, form);
-        else defaultOwners.delete(target as Value);
-    }
     const existing = nodes.get(node);
     if (existing?.[0] === signal) {
       if (existing[1] && existing[1] !== form) removedForms.add(existing[1]);

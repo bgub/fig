@@ -41,9 +41,6 @@ interface HeadlessFormTestBridge {
   emptyExtSignals: AbortSignal[];
   splitFormBResolvers: ((message: string | null) => void)[];
   splitFormBSignals: AbortSignal[];
-  splitDefaultResolvers: ((message: string | null) => void)[];
-  splitDefaultSignals: AbortSignal[];
-  removeSplitDefaultTag: (item: string) => void;
   setMainCountValue: (next: number | null) => void;
   removeImmediateFruit: (item: string) => void;
   removeImmediateTag: (item: string) => void;
@@ -87,9 +84,6 @@ const bridge: HeadlessFormTestBridge = {
   emptyExtSignals: [],
   splitFormBResolvers: [],
   splitFormBSignals: [],
-  splitDefaultResolvers: [],
-  splitDefaultSignals: [],
-  removeSplitDefaultTag: () => {},
   setMainCountValue: () => {},
   removeImmediateFruit: () => {},
   removeImmediateTag: () => {},
@@ -742,74 +736,6 @@ function FormDataEditForm() {
   );
 }
 
-function SplitDefaultResetForm() {
-  const [submittedB, setSubmittedB] = useState("");
-  const [submitCountB, setSubmitCountB] = useState(0);
-  const combo = useCombobox<string>({
-    multiple: true,
-    name: "tag",
-    defaultValue: ["red"],
-  });
-  bridge.removeSplitDefaultTag = (item) => combo.remove(item);
-  const formA = useForm({ onSubmit: () => {} });
-  const formB = useForm({
-    validate: (_data, signal) => {
-      bridge.splitDefaultSignals.push(signal);
-      return new Promise<string | null>((resolve) => {
-        bridge.splitDefaultResolvers.push(resolve);
-      });
-    },
-    onSubmit: (data) => {
-      setSubmitCountB((n) => n + 1);
-      setSubmittedB(serializeFormData(data));
-    },
-  });
-  return (
-    <section>
-      <form
-        id="split-default-a"
-        data-split-default-form-a=""
-        mix={formA.root()}
-      >
-        <input
-          aria-label="Split Default Combo"
-          data-split-default-combo-input=""
-          mix={combo.input()}
-        />
-      </form>
-      <div mix={combo.popup()}>
-        <div mix={combo.option("red")}>red</div>
-      </div>
-      <form
-        id="split-default-b"
-        data-split-default-form-b=""
-        mix={formB.root()}
-      >
-        <button
-          type="submit"
-          data-split-default-submit=""
-          disabled={formB.submitting}
-        >
-          Send Split Default B
-        </button>
-        <button type="submit" formnovalidate data-split-default-skip="">
-          Skip Split Default B
-        </button>
-        <span data-split-default-output="">
-          {submitCountB}:{submittedB}
-        </span>
-      </form>
-      {combo.value.map((item) => (
-        <input
-          key={item}
-          form="split-default-b"
-          mix={combo.hiddenInput(item)}
-        />
-      ))}
-    </section>
-  );
-}
-
 function SingleComboAutosaveForm() {
   const [submitted, setSubmitted] = useState("");
   const [submitCount, setSubmitCount] = useState(0);
@@ -1093,196 +1019,6 @@ function KeyedControlResetSection() {
   );
 }
 
-function RetainedHiddenAfterVisibleMoveSection() {
-  const [owner, setOwner] = useState<"kept-a" | "kept-b">("kept-b");
-  const [submittedB, setSubmittedB] = useState("");
-  const [submitCountB, setSubmitCountB] = useState(0);
-  const select = useSelect<string>({
-    multiple: true,
-    name: "fruit",
-    defaultValue: ["red"],
-  });
-  const combo = useCombobox<string>({
-    multiple: true,
-    name: "tag",
-    defaultValue: ["red"],
-  });
-  const formA = useForm({ onSubmit: () => {} });
-  const formB = useForm({
-    onSubmit: (data) => {
-      setSubmitCountB((n) => n + 1);
-      setSubmittedB(serializeFormData(data));
-    },
-  });
-  return (
-    <section>
-      <form id="kept-a" data-kept-form-a="" mix={formA.root()} />
-      <form id="kept-b" data-kept-form-b="" mix={formB.root()}>
-        <span data-kept-form-b-output="">
-          {submitCountB}:{submittedB}
-        </span>
-      </form>
-      <button
-        aria-label="Kept Select"
-        data-kept-select=""
-        form={owner}
-        mix={select.trigger()}
-      >
-        Kept Fruit
-      </button>
-      <div mix={select.popup()}>
-        <div mix={select.option("red")}>Red</div>
-      </div>
-      {select.value.map((item) => (
-        <input
-          key={`kept-select-${item}`}
-          form="kept-b"
-          mix={select.hiddenInput(item)}
-        />
-      ))}
-      <input
-        aria-label="Kept Combo"
-        data-kept-combo=""
-        form={owner}
-        mix={combo.input()}
-      />
-      <div mix={combo.popup()}>
-        <div mix={combo.option("red")}>Red</div>
-      </div>
-      {combo.value.map((item) => (
-        <input
-          key={`kept-combo-${item}`}
-          form="kept-b"
-          mix={combo.hiddenInput(item)}
-        />
-      ))}
-      <button
-        type="button"
-        data-kept-remove=""
-        mix={on("click", () => {
-          select.remove("red");
-          combo.remove("red");
-        })}
-      >
-        Clear Kept Defaults
-      </button>
-      <button
-        type="button"
-        data-kept-move=""
-        mix={on("click", () => setOwner("kept-a"))}
-      >
-        Move Kept Visible To A
-      </button>
-    </section>
-  );
-}
-
-function PartialRetainedAfterHiddenReassignSection({
-  mode,
-}: {
-  mode: "inplace" | "keyed";
-}) {
-  const [blueOwner, setBlueOwner] = useState<string>(`partial-${mode}-b`);
-  const [submittedB, setSubmittedB] = useState("");
-  const [submitCountB, setSubmitCountB] = useState(0);
-  const select = useSelect<string>({
-    multiple: true,
-    name: "fruit",
-    defaultValue: ["red", "blue"],
-  });
-  const combo = useCombobox<string>({
-    multiple: true,
-    name: "tag",
-    defaultValue: ["red", "blue"],
-  });
-  const formA = useForm({ onSubmit: () => {} });
-  const formB = useForm({
-    onSubmit: (data) => {
-      setSubmitCountB((n) => n + 1);
-      setSubmittedB(serializeFormData(data));
-    },
-  });
-  const idA = `partial-${mode}-a`;
-  const idB = `partial-${mode}-b`;
-  return (
-    <section data-partial-section={mode}>
-      <form id={idA} data-partial-form-a={mode} mix={formA.root()} />
-      <form id={idB} data-partial-form-b={mode} mix={formB.root()}>
-        <span data-partial-form-b-output={mode}>
-          {submitCountB}:{submittedB}
-        </span>
-      </form>
-      <button
-        aria-label={`Partial Select ${mode}`}
-        form={idA}
-        mix={select.trigger()}
-      >
-        Fruit
-      </button>
-      <div mix={select.popup()}>
-        <div mix={select.option("red")}>Red</div>
-        <div mix={select.option("blue")}>Blue</div>
-      </div>
-      {select.value.map((item) => {
-        const owner = item === "blue" ? blueOwner : idB;
-        return (
-          <input
-            key={
-              mode === "keyed"
-                ? `partial-select-${item}-${owner}`
-                : `partial-select-${item}`
-            }
-            data-partial-select-hidden={`${mode}-${item}`}
-            form={owner}
-            mix={select.hiddenInput(item)}
-          />
-        );
-      })}
-      <input
-        aria-label={`Partial Combo ${mode}`}
-        form={idA}
-        mix={combo.input()}
-      />
-      <div mix={combo.popup()}>
-        <div mix={combo.option("red")}>Red</div>
-        <div mix={combo.option("blue")}>Blue</div>
-      </div>
-      {combo.value.map((item) => {
-        const owner = item === "blue" ? blueOwner : idB;
-        return (
-          <input
-            key={
-              mode === "keyed"
-                ? `partial-combo-${item}-${owner}`
-                : `partial-combo-${item}`
-            }
-            data-partial-combo-hidden={`${mode}-${item}`}
-            form={owner}
-            mix={combo.hiddenInput(item)}
-          />
-        );
-      })}
-      <button
-        type="button"
-        data-partial-remove={mode}
-        mix={on("click", () => {
-          select.remove("red");
-          combo.remove("red");
-        })}
-      >
-        Remove Partial Red
-      </button>
-      <button
-        type="button"
-        data-partial-move={mode}
-        mix={on("click", () => setBlueOwner(idA))}
-      >
-        Move Partial Blue To A
-      </button>
-    </section>
-  );
-}
-
 function KeyedHiddenMoveResetSection({
   mode,
 }: {
@@ -1485,180 +1221,6 @@ function NonDefaultPartialRemoveResetSection() {
   );
 }
 
-function IndexKeyedDefaultReuseResetSection() {
-  const [submittedB, setSubmittedB] = useState("");
-  const [submitCountB, setSubmitCountB] = useState(0);
-  const select = useSelect<string>({
-    multiple: true,
-    name: "fruit",
-    defaultValue: ["red", "blue"],
-  });
-  const combo = useCombobox<string>({
-    multiple: true,
-    name: "tag",
-    defaultValue: ["red", "blue"],
-  });
-  const formA = useForm({ onSubmit: () => {} });
-  const formB = useForm({
-    onSubmit: (data) => {
-      setSubmitCountB((n) => n + 1);
-      setSubmittedB(serializeFormData(data));
-    },
-  });
-  return (
-    <section>
-      <form id="r13-idx-a" data-r13-idx-form-a="" mix={formA.root()} />
-      <form id="r13-idx-b" data-r13-idx-form-b="" mix={formB.root()}>
-        <span data-r13-idx-form-b-output="">
-          {submitCountB}:{submittedB}
-        </span>
-      </form>
-      <button
-        aria-label="R13 Index Select"
-        form="r13-idx-a"
-        mix={select.trigger()}
-      >
-        Fruit
-      </button>
-      <div mix={select.popup()}>
-        <div mix={select.option("red")}>Red</div>
-        <div mix={select.option("blue")}>Blue</div>
-      </div>
-      <div>
-        {select.value.map((item, index) => (
-          <input
-            key={index}
-            data-r13-idx-select-slot={index}
-            form={item === "red" ? "r13-idx-b" : "r13-idx-a"}
-            mix={select.hiddenInput(item)}
-          />
-        ))}
-      </div>
-      <input
-        aria-label="R13 Index Combo"
-        form="r13-idx-a"
-        mix={combo.input()}
-      />
-      <div mix={combo.popup()}>
-        <div mix={combo.option("red")}>Red</div>
-        <div mix={combo.option("blue")}>Blue</div>
-      </div>
-      <div>
-        {combo.value.map((item, index) => (
-          <input
-            key={index}
-            data-r13-idx-combo-slot={index}
-            form={item === "red" ? "r13-idx-b" : "r13-idx-a"}
-            mix={combo.hiddenInput(item)}
-          />
-        ))}
-      </div>
-      <button
-        type="button"
-        data-r13-idx-remove=""
-        mix={on("click", () => {
-          select.remove("red");
-          combo.remove("red");
-        })}
-      >
-        Remove Index Red
-      </button>
-    </section>
-  );
-}
-
-function SingleConditionalComboResetSection() {
-  const [submittedB, setSubmittedB] = useState("");
-  const [submitCountB, setSubmitCountB] = useState(0);
-  const combo = useCombobox<string>({
-    name: "tag",
-    defaultValue: "red",
-    defaultInputValue: "Red",
-  });
-  const formA = useForm({ onSubmit: () => {} });
-  const formB = useForm({
-    onSubmit: (data) => {
-      setSubmitCountB((n) => n + 1);
-      setSubmittedB(serializeFormData(data));
-    },
-  });
-  return (
-    <section>
-      <form id="r15-s1-a" data-r15-s1-form-a="" mix={formA.root()}>
-        <input
-          aria-label="R15 Single Combo"
-          data-r15-s1-input=""
-          mix={combo.input()}
-        />
-      </form>
-      <div mix={combo.popup()}>
-        <div mix={combo.option("red")}>Red</div>
-        <div mix={combo.option("blue")}>Blue</div>
-      </div>
-      <form id="r15-s1-b" data-r15-s1-form-b="" mix={formB.root()}>
-        <span data-r15-s1-form-b-output="">
-          {submitCountB}:{submittedB}
-        </span>
-      </form>
-      {combo.value !== null && (
-        <input
-          data-r15-s1-hidden=""
-          form="r15-s1-b"
-          mix={combo.hiddenInput()}
-        />
-      )}
-    </section>
-  );
-}
-
-function SingleKeyedSelectResetSection() {
-  const [submittedB, setSubmittedB] = useState("");
-  const [submitCountB, setSubmitCountB] = useState(0);
-  const select = useSelect<string>({
-    name: "fruit",
-    defaultValue: "red",
-  });
-  const formA = useForm({ onSubmit: () => {} });
-  const formB = useForm({
-    onSubmit: (data) => {
-      setSubmitCountB((n) => n + 1);
-      setSubmittedB(serializeFormData(data));
-    },
-  });
-  return (
-    <section>
-      <form id="r15-s2-a" data-r15-s2-form-a="" mix={formA.root()} />
-      <form id="r15-s2-b" data-r15-s2-form-b="" mix={formB.root()}>
-        <span data-r15-s2-form-b-output="">
-          {submitCountB}:{submittedB}
-        </span>
-      </form>
-      <button
-        aria-label="R15 Single Select"
-        form="r15-s2-a"
-        data-r15-s2-trigger=""
-        mix={select.trigger()}
-      >
-        Fruit
-      </button>
-      <div mix={select.popup()}>
-        <div data-r15-s2-red="" mix={select.option("red")}>
-          Red
-        </div>
-        <div data-r15-s2-blue="" mix={select.option("blue")}>
-          Blue
-        </div>
-      </div>
-      <input
-        key={select.value ?? "empty"}
-        data-r15-s2-hidden={select.value ?? "empty"}
-        form={select.value === "red" ? "r15-s2-b" : "r15-s2-a"}
-        mix={select.hiddenInput()}
-      />
-    </section>
-  );
-}
-
 function SingleEmptyMovedHiddenResetSection() {
   const [owner, setOwner] = useState<"a" | "b">("b");
   const [submittedB, setSubmittedB] = useState("");
@@ -1851,22 +1413,15 @@ function Example() {
       <ImmediateSelectionSubmitForm />
       <FormDataResetForm />
       <FormDataEditForm />
-      <SplitDefaultResetForm />
       <SingleComboAutosaveForm />
       <ComboFieldOnChangeSection mode="uncontrolled" />
       <ComboFieldOnChangeSection mode="controlled" />
       <IndependentFormsResetSection />
       <ReassignedControlResetSection />
       <KeyedControlResetSection />
-      <RetainedHiddenAfterVisibleMoveSection />
-      <PartialRetainedAfterHiddenReassignSection mode="inplace" />
-      <PartialRetainedAfterHiddenReassignSection mode="keyed" />
       <KeyedHiddenMoveResetSection mode="default" />
       <KeyedHiddenMoveResetSection mode="non-default" />
       <NonDefaultPartialRemoveResetSection />
-      <IndexKeyedDefaultReuseResetSection />
-      <SingleConditionalComboResetSection />
-      <SingleKeyedSelectResetSection />
       <SingleEmptyMovedHiddenResetSection />
     </>
   );

@@ -100,7 +100,6 @@ export function useControllableValue<Value>(options: ValueOptions<Value>) {
     }
     return [
       {
-        defaults: () => (controlled ? undefined : initial),
         current,
         propose,
         request: (update: (current: Value) => Value, details: ChangeDetails) =>

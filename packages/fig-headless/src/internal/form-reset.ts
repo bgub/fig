@@ -20,7 +20,6 @@ export function ownerForm(node: HTMLElement): HTMLFormElement | null {
 export function createFormReset(
   onReset: (form: HTMLFormElement) => void,
   onSchedule?: () => () => boolean,
-  extraOwners?: () => Iterable<HTMLFormElement>,
 ) {
   const forms = new Map<HTMLFormElement, AbortController>();
   const inputs = new Map<
@@ -49,13 +48,7 @@ export function createFormReset(
             done = resolve;
           });
           const owners: Set<Promise<void>>[] = [];
-          const active = new Set(forms.keys());
-          if (extraOwners) {
-            for (const owner of extraOwners()) {
-              if (owner.isConnected) active.add(owner);
-            }
-          }
-          for (const owner of active) {
+          for (const owner of forms.keys()) {
             let set = pendingResets.get(owner);
             if (!set) pendingResets.set(owner, (set = new Set()));
             owners.push(set.add(pending));
