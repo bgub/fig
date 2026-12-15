@@ -78,6 +78,44 @@ test("numeric commit, bad input, page steps, bounds and explicit invalid state",
   await expect(raw).toHaveValue("2");
 });
 
+test("native arrows and increment follow the default value step base", async ({
+  page,
+}) => {
+  await mount(page, "NumericDefaults");
+  const offset = page.getByLabel("Offset");
+  await expect(offset).toHaveValue("7");
+  await offset.press("ArrowUp");
+  await expect(offset).toHaveValue("12");
+  await offset.press("ArrowUp");
+  await expect(offset).toHaveValue("17");
+  await offset.press("ArrowDown");
+  await offset.press("ArrowDown");
+  await expect(offset).toHaveValue("7");
+  await page.getByText("Increment").click();
+  await offset.focus();
+  await offset.blur();
+  await expect(offset).toHaveValue("12");
+});
+
+test("tabbing past untouched controlled numbers makes no change requests", async ({
+  page,
+}) => {
+  await mount(page, "NumericDefaults");
+  const amount = page.getByLabel("Amount");
+  const overflow = page.getByLabel("Overflow");
+  await amount.press("Tab");
+  await expect(overflow).toBeFocused();
+  await overflow.press("Tab");
+  await expect(amount).toHaveValue("9.99");
+  await expect(overflow).toHaveValue("99");
+  await expect(page.locator("output")).toHaveText("0");
+  expect(
+    await overflow.evaluate(
+      (input: HTMLInputElement) => input.validity.rangeOverflow,
+    ),
+  ).toBe(true);
+});
+
 test("holding a stepper repeats until release, with no trailing click", async ({
   page,
 }) => {
@@ -215,6 +253,26 @@ test("menubar roving, open switching, submenu precedence and dismissal", async (
   await expect(file).toHaveAttribute("aria-expanded", "false");
   await expect(page.getByLabel("Next")).toBeFocused();
 });
+
+for (const action of ["click", "ArrowDown"]) {
+  test(`popover keeps focus in a portaled menu opened by ${action}`, async ({
+    page,
+  }) => {
+    await mount(page, "Nested");
+    const panel = page.getByRole("button", { name: "Panel" });
+    const menu = page.getByRole("button", { name: "Actions" });
+    await panel.click();
+    if (action === "click") await menu.click();
+    else await menu.press(action);
+    await expect(page.getByText("Copy")).toBeFocused();
+    await expect(panel).toHaveAttribute("aria-expanded", "true");
+    await expect(menu).toHaveAttribute("aria-expanded", "true");
+    await expect(page.locator(":popover-open")).toHaveCount(2);
+    await page.getByLabel("Outside").focus();
+    await expect(panel).toHaveAttribute("aria-expanded", "false");
+    await expect(page.getByLabel("Outside")).toBeFocused();
+  });
+}
 
 test("popover labels, autofocus, tab in both directions, dismissal and nested scrolling", async ({
   page,

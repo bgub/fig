@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
-import { createAnchoredPopup } from "./anchored-popup.ts";
+import { containsPopup, createAnchoredPopup } from "./anchored-popup.ts";
 
 afterEach(() => document.body.replaceChildren());
 
@@ -69,4 +69,27 @@ it("keeps CSS anchor and native source registrations independent on the same hos
   expect(trigger.style.getPropertyValue("anchor-name")).toBe("--test-menu");
   sourceBinding.abort();
   expect(registry.anchor()).toBe(trigger);
+});
+
+it("follows open portal sources through multiple levels and ignores unrelated popups", () => {
+  const parent = document.createElement("div");
+  const other = document.createElement("div");
+  function portal(owner: HTMLElement) {
+    const registry = createAnchoredPopup(() => {}, "popover");
+    const trigger = document.createElement("button");
+    const panel = document.createElement("div");
+    owner.append(trigger);
+    document.body.append(panel);
+    const { signal } = new AbortController();
+    registry.bindAnchor(trigger, signal);
+    registry.bindPopup(panel, signal);
+    registry.sync(true, "--child");
+    return { panel, registry };
+  }
+  const child = portal(parent);
+  const grandchild = portal(child.panel);
+  expect(containsPopup(parent, grandchild.panel)).toBe(true);
+  expect(containsPopup(parent, portal(other).panel)).toBe(false);
+  child.registry.sync(false, "--child");
+  expect(containsPopup(parent, grandchild.panel)).toBe(false);
 });

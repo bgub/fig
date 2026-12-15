@@ -195,7 +195,6 @@ export function useNumberField(
       editToken: 0,
       lastEdited: undefined as number | null | undefined,
       node: null as HTMLInputElement | null,
-      value,
     }),
     [],
   );
@@ -228,18 +227,15 @@ export function useNumberField(
     if (node) {
       if (__DEV__) assertControlLabel(node);
       const synced = owner.current();
-      const external =
-        tracker.value !== synced && tracker.lastEdited !== synced;
+      // Keep an edit through its own render, but retire it on replacement,
+      // a controlled refusal, or an external value change.
+      if (tracker.node !== node || tracker.lastEdited !== synced)
+        tracker.lastEdited = undefined;
       if (
-        tracker.node !== node ||
-        external ||
-        (!node.validity.badInput &&
-          (node.ownerDocument.activeElement !== node ||
-            finite(node.valueAsNumber) !== synced))
+        tracker.lastEdited === undefined ||
+        (!node.validity.badInput && node.ownerDocument.activeElement !== node)
       )
         writeValue(node, synced);
-      tracker.value = synced;
-      tracker.lastEdited = undefined;
       const next = bounds(
         parseFloat(node.min),
         parseFloat(node.max),
@@ -277,10 +273,14 @@ export function useNumberField(
     const node = event.currentTarget as HTMLInputElement;
     if (node.validity.badInput || locked(node)) return;
     let next = owner.current();
-    if (next !== null) {
+    if (next !== null && tracker.lastEdited === next) {
       const step = Number(node.step);
       if (options.snapOnStep !== false && step > 0) {
-        const base = finite(host.min) ?? 0;
+        // defaultValue reflects the value attribute used by native stepping.
+        const base =
+          finite(parseFloat(node.min)) ??
+          finite(parseFloat(node.defaultValue)) ??
+          0;
         const units = Number(((next - base) / step).toPrecision(15));
         next = Number((base + Math.round(units) * step).toPrecision(15));
       }
@@ -288,6 +288,7 @@ export function useNumberField(
         next = Math.max(host.min, Math.min(host.max, next));
       change(node, next);
     }
+    tracker.lastEdited = undefined;
     if (event.type === "blur") writeValue(node, owner.current());
   };
   const keydown = (event: KeyboardEvent) => {

@@ -729,3 +729,42 @@ it("requests one close when a controlled peer stays open", async () => {
   await act(() => roots.at(-1)!.render(<Bar editOpen />));
   expect(requests).toEqual([false]);
 });
+
+it("advances across two menus before the next render", async () => {
+  function Bar() {
+    const bar = useMenubar();
+    const menus = [useMenu(), useMenu(), useMenu()];
+    return (
+      <div aria-label="Editor" mix={bar.root()}>
+        {menus.map((menu, index) => (
+          <div>
+            <button mix={bar.trigger(menu)}>Menu {index}</button>
+            <div mix={menu.menu()}>
+              <button mix={menu.item(1)}>Item {index}</button>
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+  }
+  const host = await render(<Bar />);
+  const triggers = host.querySelectorAll<HTMLButtonElement>(
+    "button[aria-expanded]",
+  );
+  await keydown(triggers[0]!, "ArrowDown");
+  const [first, , last] = host.querySelectorAll('[role="menu"] button');
+  await act(() => {
+    for (let i = 0; i < 2; i++)
+      first.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ArrowRight",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+  });
+  expect(document.activeElement).toBe(last);
+  expect(
+    [...triggers].map((node) => node.getAttribute("aria-expanded")),
+  ).toEqual(["false", "false", "true"]);
+});

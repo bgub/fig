@@ -342,10 +342,7 @@ export function useCombobox<Value = unknown>(
     () => createAnchoredPopup(requestReconcile, "combobox"),
     [],
   );
-  const popupState = usePopupState({
-    ...options,
-    requestReconcile,
-  });
+  const popupState = usePopupState(options, requestReconcile);
   const { open } = popupState;
   const id = useId();
   const popupId = options.id ?? `${id}-popup`;

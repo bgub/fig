@@ -44,12 +44,13 @@ function createBar(changed: () => void) {
     for (const item of items)
       item.node.tabIndex = item.node === current ? 0 : -1;
   }
-  const opened = () => registry.items().find((item) => item.value.open);
+  let active: ReturnType<typeof registry.itemAt>;
   function switchTo(node: HTMLElement) {
     const next = registry.itemAt(node);
-    const previous = opened();
+    const previous = active;
     if (!previous || !next || previous === next || !isNativeEnabled(next))
       return;
+    active = next;
     previous.value.setOpen(false);
     next.node.focus();
     next.value.setOpen(true);
@@ -64,6 +65,7 @@ function createBar(changed: () => void) {
       // Only a new opening supersedes a peer. Controlled menus can refuse
       // to close, and reconciliation must not retry that request forever.
       const next = open.find((item) => !previouslyOpen.includes(item.node));
+      active = next ?? open[0];
       previouslyOpen = open.map((item) => item.node);
       if (next)
         for (const item of open) if (item !== next) item.value.setOpen(false);
@@ -79,13 +81,13 @@ function createBar(changed: () => void) {
         const trigger = registry.itemAt(event.target);
         if (event.key === "Tab") {
           // Events from inside a menu already run Menu's dismissal policy.
-          if (trigger) opened()?.value.setOpen(false);
+          if (trigger) active?.value.setOpen(false);
           return;
         }
         const moved = registry.moveFocus(
           event,
           { orientation: "horizontal", loop: true },
-          trigger ?? opened(),
+          active ?? trigger,
         );
         if (moved) switchTo(moved.node);
       }),

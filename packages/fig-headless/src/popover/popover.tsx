@@ -9,6 +9,7 @@ import type {
   OpenChangeDetails,
   OpenChangeHandler,
 } from "../internal/open-state.ts";
+import { containsPopup } from "../internal/anchored-popup.ts";
 import { bindPart } from "../internal/parts.ts";
 import { createPartReference } from "../internal/part-reference.ts";
 import { createPartSlot } from "../internal/registration.ts";
@@ -77,8 +78,8 @@ const dialog = /* @__PURE__ */ createMixin(
 );
 
 export function usePopover(options: PopoverOptions = {}): PopoverParts {
-  const { open, setOpen, trigger, popover, popoverId, registry, reconcile } =
-    usePopupParts(options, true);
+  const popup = usePopupParts(options, true);
+  const { open, registry, reconcile, id } = popup;
   const state = useMemo<DialogState>(
     () => ({
       title: createPartSlot(reconcile),
@@ -89,25 +90,23 @@ export function usePopover(options: PopoverOptions = {}): PopoverParts {
   useBeforePaint(() => {
     const node = registry.popup();
     if (node) state.sync?.(node);
-    if (open && node && node !== state.focused) {
+    const previous = state.focused;
+    if (open && node && node !== previous) {
       (node.querySelector<HTMLElement>("[autofocus]") ?? node).focus();
-    } else if (!open && state.focused) {
-      const doc = state.focused.ownerDocument;
-      if (
-        doc.activeElement === doc.body ||
-        state.focused.contains(doc.activeElement)
-      )
+    } else if (!open && previous) {
+      const { activeElement, body } = previous.ownerDocument;
+      if (activeElement === body || containsPopup(previous, activeElement))
         registry.anchor()?.focus();
     }
     state.focused = open ? node : undefined;
   });
   return {
     open,
-    setOpen,
-    trigger,
-    popover: () => dialog(state, popover()),
-    title: () => textPart(state.title, popoverId + "-title"),
-    description: () => textPart(state.description, popoverId + "-description"),
+    setOpen: popup.setOpen,
+    trigger: popup.trigger,
+    popover: () => dialog(state, popup.popover()),
+    title: () => textPart(state.title, id + "-title"),
+    description: () => textPart(state.description, id + "-description"),
   };
 }
 

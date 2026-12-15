@@ -745,3 +745,60 @@ it.each([
   });
   expect(values).toEqual([3, 2]);
 });
+
+it("keeps native steps based on the default value across change and blur", async () => {
+  const { host } = await mount(
+    <NumberField defaultValue={7} step={5}>
+      {(field) => (
+        <>
+          <input aria-label="Offset" mix={field.input()} />
+          <button mix={field.increment()}>More</button>
+        </>
+      )}
+    </NumberField>,
+  );
+  const input = host.querySelector("input")!;
+  expect(input.value).toBe("7");
+  input.focus();
+  await act(() => host.querySelector("button")!.click());
+  await act(() => input.blur());
+  expect(input.value).toBe("12");
+  input.focus();
+  await act(() => {
+    input.stepUp();
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(input.value).toBe("17");
+});
+
+it("leaves untouched controlled numbers alone, including after a refused edit", async () => {
+  const changes = vi.fn();
+  const { host } = await mount(
+    <>
+      <NumberField value={9.99} onValueChange={changes}>
+        {(field) => <input aria-label="Amount" mix={field.input()} />}
+      </NumberField>
+      <NumberField value={99} max={20} onValueChange={changes}>
+        {(field) => <input aria-label="Overflow" mix={field.input()} />}
+      </NumberField>
+    </>,
+  );
+  const [amount, overflow] = host.querySelectorAll("input");
+  await act(() => {
+    amount.focus();
+    overflow.focus();
+    overflow.blur();
+  });
+  expect(amount.value).toBe("9.99");
+  expect(overflow.value).toBe("99");
+  expect(changes).not.toHaveBeenCalled();
+  overflow.focus();
+  await act(() => {
+    overflow.value = "8";
+    overflow.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(() => overflow.blur());
+  expect(changes).toHaveBeenCalledTimes(1);
+  expect(overflow.value).toBe("99");
+});

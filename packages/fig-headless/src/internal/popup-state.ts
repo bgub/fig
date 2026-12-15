@@ -7,13 +7,13 @@ import { type OpenStateOptions, useOpenState } from "./open-state.ts";
  * observation separate from rendered visibility and imperative intent, so a
  * stale layout effect cannot reopen a dismissed peer or reveal suspended UI.
  */
-export function usePopupState(options: OpenStateOptions) {
-  const state = useOpenState(options);
-  const tracker = useMemo(
-    () => ({
-      sources: new WeakSet<EventTarget>(),
-      native: undefined as boolean | undefined,
-    }),
+export function usePopupState(
+  options: OpenStateOptions,
+  reconcile: () => void,
+) {
+  const state = useOpenState(options, reconcile);
+  const tracker = useMemo<{ sources: WeakSet<EventTarget>; native?: boolean }>(
+    () => ({ sources: new WeakSet() }),
     [],
   );
   useBeforeLayout(() => {

@@ -1,6 +1,8 @@
 import { useBeforePaint, useId, useMemo } from "@bgub/fig";
-import { on } from "@bgub/fig-dom";
-import { createAnchoredPopup } from "../internal/anchored-popup.ts";
+import {
+  containsPopup,
+  createAnchoredPopup,
+} from "../internal/anchored-popup.ts";
 import { usePopupState } from "../internal/popup-state.ts";
 import { useRegistrationReconcile } from "../internal/reconcile.ts";
 import { popoverMixin, popoverTriggerMixin } from "./parts.ts";
@@ -15,32 +17,29 @@ export function usePopupParts(
 ) {
   const reconcile = useRegistrationReconcile();
   const registry = useMemo(() => createAnchoredPopup(reconcile, "popover"), []);
-  const popup = usePopupState({ ...options, requestReconcile: reconcile });
+  const popup = usePopupState(options, reconcile);
   const id = useId();
-  const popoverId = options.id ?? `${id}-popover`;
-  useBeforePaint(() => {
-    registry.sync(
-      popup.getOpen(),
-      `--fig-popover-${id.replaceAll(/[^\w-]/g, "-")}`,
-    );
-  });
-  const focusOut =
-    dismissOnFocusOut && popup.open
-      ? on("focusout", (event) => {
-          const next = event.relatedTarget;
-          if (
-            next instanceof Node &&
-            !registry.anchor()?.contains(next) &&
-            !registry.popup()?.contains(next)
-          )
+
+  useBeforePaint((signal) => {
+    registry.sync(popup.getOpen(), `--fig-popover-${CSS.escape(id)}`);
+    const panel = registry.popup();
+    // Observe the destination even when the portal is a sibling of the
+    // parent panel in both the DOM and the Fig tree.
+    if (dismissOnFocusOut && popup.open && panel) {
+      panel.ownerDocument.addEventListener(
+        "focusin",
+        (event) => {
+          if (!containsPopup(panel, event.target as Element, registry.anchor()))
             popup.requestOpen(false, event);
-        })
-      : undefined;
+        },
+        { signal },
+      );
+    }
+  });
   const state = {
     ...popup,
     registry,
-    popoverId,
-    focusOut,
+    id: options.id ?? id,
     reconcile,
     trigger: () => popoverTriggerMixin(state),
     popover: () => popoverMixin(state),

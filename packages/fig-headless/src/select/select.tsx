@@ -300,7 +300,19 @@ export function useSelect<Value = unknown>(
       ] as const,
     [],
   );
-  const popover = usePopupParts(options, true);
+  const popup = usePopupParts(options, true);
+  // A controlled opening can be accepted before the owner renders. Compose
+  // keys against that request until the next render reasserts the prop.
+  let pending: boolean | undefined;
+  const popover = {
+    ...popup,
+    requested: () => pending ?? popup.requested(),
+    setOpen(open: boolean) {
+      const accepted = popup.setOpen(open);
+      if (accepted && options.open !== undefined) pending = open;
+      return accepted;
+    },
+  };
   const [triggerDisabled, setTriggerDisabled] = useState(false);
   const unavailable = () =>
     disabled || readOnly || !!trigger.node()?.matches(":disabled");

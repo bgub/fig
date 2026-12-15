@@ -6,7 +6,12 @@ import {
   transition,
   useState,
 } from "@bgub/fig";
-import { createRoot, type FigRoot, flushSync } from "@bgub/fig-dom";
+import {
+  createPortal,
+  createRoot,
+  type FigRoot,
+  flushSync,
+} from "@bgub/fig-dom";
 import { act } from "@bgub/fig-dom/test-utils";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -423,5 +428,37 @@ it("focuses the panel with no autofocus target and restores the trigger on dismi
   await click(trigger);
   expect(document.activeElement).toBe(requiredElement(host, '[role="dialog"]'));
   await click(trigger);
+  expect(document.activeElement).toBe(trigger);
+});
+
+it("returns focus from a portaled descendant when the parent closes", async () => {
+  let close = () => {};
+  function Nested() {
+    const panel = usePopover({ defaultOpen: true });
+    const child = usePopover();
+    close = () => panel.setOpen(false);
+    return (
+      <>
+        <button mix={panel.trigger()}>Panel</button>
+        <div aria-label="Panel" mix={panel.popover()}>
+          <button data-child="" mix={child.trigger()}>
+            Details
+          </button>
+        </div>
+        {createPortal(
+          <div aria-label="Details" mix={child.popover()}>
+            <input autofocus />
+          </div>,
+          document.body,
+        )}
+      </>
+    );
+  }
+  const host = await render(<Nested />);
+  const trigger = requiredElement(host, "button");
+  await click(requiredElement(host, "[data-child]"));
+  expect(document.activeElement).toBe(requiredElement(document.body, "input"));
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  await act(close);
   expect(document.activeElement).toBe(trigger);
 });

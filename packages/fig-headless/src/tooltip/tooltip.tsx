@@ -162,10 +162,10 @@ export function useTooltip(options: TooltipOptions = {}): TooltipParts {
     () => createAnchoredPopup(requestReconcile, "tooltip"),
     [],
   );
-  const { getOpen, open, requestOpen, setOpen, nativeToggle } = usePopupState({
-    ...options,
+  const { getOpen, open, requestOpen, setOpen, nativeToggle } = usePopupState(
+    options,
     requestReconcile,
-  });
+  );
   const id = useId();
   const tooltipId = options.id ?? `${id}-tooltip`;
   const anchorName = `--fig-tooltip-${id.replaceAll(/[^\w-]/g, "-")}`;

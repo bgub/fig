@@ -65,10 +65,10 @@ export function useDialog(options: DialogOptions = {}): DialogParts {
   const descriptionId = `${id}-description`;
   const requestReconcile = useRegistrationReconcile();
   const registry = useMemo(() => createDialogRegistry(requestReconcile), []);
-  const { open, requestOpen, setOpen } = useOpenState({
-    ...options,
+  const { open, requestOpen, setOpen } = useOpenState(
+    options,
     requestReconcile,
-  });
+  );
 
   useBeforePaint(() => {
     registry.sync(open);

@@ -567,3 +567,30 @@ it("disables each submitted value when the root or trigger becomes disabled", as
   await act(() => roots.at(-1)!.render(<Form />));
   expect(data()).toEqual(["a", "b"]);
 });
+
+it("requests a controlled opening once for synchronous keys and retries after refusal", async () => {
+  const requests: boolean[] = [];
+  const host = await render(
+    <Select open={false} onOpenChange={(open) => requests.push(open)}>
+      {(select) => (
+        <>
+          <button mix={select.trigger()}>Choose</button>
+          <div mix={select.popup()}>
+            <div mix={select.option("a")}>A</div>
+            <div mix={select.option("b")}>B</div>
+          </div>
+        </>
+      )}
+    </Select>,
+  );
+  const trigger = required(host, "button");
+  await act(() => {
+    for (const key of ["Home", "ArrowDown"])
+      trigger.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+  });
+  expect(requests).toEqual([true]);
+  await keydown(trigger, "ArrowDown");
+  expect(requests).toEqual([true, true]);
+});

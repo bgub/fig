@@ -1,6 +1,6 @@
 /** @jsxImportSource @bgub/fig-dom */
 import { useState } from "@bgub/fig";
-import { createRoot, flushSync, on } from "@bgub/fig-dom";
+import { createPortal, createRoot, flushSync, on } from "@bgub/fig-dom";
 import { useCommand } from "@bgub/fig-headless/command";
 import { useField } from "@bgub/fig-headless/field";
 import { useListbox } from "@bgub/fig-headless/listbox";
@@ -32,6 +32,23 @@ function Numbers() {
         aria-invalid="true"
         mix={[field.control(), raw.input()]}
       />
+    </>
+  );
+}
+
+function NumericDefaults() {
+  const [changes, setChanges] = useState(0);
+  const onValueChange = () => setChanges((count) => count + 1);
+  const amount = useNumberField({ value: 9.99, onValueChange });
+  const overflow = useNumberField({ value: 99, max: 20, onValueChange });
+  const offset = useNumberField({ defaultValue: 7, step: 5 });
+  return (
+    <>
+      <input aria-label="Amount" mix={amount.input()} />
+      <input aria-label="Overflow" mix={overflow.input()} />
+      <output>{changes}</output>
+      <input aria-label="Offset" mix={offset.input()} />
+      <button mix={offset.increment()}>Increment</button>
     </>
   );
 }
@@ -187,6 +204,27 @@ function Panel() {
   );
 }
 
+function Nested() {
+  const panel = usePopover();
+  const menu = useMenu();
+  return (
+    <>
+      <button mix={panel.trigger()}>Panel</button>
+      <div aria-label="Panel" mix={panel.popover()}>
+        <button mix={menu.trigger()}>Actions</button>
+        {createPortal(
+          <div mix={menu.menu()}>
+            <button mix={menu.item("copy")}>Copy</button>
+            <button mix={menu.item("paste")}>Paste</button>
+          </div>,
+          document.body,
+        )}
+      </div>
+      <input aria-label="Outside" />
+    </>
+  );
+}
+
 const items = [
   { label: "Copy", value: 1 },
   { label: "Paste", value: 2, disabled: true },
@@ -211,7 +249,16 @@ function Commands() {
     </>
   );
 }
-const examples = { Numbers, Choices, Actions, Bar, Panel, Commands };
+const examples = {
+  Nested,
+  NumericDefaults,
+  Numbers,
+  Choices,
+  Actions,
+  Bar,
+  Panel,
+  Commands,
+};
 const host = document.querySelector("main")!;
 const Example = examples[host.id as keyof typeof examples];
 flushSync(() => createRoot(host).render(<Example />));

@@ -11,16 +11,15 @@ export interface OpenStateOptions {
   defaultOpen?: boolean;
   onOpenChange?: OpenChangeHandler;
   open?: boolean;
-  requestReconcile: () => void;
 }
 
 /** Widget open intent; browser observation belongs to the popup adapter. */
-export function useOpenState(options: OpenStateOptions) {
+export function useOpenState(options: OpenStateOptions, reconcile: () => void) {
   const state = useValueOwner({
     value: options.open,
     defaultValue: options.defaultOpen === true,
     onChange: options.onOpenChange,
-    reconcile: options.requestReconcile,
+    reconcile,
   });
   const requestOpen = (next: boolean, event: Event | null, trigger?: Element) =>
     state.change(next, createChangeDetails(event, trigger));
