@@ -1556,3 +1556,119 @@ test("reassigned Field and selection triggers release former form owner immediat
   await expect(outputB).toHaveText("2:note=before-prevented&intent=save");
   expect(errors()).toEqual([]);
 });
+
+test("keyed visible Select and Combobox controls moved from form B to form A release form B immediately", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const outputB = page.locator("[data-keyed-form-b-output]");
+
+  await expect(page.locator("[data-keyed-select]")).toHaveAttribute(
+    "form",
+    "keyed-b",
+  );
+  await expect(page.locator("[data-keyed-combo]")).toHaveAttribute(
+    "form",
+    "keyed-b",
+  );
+  await page.locator("[data-keyed-move]").click();
+  await expect(page.locator("[data-keyed-select]")).toHaveAttribute(
+    "form",
+    "keyed-a",
+  );
+  await expect(page.locator("[data-keyed-combo]")).toHaveAttribute(
+    "form",
+    "keyed-a",
+  );
+
+  // 1. Unprevented A.reset() followed synchronously by B.requestSubmit(button), then edit B + disable button.
+  await page.evaluate(() => {
+    const formA = document.querySelector<HTMLFormElement>(
+      "[data-keyed-form-a]",
+    )!;
+    const formB = document.querySelector<HTMLFormElement>(
+      "[data-keyed-form-b]",
+    )!;
+    const inputB = document.querySelector<HTMLInputElement>(
+      "[data-keyed-form-b-input]",
+    )!;
+    const buttonB = document.querySelector<HTMLButtonElement>(
+      "[data-keyed-form-b-submit]",
+    )!;
+    formA.reset();
+    formB.requestSubmit(buttonB);
+    inputB.value = "after";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  await expect(outputB).toHaveText("1:note=before&intent=save");
+
+  // 2. Prevented A.reset() followed synchronously by B.requestSubmit(button), then edit B + disable button.
+  await page.evaluate(() => {
+    const formA = document.querySelector<HTMLFormElement>(
+      "[data-keyed-form-a]",
+    )!;
+    const formB = document.querySelector<HTMLFormElement>(
+      "[data-keyed-form-b]",
+    )!;
+    const inputB = document.querySelector<HTMLInputElement>(
+      "[data-keyed-form-b-input]",
+    )!;
+    const buttonB = document.querySelector<HTMLButtonElement>(
+      "[data-keyed-form-b-submit]",
+    )!;
+    inputB.value = "before-prevented";
+    buttonB.disabled = false;
+    formA.addEventListener("reset", (event) => event.preventDefault(), {
+      once: true,
+    });
+    formA.reset();
+    formB.requestSubmit(buttonB);
+    inputB.value = "after-prevented";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  await expect(outputB).toHaveText("2:note=before-prevented&intent=save");
+  expect(errors()).toEqual([]);
+});
+
+test("removed defaultValue hidden inputs keep Form B retained when only visible Select and Combobox controls move to Form A", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const outputB = page.locator("[data-kept-form-b-output]");
+
+  await expect(page.locator("[data-kept-select]")).toHaveAttribute(
+    "form",
+    "kept-b",
+  );
+  await expect(page.locator("[data-kept-combo]")).toHaveAttribute(
+    "form",
+    "kept-b",
+  );
+
+  // 1. Remove "red" while both visible controls and hidden inputs are on Form B.
+  await page.locator("[data-kept-remove]").click();
+  // 2. Move ONLY the visible controls from Form B to Form A.
+  await page.locator("[data-kept-move]").click();
+  await expect(page.locator("[data-kept-select]")).toHaveAttribute(
+    "form",
+    "kept-a",
+  );
+  await expect(page.locator("[data-kept-combo]")).toHaveAttribute(
+    "form",
+    "kept-a",
+  );
+
+  // 3. Reset Form A and immediately submit Form B -> Form B waits for Form A's reset and submits red for both.
+  await page.evaluate(() => {
+    const formA =
+      document.querySelector<HTMLFormElement>("[data-kept-form-a]")!;
+    const formB =
+      document.querySelector<HTMLFormElement>("[data-kept-form-b]")!;
+    formA.reset();
+    formB.requestSubmit();
+  });
+  await expect(outputB).toHaveText("1:fruit=red&tag=red");
+  expect(errors()).toEqual([]);
+});

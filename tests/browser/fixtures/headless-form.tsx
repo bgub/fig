@@ -1021,6 +1021,162 @@ function ReassignedControlResetSection() {
   );
 }
 
+function KeyedControlResetSection() {
+  const [owner, setOwner] = useState<"keyed-a" | "keyed-b">("keyed-b");
+  const [submittedB, setSubmittedB] = useState("");
+  const [submitCountB, setSubmitCountB] = useState(0);
+  const select = useSelect<string>({ name: "keyedFruit", defaultValue: "a" });
+  const combo = useCombobox<string>({
+    name: "keyedTag",
+    defaultValue: "red",
+    defaultInputValue: "Red",
+  });
+  const formA = useForm({ onSubmit: () => {} });
+  const formB = useForm({
+    onSubmit: (data) => {
+      setSubmitCountB((n) => n + 1);
+      setSubmittedB(serializeFormData(data));
+    },
+  });
+  return (
+    <section>
+      <form id="keyed-a" data-keyed-form-a="" mix={formA.root()} />
+      <form id="keyed-b" data-keyed-form-b="" mix={formB.root()}>
+        <input
+          aria-label="Keyed Note B"
+          data-keyed-form-b-input=""
+          name="note"
+          defaultValue="before"
+        />
+        <button
+          type="submit"
+          data-keyed-form-b-submit=""
+          name="intent"
+          value="save"
+        >
+          Send Keyed B
+        </button>
+        <span data-keyed-form-b-output="">
+          {submitCountB}:{submittedB}
+        </span>
+      </form>
+      <button
+        key={`select-${owner}`}
+        aria-label="Keyed Select"
+        data-keyed-select=""
+        form={owner}
+        mix={select.trigger()}
+      >
+        Keyed Fruit
+      </button>
+      <div mix={select.popup()}>
+        <div mix={select.option("a")}>Alpha</div>
+      </div>
+      <input
+        key={`combo-${owner}`}
+        aria-label="Keyed Combo"
+        data-keyed-combo=""
+        form={owner}
+        mix={combo.input()}
+      />
+      <div mix={combo.popup()}>
+        <div mix={combo.option("red")}>Red</div>
+      </div>
+      <button
+        type="button"
+        data-keyed-move=""
+        mix={on("click", () => setOwner("keyed-a"))}
+      >
+        Move Keyed To A
+      </button>
+    </section>
+  );
+}
+
+function RetainedHiddenAfterVisibleMoveSection() {
+  const [owner, setOwner] = useState<"kept-a" | "kept-b">("kept-b");
+  const [submittedB, setSubmittedB] = useState("");
+  const [submitCountB, setSubmitCountB] = useState(0);
+  const select = useSelect<string>({
+    multiple: true,
+    name: "fruit",
+    defaultValue: ["red"],
+  });
+  const combo = useCombobox<string>({
+    multiple: true,
+    name: "tag",
+    defaultValue: ["red"],
+  });
+  const formA = useForm({ onSubmit: () => {} });
+  const formB = useForm({
+    onSubmit: (data) => {
+      setSubmitCountB((n) => n + 1);
+      setSubmittedB(serializeFormData(data));
+    },
+  });
+  return (
+    <section>
+      <form id="kept-a" data-kept-form-a="" mix={formA.root()} />
+      <form id="kept-b" data-kept-form-b="" mix={formB.root()}>
+        <span data-kept-form-b-output="">
+          {submitCountB}:{submittedB}
+        </span>
+      </form>
+      <button
+        aria-label="Kept Select"
+        data-kept-select=""
+        form={owner}
+        mix={select.trigger()}
+      >
+        Kept Fruit
+      </button>
+      <div mix={select.popup()}>
+        <div mix={select.option("red")}>Red</div>
+      </div>
+      {select.value.map((item) => (
+        <input
+          key={`kept-select-${item}`}
+          form="kept-b"
+          mix={select.hiddenInput(item)}
+        />
+      ))}
+      <input
+        aria-label="Kept Combo"
+        data-kept-combo=""
+        form={owner}
+        mix={combo.input()}
+      />
+      <div mix={combo.popup()}>
+        <div mix={combo.option("red")}>Red</div>
+      </div>
+      {combo.value.map((item) => (
+        <input
+          key={`kept-combo-${item}`}
+          form="kept-b"
+          mix={combo.hiddenInput(item)}
+        />
+      ))}
+      <button
+        type="button"
+        data-kept-remove=""
+        mix={on("click", () => {
+          select.remove("red");
+          combo.remove("red");
+        })}
+      >
+        Clear Kept Defaults
+      </button>
+      <button
+        type="button"
+        data-kept-move=""
+        mix={on("click", () => setOwner("kept-a"))}
+      >
+        Move Kept Visible To A
+      </button>
+    </section>
+  );
+}
+
 function Example() {
   const [result, setResult] = useState("");
   const count = useNumberField({
@@ -1149,6 +1305,8 @@ function Example() {
       <ComboFieldOnChangeSection mode="controlled" />
       <IndependentFormsResetSection />
       <ReassignedControlResetSection />
+      <KeyedControlResetSection />
+      <RetainedHiddenAfterVisibleMoveSection />
     </>
   );
 }

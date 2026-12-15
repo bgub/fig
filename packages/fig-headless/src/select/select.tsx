@@ -414,7 +414,7 @@ export function useSelect<Value = unknown>(
   const getFormValue = options.getFormValue ?? String;
   const state: SelectState = {
     labels,
-    bindHiddenInput: formReset.bind,
+    bindHiddenInput: (node, signal) => formReset.bind(node, signal, true),
     bindTrigger: (node, signal) => {
       trigger.bind(node, signal);
       formReset.bind(node, signal);

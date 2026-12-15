@@ -3133,3 +3133,246 @@ it("releases former form owner immediately when Field or selection trigger is re
     "note=before-prevented&intent=save",
   ]);
 });
+
+it("releases former form owner immediately when keyed visible Select and Combobox controls move from form B to form A", async () => {
+  const submissionsB: string[] = [];
+
+  function Example({ owner }: { owner: "keyed-a" | "keyed-b" }): FigNode {
+    const select = useSelect<string>({ name: "fruit", defaultValue: "apple" });
+    const combo = useCombobox<string>({
+      name: "tag",
+      defaultValue: "red",
+      defaultInputValue: "Red",
+    });
+    const formA = useForm({ onSubmit: vi.fn() });
+    const formB = useForm({
+      onSubmit: (data) => {
+        submissionsB.push(
+          new URLSearchParams(
+            [...data].map(([key, value]) => [
+              key,
+              typeof value === "string" ? value : value.name,
+            ]),
+          ).toString(),
+        );
+      },
+    });
+    return (
+      <div>
+        <form id="keyed-a" data-keyed-a="" mix={formA.root()} />
+        <form id="keyed-b" data-keyed-b="" mix={formB.root()}>
+          <input
+            aria-label="Note B"
+            data-keyed-b-input=""
+            name="note"
+            defaultValue="before"
+          />
+          <button
+            type="submit"
+            data-keyed-b-submit=""
+            name="intent"
+            value="save"
+          >
+            Save B
+          </button>
+        </form>
+        <button
+          key={`select-${owner}`}
+          aria-label="Keyed Select"
+          form={owner}
+          mix={select.trigger()}
+        >
+          Fruit
+        </button>
+        <div mix={select.popup()}>
+          <div mix={select.option("apple")}>Apple</div>
+        </div>
+        <input
+          key={`combo-${owner}`}
+          aria-label="Keyed Combo"
+          form={owner}
+          mix={combo.input()}
+        />
+        <div mix={combo.popup()}>
+          <div mix={combo.option("red")}>Red</div>
+        </div>
+      </div>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example owner="keyed-b" />));
+  await act(() => root.render(<Example owner="keyed-a" />));
+
+  const formA = container.querySelector<HTMLFormElement>("[data-keyed-a]")!;
+  const formB = container.querySelector<HTMLFormElement>("[data-keyed-b]")!;
+  const inputB = container.querySelector<HTMLInputElement>(
+    "[data-keyed-b-input]",
+  )!;
+  const buttonB = container.querySelector<HTMLButtonElement>(
+    "[data-keyed-b-submit]",
+  )!;
+
+  // 1. Unprevented A.reset() followed synchronously by B submit, then edit B + disable submitter.
+  await act(() => {
+    formA.reset();
+    formB.dispatchEvent(
+      new SubmitEvent("submit", {
+        bubbles: true,
+        cancelable: true,
+        submitter: buttonB,
+      }),
+    );
+    inputB.value = "after";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  expect(submissionsB).toEqual(["note=before&intent=save"]);
+
+  // 2. Prevented A.reset() followed synchronously by B submit, then edit B + disable submitter.
+  inputB.value = "before-prevented";
+  buttonB.disabled = false;
+  await act(() => {
+    formA.addEventListener("reset", (event) => event.preventDefault(), {
+      once: true,
+    });
+    formA.reset();
+    formB.dispatchEvent(
+      new SubmitEvent("submit", {
+        bubbles: true,
+        cancelable: true,
+        submitter: buttonB,
+      }),
+    );
+    inputB.value = "after-prevented";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  expect(submissionsB).toEqual([
+    "note=before&intent=save",
+    "note=before-prevented&intent=save",
+  ]);
+});
+
+it("keeps Form B retained for removed defaultValue hidden inputs when only the visible Select and Combobox controls move to Form A", async () => {
+  const submissionsB: string[] = [];
+  let removeSelect!: (item: string) => void;
+  let removeCombo!: (item: string) => void;
+
+  function Example({
+    owner,
+    keyed,
+  }: {
+    owner: "kept-a" | "kept-b";
+    keyed: boolean;
+  }): FigNode {
+    const select = useSelect<string>({
+      multiple: true,
+      name: "fruit",
+      defaultValue: ["red"],
+    });
+    const combo = useCombobox<string>({
+      multiple: true,
+      name: "tag",
+      defaultValue: ["red"],
+    });
+    removeSelect = (item) => select.remove(item);
+    removeCombo = (item) => combo.remove(item);
+    const formA = useForm({ onSubmit: vi.fn() });
+    const formB = useForm({
+      onSubmit: (data) => {
+        submissionsB.push(
+          new URLSearchParams(
+            [...data].map(([key, value]) => [
+              key,
+              typeof value === "string" ? value : value.name,
+            ]),
+          ).toString(),
+        );
+      },
+    });
+    return (
+      <div>
+        <form id="kept-a" data-kept-a="" mix={formA.root()} />
+        <form id="kept-b" data-kept-b="" mix={formB.root()} />
+        <button
+          key={keyed ? `select-${owner}` : "select"}
+          aria-label="Kept Select"
+          form={owner}
+          mix={select.trigger()}
+        >
+          Fruit
+        </button>
+        <div mix={select.popup()}>
+          <div mix={select.option("red")}>Red</div>
+        </div>
+        {select.value.map((item) => (
+          <input
+            key={`select-hidden-${item}`}
+            form="kept-b"
+            mix={select.hiddenInput(item)}
+          />
+        ))}
+        <input
+          key={keyed ? `combo-${owner}` : "combo"}
+          aria-label="Kept Combo"
+          form={owner}
+          mix={combo.input()}
+        />
+        <div mix={combo.popup()}>
+          <div mix={combo.option("red")}>Red</div>
+        </div>
+        {combo.value.map((item) => (
+          <input
+            key={`combo-hidden-${item}`}
+            form="kept-b"
+            mix={combo.hiddenInput(item)}
+          />
+        ))}
+      </div>
+    );
+  }
+
+  for (const keyed of [false, true]) {
+    submissionsB.length = 0;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+      await act(() => root.render(<Example owner="kept-b" keyed={keyed} />));
+
+      const formA = container.querySelector<HTMLFormElement>("[data-kept-a]")!;
+      const formB = container.querySelector<HTMLFormElement>("[data-kept-b]")!;
+      expect(new FormData(formB).getAll("fruit")).toEqual(["red"]);
+      expect(new FormData(formB).getAll("tag")).toEqual(["red"]);
+
+      // 1. Remove "red" while both visible controls and hidden inputs belong to Form B.
+      await act(() => {
+        removeSelect("red");
+        removeCombo("red");
+      });
+      expect([...new FormData(formB)]).toEqual([]);
+
+      // 2. Move ONLY the visible controls from Form B to Form A.
+      await act(() => root.render(<Example owner="kept-a" keyed={keyed} />));
+
+      // 3. Reset Form A and immediately submit Form B -> Form B waits for Form A's reset and submits ["red"].
+      await act(() => {
+        formA.reset();
+        formB.dispatchEvent(
+          new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+        );
+      });
+      expect(submissionsB).toEqual(["fruit=red&tag=red"]);
+    } finally {
+      await act(() => root.unmount());
+      container.remove();
+    }
+  }
+});

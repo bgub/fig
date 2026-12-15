@@ -25,11 +25,10 @@ export function createSelectionForm<Value>(
       const token = editToken;
       return () => editToken === token;
     },
-    true,
   );
   const nodes = new Map<HTMLElement, [AbortSignal, HTMLFormElement | null]>();
-  function bind(node: HTMLElement, signal: AbortSignal) {
-    reset.bind(node, signal);
+  function bind(node: HTMLElement, signal: AbortSignal, retain?: boolean) {
+    reset.bind(node, signal, retain);
     const form = ownerForm(node);
     const existing = nodes.get(node);
     if (existing?.[0] === signal) {

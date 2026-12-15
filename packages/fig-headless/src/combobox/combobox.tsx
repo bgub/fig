@@ -529,7 +529,7 @@ export function useCombobox<Value = unknown>(
   const state: ComboboxState = {
     inline,
     labels,
-    bindHiddenInput: formReset.bind,
+    bindHiddenInput: (node, signal) => formReset.bind(node, signal, true),
     bindInput: (node, signal) => {
       popup.bindAnchor(node, signal);
       formReset.bind(node, signal);

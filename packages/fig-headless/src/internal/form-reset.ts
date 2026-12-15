@@ -20,21 +20,26 @@ export function ownerForm(node: HTMLElement): HTMLFormElement | null {
 export function createFormReset(
   onReset: (form: HTMLFormElement) => void,
   onSchedule?: () => () => boolean,
-  retain?: boolean,
 ) {
-  const forms = new Map<HTMLFormElement, AbortController | null>();
+  const forms = new Map<HTMLFormElement, AbortController>();
+  const retained = new Set<HTMLFormElement>();
   const inputs = new Map<
     HTMLElement,
     [HTMLFormElement, AbortSignal, (reassigned?: boolean | Event) => void]
   >();
   const flushers = new Set<(sync?: boolean) => boolean>();
 
-  function bind(node: HTMLElement, signal: AbortSignal): void {
+  function bind(
+    node: HTMLElement,
+    signal: AbortSignal,
+    retain?: boolean,
+  ): void {
     const previous = inputs.get(node);
     const form = ownerForm(node);
     if (previous?.[1] === signal && previous[0] === form) return;
     previous?.[2](true);
     if (!form) return;
+    if (retain) retained.delete(form);
     let controller = forms.get(form);
     if (!controller) {
       forms.set(form, (controller = new AbortController()));
@@ -49,15 +54,22 @@ export function createFormReset(
             done = resolve;
           });
           const owners: Set<Promise<void>>[] = [];
-          for (const [owner, active] of forms) {
-            if (active || owner.isConnected) {
-              let set = pendingResets.get(owner);
-              if (!set) pendingResets.set(owner, (set = new Set()));
-              owners.push(set.add(pending));
-            } else forms.delete(owner);
+          const track = (owner: HTMLFormElement) => {
+            let set = pendingResets.get(owner);
+            if (!set) pendingResets.set(owner, (set = new Set()));
+            owners.push(set.add(pending));
+          };
+          for (const [owner] of forms) track(owner);
+          for (const owner of retained) {
+            if (owner.isConnected) track(owner);
+            else retained.delete(owner);
           }
           const finish = (sync?: boolean): boolean => {
-            if (!flushers.delete(flushOne)) return false;
+            if (
+              (forms.get(form) && event.eventPhase) ||
+              !flushers.delete(finish)
+            )
+              return false;
             clearTimeout(timer);
             for (const set of owners) set.delete(pending);
             try {
@@ -75,9 +87,7 @@ export function createFormReset(
               done();
             }
           };
-          const flushOne = (sync?: boolean): boolean =>
-            (!forms.get(form) || !event.eventPhase) && finish(sync);
-          flushers.add(flushOne);
+          flushers.add(finish);
           // The platform resets native values after dispatch. Cancellation is
           // final only then; during UI clicks microtasks flush mid-dispatch
           // while eventPhase is non-zero, so defer to a macrotask then.
@@ -92,10 +102,13 @@ export function createFormReset(
     const release = (reassigned?: boolean | Event) => {
       inputs.delete(node);
       signal.removeEventListener("abort", release);
+      if (retain) {
+        if (reassigned === true) retained.delete(form);
+        else retained.add(form);
+      }
       for (const [, [owner]] of inputs) if (owner === form) return;
       controller.abort();
-      if (retain && reassigned !== true) forms.set(form, null);
-      else forms.delete(form);
+      forms.delete(form);
       if (flushers.size) queueMicrotask(flush);
     };
     inputs.set(node, [form, signal, release]);
@@ -103,7 +116,7 @@ export function createFormReset(
   }
   function flush(sync?: boolean): boolean {
     let ran = false;
-    for (const run of [...flushers]) ran = run(sync) || ran;
+    for (const run of flushers) ran = run(sync) || ran;
     return ran;
   }
   return { bind, flush };
