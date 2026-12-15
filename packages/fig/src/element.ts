@@ -233,12 +233,39 @@ export function createElement<P extends Props>(
   type: ElementType<P>,
   config?: (P & { key?: Key | null }) | null,
   ...children: FigNode[]
+): FigElement<P>;
+export function createElement<P extends Props>(
+  type: ElementType<P>,
+  config?: (P & { key?: Key | null }) | null,
+  child?: FigNode,
 ): FigElement<P> {
+  const argLen = arguments.length;
+  let childrenArg: FigNode | undefined;
+  if (argLen === 3) {
+    childrenArg = child;
+  } else if (argLen > 3) {
+    const list: FigNode[] = [];
+    for (let i = 2; i < argLen; i += 1) list.push(arguments[i]);
+    childrenArg = list;
+  }
+
+  if (config == null) {
+    return {
+      $$typeof: FigElementSymbol,
+      type,
+      key: null,
+      props: (argLen > 2 ? { children: childrenArg } : {}) as P & {
+        children?: FigNode;
+      },
+    };
+  }
+
   let key: Key | null = null;
   let props: P & { children?: FigNode };
-  if (config == null) {
-    props = {} as P & { children?: FigNode };
-  } else if (Object.prototype.propertyIsEnumerable.call(config, "key")) {
+  if (
+    "key" in config &&
+    Object.prototype.propertyIsEnumerable.call(config, "key")
+  ) {
     // Destructure `key` via object rest so keyed elements stay in V8 fast
     // properties mode (no `delete props.key`) while preserving exact own
     // enumerable string/symbol spread semantics and safe `__proto__` handling.
@@ -249,15 +276,14 @@ export function createElement<P extends Props>(
     props = { ...config } as P & { children?: FigNode };
   }
 
-  if (children.length === 1) props.children = children[0];
-  else if (children.length > 1) props.children = children;
+  if (argLen > 2) props.children = childrenArg;
 
   return {
     $$typeof: FigElementSymbol,
     type,
     key,
     props:
-      "mix" in props && typeof type === "string"
+      typeof type === "string" && "mix" in props
         ? resolveHostMix(type, props)
         : props,
   };
@@ -364,15 +390,13 @@ function hasObjectBrand(value: unknown, brand: symbol): boolean {
   return (
     typeof value === "object" &&
     value !== null &&
-    "$$typeof" in value &&
-    value.$$typeof === brand
+    (value as { $$typeof?: unknown }).$$typeof === brand
   );
 }
 
 function hasFunctionBrand(value: unknown, brand: symbol): boolean {
   return (
     typeof value === "function" &&
-    "$$typeof" in value &&
-    value.$$typeof === brand
+    (value as { $$typeof?: unknown }).$$typeof === brand
   );
 }

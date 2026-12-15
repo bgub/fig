@@ -21,16 +21,23 @@ export interface RenderCheckpoint {
   readonly work: number;
   readonly readers: number;
   readonly retries: number;
+  readonly queuedHooks: number;
 }
 
-const zeroCheckpoint: RenderCheckpoint = { work: 0, readers: 0, retries: 0 };
+const zeroCheckpoint: RenderCheckpoint = {
+  work: 0,
+  readers: 0,
+  retries: 0,
+  queuedHooks: 0,
+};
 
 // The index accelerates commit traversal; the read journal owns observations.
 // Their lifetimes meet here, so discarding work cannot strand data in a store
 // or mistake a reused fiber's previous attempt for the current one.
-export class RenderAttempt<Owner extends WorkOwner, Retry> {
+export class RenderAttempt<Owner extends WorkOwner, Retry, Queued = unknown> {
   readonly #work: Owner[] = [];
   readonly #retries: Retry[] = [];
+  readonly #queuedHooks: Queued[] = [];
   readonly #reads = new Map<Owner, OwnerReads>();
   readonly #readers: Owner[] = [];
   readonly #release?: (reads: FigDataReads) => void;
@@ -51,12 +58,15 @@ export class RenderAttempt<Owner extends WorkOwner, Retry> {
   get retries(): readonly Retry[] {
     return this.#retries;
   }
+  get queuedHooks(): readonly Queued[] {
+    return this.#queuedHooks;
+  }
   get reads(): ReadonlyMap<Owner, OwnerReads> {
     return this.#reads;
   }
 
   record(owner: Owner, flags: Flag = NoFlags): void {
-    if (this.disposed)
+    if (this.#phase === "disposed")
       throw new Error("Cannot record work in a disposed render attempt.");
     owner.flags |= flags;
     if ((owner.flags & CommitIndexedFlag) !== 0) return;
@@ -68,11 +78,16 @@ export class RenderAttempt<Owner extends WorkOwner, Retry> {
     this.#retries.push(retry);
   }
 
+  recordQueuedHook(hook: Queued): void {
+    this.#queuedHooks.push(hook);
+  }
+
   checkpoint(): RenderCheckpoint {
     return {
       work: this.#work.length,
       readers: this.#readers.length,
       retries: this.#retries.length,
+      queuedHooks: this.#queuedHooks.length,
     };
   }
 
@@ -86,9 +101,11 @@ export class RenderAttempt<Owner extends WorkOwner, Retry> {
 
   // A strict shadow pass shares a fiber identity, but none of its observations.
   resetReads(owner: Owner): void {
+    if (this.#readers.length === 0) return;
     const reads = this.#reads.get(owner);
-    releaseReads(reads?.data, this.#release);
-    if (reads?.stores !== undefined) reads.stores.length = 0;
+    if (reads === undefined) return;
+    releaseReads(reads.data, this.#release);
+    if (reads.stores !== undefined) reads.stores.length = 0;
   }
 
   // Keys read by owners recorded after the checkpoint. Without a checkpoint,
@@ -121,6 +138,7 @@ export class RenderAttempt<Owner extends WorkOwner, Retry> {
     }
     this.#readers.length = checkpoint.readers;
     this.#retries.length = checkpoint.retries;
+    this.#queuedHooks.length = checkpoint.queuedHooks;
     for (let i = checkpoint.work; i < this.#work.length; i += 1) {
       const owner = this.#work[i];
       owner.retryQueueReads = undefined;
@@ -139,7 +157,7 @@ export class RenderAttempt<Owner extends WorkOwner, Retry> {
   }
 
   dispose(): void {
-    if (this.disposed) return;
+    if (this.#phase === "disposed") return;
     this.rollback(zeroCheckpoint);
     this.#phase = "disposed";
   }

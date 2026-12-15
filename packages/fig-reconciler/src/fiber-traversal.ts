@@ -24,16 +24,21 @@ function walkFiberTree<Node extends TreeNode<Node>>(
   includeRootSiblings: boolean,
   visitor: (node: Node) => boolean | void,
 ): void {
-  const stack: Node[] = [];
+  let stack: Node[] | null = null;
   let cursor = node;
 
   while (cursor !== null) {
     const shouldDescend = visitor(cursor) !== false && cursor.child !== null;
+    const sibling =
+      includeRootSiblings || cursor !== node ? cursor.sibling : null;
 
-    if ((includeRootSiblings || cursor !== node) && cursor.sibling !== null) {
-      stack.push(cursor.sibling);
+    if (shouldDescend) {
+      if (sibling !== null) (stack ??= []).push(sibling);
+      cursor = cursor.child!;
+    } else if (sibling !== null) {
+      cursor = sibling;
+    } else {
+      cursor = stack !== null && stack.length > 0 ? stack.pop()! : null;
     }
-
-    cursor = shouldDescend ? cursor.child : (stack.pop() ?? null);
   }
 }

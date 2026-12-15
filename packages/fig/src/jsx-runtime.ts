@@ -29,7 +29,7 @@ export function jsx(
       type,
       key: key ?? (propsKey as Key | null | undefined) ?? null,
       props:
-        "mix" in rest && typeof type === "string"
+        typeof type === "string" && "mix" in rest
           ? resolveHostMix(type, rest)
           : rest,
     };
@@ -40,7 +40,7 @@ export function jsx(
     type,
     key: key ?? null,
     props:
-      props !== null && "mix" in props && typeof type === "string"
+      props !== null && typeof type === "string" && "mix" in props
         ? resolveHostMix(type, { ...props })
         : (props ?? {}),
   };

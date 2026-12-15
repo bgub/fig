@@ -10,6 +10,7 @@ type HostTextContent =
   | typeof NonTextHostContent;
 
 export function hostTextContent(children: unknown): string | null {
+  if (typeof children === "string") return children;
   const text = hostTextContentPart(children as FigNode);
   return typeof text === "string" ? text : null;
 }
@@ -23,7 +24,8 @@ export function hostChildren(props: Props): FigNode {
 }
 
 export function hasUnsafeHTML(props: Props): boolean {
-  return !emptyValue(props.unsafeHTML);
+  const v = props.unsafeHTML;
+  return v !== undefined && v !== null && v !== false;
 }
 
 function hasRenderableChild(node: FigNode): boolean {
@@ -31,21 +33,21 @@ function hasRenderableChild(node: FigNode): boolean {
   return !emptyChild(node);
 }
 
-function emptyValue(value: unknown): boolean {
-  return value === null || value === undefined || value === false;
-}
-
 function emptyChild(value: unknown): boolean {
   return value === null || value === undefined || typeof value === "boolean";
 }
 
 function hostTextContentPart(node: FigNode): HostTextContent {
+  if (typeof node === "string") return node;
+  if (typeof node === "number") return String(node);
+  if (emptyChild(node)) return EmptyHostTextContent;
+
   if (Array.isArray(node)) {
     let hasText = false;
     let text = "";
 
-    for (const child of node) {
-      const childText = hostTextContentPart(child);
+    for (let i = 0; i < node.length; i += 1) {
+      const childText = hostTextContentPart(node[i]);
       if (childText === NonTextHostContent) return NonTextHostContent;
       if (childText === EmptyHostTextContent) continue;
 
@@ -54,14 +56,6 @@ function hostTextContentPart(node: FigNode): HostTextContent {
     }
 
     return hasText ? text : EmptyHostTextContent;
-  }
-
-  if (emptyChild(node)) {
-    return EmptyHostTextContent;
-  }
-
-  if (typeof node === "string" || typeof node === "number") {
-    return String(node);
   }
 
   if (isValidElement(node) || isPortal(node) || isThenable(node)) {

@@ -59,7 +59,6 @@ import { now } from "./scheduler.ts";
 interface DevtoolsHook {
   kind: HookKind;
   memoizedState: unknown;
-  next: DevtoolsHook | null;
 }
 
 interface DevtoolsContextDependency {
@@ -78,7 +77,7 @@ interface DevtoolsFiber {
   index: number;
   props: Props;
   memoizedProps: Props | null;
-  memoizedState: DevtoolsHook | null;
+  memoizedState: DevtoolsHook[] | null;
   stateNode: unknown;
   boundaryState: unknown;
   child: DevtoolsFiber | null;
@@ -333,13 +332,14 @@ function devtoolsProps(node: DevtoolsFiber): Props {
 }
 
 function devtoolsHooks(
-  firstHook: DevtoolsHook | null,
+  fiberHooks: DevtoolsHook[] | null,
 ): FigDevtoolsHookSnapshot[] {
   const hooks: FigDevtoolsHookSnapshot[] = [];
-  let id = 0;
+  if (fiberHooks === null) return hooks;
 
-  for (let hook = firstHook; hook !== null; hook = hook.next) {
-    id += 1;
+  for (let i = 0; i < fiberHooks.length; i += 1) {
+    const hook = fiberHooks[i];
+    const id = i + 1;
 
     const kind = hookKindNames[hook.kind];
     if (isEffectHook(hook.kind)) {

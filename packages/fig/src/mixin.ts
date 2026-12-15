@@ -196,8 +196,7 @@ function isMixinDescriptor(value: unknown): value is MixinDescriptor {
   return (
     typeof value === "object" &&
     value !== null &&
-    "$$typeof" in value &&
-    value.$$typeof === FigMixinSymbol
+    (value as { $$typeof?: unknown }).$$typeof === FigMixinSymbol
   );
 }
 
