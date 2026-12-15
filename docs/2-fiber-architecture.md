@@ -10,11 +10,11 @@ Fig keeps track of a committed fiber generation called `current` and builds a wo
 
 In the **render phase**, Fig builds the work-in-progress tree by walking depth-first, calling component functions and reconciling what they return. Each unit of work is called a **fiber**. Fibers represent components as well as host nodes (such as DOM elements), text, and boundaries. Clean subtrees can reuse their committed children, while changed fibers receive flags describing the work that commit must perform.
 
-When a component calls a hook like `useState`, we add a `Hook` to that component fiber's linked list which stores:
+Each component fiber stores its hooks in a `Hook[]` array in call order. Fig reuses the array until a render needs to change a hook. A `useState` entry stores the following fields.
 
 - `memoizedState` — the state computed for this fiber generation
 - `queue.dispatch` — the setter, i.e. `setCount` (this never changes)
-- `queue.pending` — a linked list of state updates in dispatch order, each stored as `{ action, lane }`
+- `queue.pending` — an array of state updates in dispatch order, each stored as `{ action, lane }`
 - `baseState` + `baseQueue` — the rebase ledger
 
 Accessing a hook's value is purely order based (the reason you can't call hooks conditionally).
@@ -42,7 +42,7 @@ Fiber solves this in the following way:
 
 ## Lanes
 
-Remember how each hook has a queue of `{ action, lane }` objects? In Fig, a lane identifies the scheduling class and priority of an update. `SyncLane` updates (triggered by user input like clicks) have priority over `OffscreenLane` updates (for content that we're preparing but is still hidden). There are 31 lanes in total, and each is represented by a specific bit position.
+Remember how each state hook has a queue of `{ action, lane }` objects? In Fig, a lane identifies the scheduling class and priority of an update. `SyncLane` updates (triggered by user input like clicks) have priority over `OffscreenLane` updates (for content that we're preparing but is still hidden). There are 31 lanes in total, and each is represented by a specific bit position.
 
 When you call `setState`, Fig figures out the applicable lane and pushes an update to the hook queue on the relevant fiber. Each fiber has a 32-bit `lanes` property indicating what lanes have queued updates for that fiber. We OR the lane into that property, then walk toward the root and OR it into each ancestor's `childLanes`.
 

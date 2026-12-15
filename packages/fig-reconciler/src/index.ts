@@ -983,6 +983,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   // Iterable view of live roots, only populated when a refresh handler is set,
   // so a hot-reload pass can walk every mounted tree (dev-only; empty in prod).
   const mountedRoots = __DEV__ ? new Set<R>() : null;
+  const childSlots: ChildSlot[] = [];
   const pendingRoots = new Set<R>();
   const batchedRoots = new Set<R>();
   let commitCoordinator: ReconcilerCommitCoordinator<
@@ -1706,19 +1707,19 @@ export function createRenderer<Container, Instance, TextInstance>(
       mode === "concurrent" &&
       !isSyncLane(getHighestPriorityLane(root.renderLanes));
     let wip: F | null = root.wip;
-    tryLoop: while (wip !== null) {
+    while (wip !== null) {
+      if (canYield && shouldYieldToHost()) break;
       try {
-        while (wip !== null) {
-          if (canYield && shouldYieldToHost()) break tryLoop;
-          begin(root, wip);
-          wip =
-            (wip.flags & AdoptedFlag) === 0 && wip.child !== null
-              ? wip.child
-              : completeUnit(root, wip);
-        }
+        begin(root, wip);
       } catch (error) {
-        wip = handleThrownValue(root, wip!, error);
+        wip = handleThrownValue(root, wip, error);
+        continue;
       }
+      // Completion can climb past boundaries that belong to the leaf.
+      wip =
+        (wip.flags & AdoptedFlag) === 0 && wip.child !== null
+          ? wip.child
+          : completeUnit(root, wip);
     }
     root.wip = wip;
 
@@ -1769,7 +1770,6 @@ export function createRenderer<Container, Instance, TextInstance>(
     resetHydrationCursor(root);
     resetContextStack(root);
     root.uncaughtErrorInfo = null;
-    singleChild[0] = null as unknown as NormalizedChild;
   }
 
   function resetHydrationCursor(root: R): void {
@@ -1849,7 +1849,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       node.renderCheckpoint = root.attempt.checkpoint();
     }
 
-    if (alternate !== null && canBailout(node, root)) {
+    if (alternate !== null && canBailout(node, alternate, root)) {
       let hasChildWork = includesSomeLane(node.childLanes, root.renderLanes);
       if (!hasChildWork) {
         hasChildWork = lazilyPropagateParentContextChanges(node, root);
@@ -2319,11 +2319,10 @@ export function createRenderer<Container, Instance, TextInstance>(
     throw new HydrationMismatchError(error.message);
   }
 
-  function canBailout(node: F, root: R): boolean {
+  function canBailout(node: F, alternate: F, root: R): boolean {
     return (
-      node.alternate !== null &&
       (node.flags & PlacementFlag) === 0 &&
-      node.props === node.alternate.memoizedProps &&
+      node.props === alternate.memoizedProps &&
       !includesSomeLane(node.lanes, root.renderLanes) &&
       !contextDependenciesChanged(node, root)
     );
@@ -3230,7 +3229,13 @@ export function createRenderer<Container, Instance, TextInstance>(
         : unread === null
           ? hook.baseQueue
           : hook.baseQueue.concat(unread);
-    if (updates !== null || queue.transitionLanes !== NoLanes) {
+    // A retry can inherit readThrough from an uncommitted primary. Even
+    // without unread updates, commit must acknowledge that pending prefix.
+    if (
+      pending !== null ||
+      hook.baseQueue !== null ||
+      queue.transitionLanes !== NoLanes
+    ) {
       root.attempt.recordQueuedHook(hook);
     }
     if (updates === null) return;
@@ -3635,19 +3640,18 @@ export function createRenderer<Container, Instance, TextInstance>(
       currentFirstChild === null &&
       parent.tag !== PortalTag;
 
-    // Reconcile never re-enters itself, so scratch arrays serve every call.
-    // Empty `slots` means each child's slot is its index.
+    // A key getter can synchronously flush a different renderer. Keep the
+    // single child local and reuse slots only within this renderer.
     const slots = childSlots;
     if (slots.length !== 0) slots.length = 0;
-    let nextChildren: readonly NormalizedChild[];
-    if (typeof children === "string" || isValidElement(children)) {
-      singleChild[0] = children;
-      nextChildren = singleChild;
-    } else {
-      nextChildren = collectChildren(children, slots);
-    }
+    const single =
+      typeof children === "string" || isValidElement(children)
+        ? children
+        : null;
+    const nextChildren =
+      single === null ? collectChildren(children, slots) : null;
     const seenKeys = __DEV__ ? new Set<string>() : null;
-    const nextLen = nextChildren.length;
+    const nextLen = nextChildren?.length ?? 1;
 
     let previous: F | null = null;
     let old: F | null = currentFirstChild;
@@ -3655,7 +3659,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     let lastPlacedIndex = 0;
 
     for (; old !== null && index < nextLen; index += 1) {
-      const child = nextChildren[index];
+      const child = single ?? nextChildren![index];
       const slot = slots[index] ?? index;
       if (!sameChildKey(old, child, slot) || !sameType(old, child)) break;
       if (__DEV__) validateChildKey(child, seenKeys!);
@@ -3678,7 +3682,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     if (old === null) {
       for (; index < nextLen; index += 1) {
-        const child = nextChildren[index];
+        const child = single ?? nextChildren![index];
         if (__DEV__) validateChildKey(child, seenKeys!);
         const next = fiberFrom(child);
         next.index = index;
@@ -3700,7 +3704,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
 
     for (; index < nextLen; index += 1) {
-      const child = nextChildren[index];
+      const child = single ?? nextChildren![index];
       if (__DEV__) validateChildKey(child, seenKeys!);
       const slot = slots[index] ?? index;
       const rawKey = childRawKey(child);
@@ -3826,7 +3830,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       const attempt = root.attempt;
       const hasDeletions = hasAnyFlag(finishedWork, DeletionFlag);
       const mutate = () => {
-        commitMutationSource = null;
         try {
           const recoveringHydration = root.clearContainerBeforeCommit;
           if (recoveringHydration) {
@@ -3848,7 +3851,6 @@ export function createRenderer<Container, Instance, TextInstance>(
           if (__DEV__) assertHostUpdateCommitParity(finishedWork.child);
           if ((finishedWork.subtreeFlags & MutationMask) !== 0) {
             commitMutationEffects(root, finishedWork.child, false);
-            commitMutationSource = null;
           }
           if (commitHasHidden) {
             commitHiddenBoundaryVisibility(root, finishedWork.child);
@@ -4280,6 +4282,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         (cursor.flags & HostUpdateMask) !== 0
       ) {
         commitUpdate(cursor);
+        commitMutationSource = null;
         if (hidden) setHostVisibility(cursor, true);
       }
 
@@ -4335,6 +4338,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         hideNestedBoundaryContent(current.child);
       }
       commitPlacement(root, current, before);
+      commitMutationSource = null;
       if (placedHidden) hidePlacedNode(current);
       if (!hostOwnsChildren) {
         if ((current.subtreeFlags & MutationMask) !== 0) {
@@ -4459,6 +4463,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       hostParent(node),
     );
     markHostCommitted(node);
+    commitMutationSource = null;
   }
 
   function shouldCommitPlacementUpdate(node: F): boolean {
@@ -4960,7 +4965,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     if (root.clearContainerBeforeCommit) return null;
 
     const dehydratedBoundary =
-      ((root.current.subtreeFlags | root.finishedWork!.subtreeFlags) &
+      ((root.current.subtreeFlags | root.current.alternate!.subtreeFlags) &
         DehydratedStaticFlag) !==
       0
         ? dehydratedSuspenseParent(node)
@@ -6701,11 +6706,11 @@ function sameType<Container, Instance, TextInstance>(
 
 function propsFor<Container, Instance, TextInstance>(
   child: NormalizedChild,
-  previous?: Fiber<Container, Instance, TextInstance>,
+  previous: Fiber<Container, Instance, TextInstance>,
 ): Props {
   if (isValidElement(child)) return child.props;
   if (typeof child === "string") {
-    return previous !== undefined && previous.props.nodeValue === child
+    return previous.props.nodeValue === child
       ? previous.props
       : { nodeValue: child };
   }
@@ -6725,9 +6730,6 @@ function validateChildKey(child: NormalizedChild, seenKeys: Set<string>): void {
   if (seenKeys.has(key)) throw duplicateKeyError(key);
   seenKeys.add(key);
 }
-
-const childSlots: ChildSlot[] = [];
-const singleChild: [NormalizedChild] = [null as unknown as NormalizedChild];
 
 function hasAnyFlag<Container, Instance, TextInstance>(
   node: Fiber<Container, Instance, TextInstance>,

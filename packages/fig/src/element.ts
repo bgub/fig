@@ -262,10 +262,7 @@ export function createElement<P extends Props>(
 
   let key: Key | null = null;
   let props: P & { children?: FigNode };
-  if (
-    "key" in config &&
-    Object.prototype.propertyIsEnumerable.call(config, "key")
-  ) {
+  if (Object.prototype.propertyIsEnumerable.call(config, "key")) {
     // Destructure `key` via object rest so keyed elements stay in V8 fast
     // properties mode (no `delete props.key`) while preserving exact own
     // enumerable string/symbol spread semantics and safe `__proto__` handling.
@@ -390,13 +387,15 @@ function hasObjectBrand(value: unknown, brand: symbol): boolean {
   return (
     typeof value === "object" &&
     value !== null &&
-    (value as { $$typeof?: unknown }).$$typeof === brand
+    "$$typeof" in value &&
+    value.$$typeof === brand
   );
 }
 
 function hasFunctionBrand(value: unknown, brand: symbol): boolean {
   return (
     typeof value === "function" &&
-    (value as { $$typeof?: unknown }).$$typeof === brand
+    "$$typeof" in value &&
+    value.$$typeof === brand
   );
 }

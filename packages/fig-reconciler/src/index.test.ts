@@ -948,6 +948,34 @@ describe("reconciler", () => {
     expect(container.textContent).toBe("Ready");
   });
 
+  it("reports ancestor host completion failures to the root outside descendant boundaries", () => {
+    const error = new Error("section failed");
+    const fallback = vi.fn(() => "Caught");
+    const uncaught = vi.fn();
+    const { createRoot, flushSync } = createRenderer({
+      ...host,
+      finalizeInitialInstance(instance) {
+        if (instance.type === "section") throw error;
+      },
+    });
+    const root = createRoot(new TestElement("root"), {
+      onUncaughtError: uncaught,
+    });
+    const tree = createElement(
+      "section",
+      null,
+      createElement(
+        ErrorBoundary,
+        { fallback },
+        createElement("i", null, "leaf"),
+      ),
+    );
+
+    expect(() => flushSync(() => root.render(tree))).toThrow(error);
+    expect(uncaught).toHaveBeenCalledWith(error, expect.anything());
+    expect(fallback).not.toHaveBeenCalled();
+  });
+
   it("routes rejected promise children to the nearest ErrorBoundary", async () => {
     const { createRoot, flushSync } = createRenderer(host);
     const container = new TestElement("root");
@@ -1076,6 +1104,53 @@ describe("reconciler", () => {
     // The root itself must stay fully schedulable afterwards.
     flushSync(() => setOutside(1));
     expect(container.textContent).toBe("outside 1");
+  });
+
+  it("releases updates consumed by a suspended mount when its retry commits", async () => {
+    const renderer = createRenderer(host);
+    const container = new TestElement("root");
+    const root = renderer.createRoot(container);
+    const pending = deferred<string>();
+    let finished: object | undefined;
+    renderer.installCommitCoordinator({
+      name: "inspect retry queue",
+      commit({ finishedWork }) {
+        finished = finishedWork;
+        return false;
+      },
+    });
+
+    let increment!: () => void;
+    const renders: number[] = [];
+    function Counter() {
+      const [count, setCount] = useState(0);
+      increment = () => setCount((value) => value + 1);
+      renders.push(count);
+      return readPromise(pending.promise) + count;
+    }
+
+    renderer.flushSync(() =>
+      root.render(
+        createElement(
+          Suspense,
+          { fallback: "Loading" },
+          createElement(Counter),
+        ),
+      ),
+    );
+    renderer.flushSync(increment);
+    expect(renders.at(-1)).toBe(1);
+    expect(container.textContent).toBe("Loading");
+
+    pending.resolve("Count ");
+    await waitForHostTurns();
+    expect(container.textContent).toBe("Count 1");
+    // Root → Suspense → primary Activity → Counter. A stale pending prefix
+    // retains the updater even though readThrough prevents double application.
+    expect(finished).toHaveProperty(
+      "child.child.child.memoizedState.0.queue.pending",
+      null,
+    );
   });
 
   it("retries a boundary that suspends again during a retry render", async () => {
@@ -2187,6 +2262,39 @@ describe("reconciler", () => {
     flushSync(() => root.unmount());
   });
 
+  it.each(["single", "array"])(
+    "isolates %s child reconciliation from a renderer flushed by a key getter",
+    (kind) => {
+      const outer = createRenderer(host);
+      const inner = createRenderer(host);
+      const container = new TestElement("outer");
+      const nested = new TestElement("inner");
+      const root = outer.createRoot(container);
+      const other = inner.createRoot(nested);
+      const stable = createElement("b", null, "stable");
+      const children = (child: ReturnType<typeof createElement>) =>
+        kind === "single" ? child : [null, stable, child];
+      outer.flushSync(() =>
+        root.render(children(createElement("i", { key: "old" }, "old"))),
+      );
+      const first = container.childNodes[0];
+      const replacement = {
+        ...createElement("i", null, "new"),
+        get key() {
+          inner.flushSync(() => other.render("nested"));
+          return "new";
+        },
+      };
+
+      outer.flushSync(() => root.render(children(replacement)));
+      expect(nested.textContent).toBe("nested");
+      expect(container.textContent).toBe(
+        kind === "single" ? "new" : "stablenew",
+      );
+      if (kind === "array") expect(container.childNodes[0]).toBe(first);
+    },
+  );
+
   it("updates same-order keyed children without remounting", () => {
     const { createRoot, flushSync } = createRenderer(host);
     const container = new TestElement("root");
@@ -3175,6 +3283,31 @@ describe("reconciler", () => {
     root.render(createElement(App, { label: "second" }));
 
     await expect.poll(() => container.textContent).toBe("count:1second");
+  });
+
+  it("does not blame a previous placement for a sibling visibility error", () => {
+    const error = new Error("hide failed");
+    const { createRoot, flushSync } = createRenderer({
+      ...host,
+      hideInstance() {
+        throw error;
+      },
+    });
+    const stacks: string[] = [];
+    const root = createRoot(new TestElement("root"), {
+      onUncaughtError: (_, info) => stacks.push(info.componentStack),
+    });
+    function Visible() {
+      return createElement("span");
+    }
+
+    const tree = [
+      createElement(Visible),
+      createElement(Activity, { mode: "hidden" }, createElement("i")),
+    ];
+    expect(() => flushSync(() => root.render(tree))).toThrow(error);
+    expect(stacks).toHaveLength(1);
+    expect(stacks[0]).not.toContain("Visible");
   });
 
   it("routes uncaught reactive effect errors to onUncaughtError and clears the root", async () => {

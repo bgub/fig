@@ -57,7 +57,7 @@ function collectArrayChildren(
   for (; index < children.length; index += 1) {
     const child = children[index];
     if (typeof child === "object" && child !== null) {
-      const brand = (child as { $$typeof?: unknown }).$$typeof;
+      const brand = "$$typeof" in child ? child.$$typeof : undefined;
       if (brand === FigElementSymbol || brand === FigPortalSymbol) {
         previousWasText = false;
         continue;

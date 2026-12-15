@@ -59,6 +59,19 @@ describe("@bgub/fig", () => {
     expect(element.props).toEqual({ id: "root", children: ["hello", 1] });
   });
 
+  it("extracts an own enumerable key even when a proxy hides it from in", () => {
+    const config = new Proxy({ key: "id" }, { has: () => false });
+    const element = createElement("div", config);
+
+    expect(element.key).toBe("id");
+    expect(element.props).toEqual({});
+  });
+
+  it("accepts primitive configs from JavaScript callers", () => {
+    // @ts-expect-error JavaScript callers can supply a primitive config.
+    expect(createElement("div", 1).props).toEqual({});
+  });
+
   it("extracts keys from automatic-runtime props", () => {
     const element = jsx("div", { id: "root", key: "spread-key" });
     const explicit = jsx("div", { key: "spread-key" }, "explicit-key");

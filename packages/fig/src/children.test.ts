@@ -1,4 +1,4 @@
-import { createElement } from "./element.ts";
+import { createElement, isValidElement } from "./element.ts";
 import { type ChildSlot, collectChildren } from "./children.ts";
 import { describe, expect, it } from "vitest";
 
@@ -9,6 +9,19 @@ describe("child normalization", () => {
     const children = ["before", child, promise, "after"];
 
     expect(collectChildren(children)).toBe(children);
+  });
+
+  it("does not probe absent brands on proxy thenables", () => {
+    const thenable = new Proxy(Promise.resolve("later"), {
+      get(target, key) {
+        if (key === "then") return target.then.bind(target);
+        throw new Error(`Unexpected read of ${String(key)}`);
+      },
+    });
+
+    expect(isValidElement(thenable)).toBe(false);
+    expect(collectChildren(thenable)[0]).toBe(thenable);
+    expect(collectChildren([thenable])[0]).toBe(thenable);
   });
 
   it("observes thenables once when a later child needs normalization", () => {
