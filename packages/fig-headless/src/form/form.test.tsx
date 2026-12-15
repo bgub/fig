@@ -4140,3 +4140,306 @@ it("retains Form B for removed default items when key={index} reuses the hidden 
   });
   expect(submissionsB).toEqual(["fruit=red&tag=red"]);
 });
+
+it("retains Form B when a single Combobox unmounts its conditional hidden input on clear", async () => {
+  const submissionsB: string[] = [];
+
+  function Example(): FigNode {
+    const combo = useCombobox<string>({
+      name: "tag",
+      defaultValue: "red",
+      defaultInputValue: "Red",
+    });
+    const formA = useForm({ onSubmit: vi.fn() });
+    const formB = useForm({
+      onSubmit: (data) => {
+        submissionsB.push(
+          new URLSearchParams(
+            [...data].map(([key, value]) => [
+              key,
+              typeof value === "string" ? value : value.name,
+            ]),
+          ).toString(),
+        );
+      },
+    });
+    return (
+      <div>
+        <form id="r15-s1-a" data-r15-s1-a="" mix={formA.root()}>
+          <input
+            aria-label="Single Combo"
+            data-r15-s1-input=""
+            mix={combo.input()}
+          />
+        </form>
+        <div mix={combo.popup()}>
+          <div mix={combo.option("red")}>Red</div>
+          <div mix={combo.option("blue")}>Blue</div>
+        </div>
+        <form id="r15-s1-b" data-r15-s1-b="" mix={formB.root()} />
+        {combo.value !== null && (
+          <input
+            data-r15-s1-hidden=""
+            form="r15-s1-b"
+            mix={combo.hiddenInput()}
+          />
+        )}
+      </div>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const formA = container.querySelector<HTMLFormElement>("[data-r15-s1-a]")!;
+  const formB = container.querySelector<HTMLFormElement>("[data-r15-s1-b]")!;
+  const input = container.querySelector<HTMLInputElement>(
+    "[data-r15-s1-input]",
+  )!;
+  expect(new FormData(formB).get("tag")).toBe("red");
+
+  // Type to clear -> unmounts conditional hidden input on Form B.
+  await act(() => {
+    input.value = "";
+    input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  });
+  expect(container.querySelector("[data-r15-s1-hidden]")).toBeNull();
+  expect([...new FormData(formB)]).toEqual([]);
+
+  // Synchronously reset Form A and submit Form B -> Form B waits and submits tag=red.
+  await act(() => {
+    formA.reset();
+    formB.dispatchEvent(
+      new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+    );
+  });
+  expect(submissionsB).toEqual(["tag=red"]);
+});
+
+it("retains Form B when a single Select keyed hidden input switches owners on selection", async () => {
+  const submissionsB: string[] = [];
+
+  function Example(): FigNode {
+    const select = useSelect<string>({
+      name: "fruit",
+      defaultValue: "red",
+    });
+    const formA = useForm({ onSubmit: vi.fn() });
+    const formB = useForm({
+      onSubmit: (data) => {
+        submissionsB.push(
+          new URLSearchParams(
+            [...data].map(([key, value]) => [
+              key,
+              typeof value === "string" ? value : value.name,
+            ]),
+          ).toString(),
+        );
+      },
+    });
+    return (
+      <div>
+        <form id="r15-s2-a" data-r15-s2-a="" mix={formA.root()} />
+        <form id="r15-s2-b" data-r15-s2-b="" mix={formB.root()} />
+        <button
+          aria-label="Single Select"
+          form="r15-s2-a"
+          data-r15-s2-trigger=""
+          mix={select.trigger()}
+        >
+          Fruit
+        </button>
+        <div mix={select.popup()}>
+          <div data-r15-s2-red="" mix={select.option("red")}>
+            Red
+          </div>
+          <div data-r15-s2-blue="" mix={select.option("blue")}>
+            Blue
+          </div>
+        </div>
+        <input
+          key={select.value ?? "empty"}
+          data-r15-s2-hidden={select.value ?? "empty"}
+          form={select.value === "red" ? "r15-s2-b" : "r15-s2-a"}
+          mix={select.hiddenInput()}
+        />
+      </div>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const formA = container.querySelector<HTMLFormElement>("[data-r15-s2-a]")!;
+  const formB = container.querySelector<HTMLFormElement>("[data-r15-s2-b]")!;
+  expect(new FormData(formB).get("fruit")).toBe("red");
+
+  // Select "blue" -> unmounts B's keyed hidden input and mounts A's.
+  await act(() => {
+    container.querySelector<HTMLElement>("[data-r15-s2-trigger]")!.click();
+    container.querySelector<HTMLElement>("[data-r15-s2-blue]")!.click();
+  });
+  expect([...new FormData(formB)]).toEqual([]);
+  expect(new FormData(formA).get("fruit")).toBe("blue");
+
+  // Synchronously reset Form A and submit Form B -> Form B waits and submits fruit=red.
+  await act(() => {
+    formA.reset();
+    formB.dispatchEvent(
+      new SubmitEvent("submit", { bubbles: true, cancelable: true }),
+    );
+  });
+  expect(submissionsB).toEqual(["fruit=red"]);
+});
+
+it("releases Form B immediately when an always-mounted empty single Combobox hidden input moves B to A", async () => {
+  const submissionsB: string[] = [];
+  let setOwner!: (next: "a" | "b") => void;
+
+  function Example(): FigNode {
+    const [owner, updateOwner] = useState<"a" | "b">("b");
+    setOwner = updateOwner;
+    const combo = useCombobox<string>({
+      name: "tag",
+      defaultValue: "red",
+      defaultInputValue: "Red",
+    });
+    const formA = useForm({ onSubmit: vi.fn() });
+    const formB = useForm({
+      onSubmit: (data) => {
+        submissionsB.push(
+          new URLSearchParams(
+            [...data].map(([key, value]) => [
+              key,
+              typeof value === "string" ? value : value.name,
+            ]),
+          ).toString(),
+        );
+      },
+    });
+    return (
+      <div>
+        <form id="r15-s3-a" data-r15-s3-a="" mix={formA.root()}>
+          <input
+            aria-label="Moved Empty Combo"
+            data-r15-s3-input=""
+            mix={combo.input()}
+          />
+        </form>
+        <div mix={combo.popup()}>
+          <div mix={combo.option("red")}>Red</div>
+        </div>
+        <form id="r15-s3-b" data-r15-s3-b="" mix={formB.root()}>
+          <input
+            aria-label="Note B"
+            data-r15-s3-b-input=""
+            name="note"
+            defaultValue="before"
+          />
+          <button
+            type="submit"
+            data-r15-s3-b-submit=""
+            name="intent"
+            value="save"
+          >
+            Save B
+          </button>
+        </form>
+        <input
+          data-r15-s3-hidden=""
+          form={owner === "b" ? "r15-s3-b" : "r15-s3-a"}
+          mix={combo.hiddenInput()}
+        />
+      </div>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example />));
+
+  const formA = container.querySelector<HTMLFormElement>("[data-r15-s3-a]")!;
+  const formB = container.querySelector<HTMLFormElement>("[data-r15-s3-b]")!;
+  const comboInput = container.querySelector<HTMLInputElement>(
+    "[data-r15-s3-input]",
+  )!;
+  const inputB = container.querySelector<HTMLInputElement>(
+    "[data-r15-s3-b-input]",
+  )!;
+  const buttonB = container.querySelector<HTMLButtonElement>(
+    "[data-r15-s3-b-submit]",
+  )!;
+  expect(new FormData(formB).get("tag")).toBe("red");
+
+  // Clear value (value = null) while hidden input stays mounted, then move B -> A.
+  await act(() => {
+    comboInput.value = "";
+    comboInput.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  });
+  await act(() => setOwner("a"));
+  expect(new FormData(formB).get("tag")).toBeNull();
+
+  // 1. Unprevented A.reset(); B submit; edit B; disable button -> B submits synchronously.
+  await act(() => {
+    formA.reset();
+    formB.dispatchEvent(
+      new SubmitEvent("submit", {
+        bubbles: true,
+        cancelable: true,
+        submitter: buttonB,
+      }),
+    );
+    inputB.value = "after";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  expect(submissionsB).toEqual(["note=before&intent=save"]);
+  expect(new FormData(formA).get("tag")).toBe("red");
+
+  // 2. Repeat flow with prevented A.reset() -> B still submits synchronously.
+  await act(() => setOwner("b"));
+  await act(() => {
+    comboInput.value = "";
+    comboInput.dispatchEvent(new InputEvent("input", { bubbles: true }));
+  });
+  await act(() => setOwner("a"));
+  inputB.value = "before-prevented";
+  buttonB.disabled = false;
+  await act(() => {
+    formA.addEventListener("reset", (event) => event.preventDefault(), {
+      once: true,
+    });
+    formA.reset();
+    formB.dispatchEvent(
+      new SubmitEvent("submit", {
+        bubbles: true,
+        cancelable: true,
+        submitter: buttonB,
+      }),
+    );
+    inputB.value = "after-prevented";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  expect(submissionsB).toEqual([
+    "note=before&intent=save",
+    "note=before-prevented&intent=save",
+  ]);
+});

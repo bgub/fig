@@ -1,6 +1,7 @@
 import {
   choose,
   createSelectionForm,
+  exclude,
   type MultipleSelection,
   usePopupSelection,
 } from "../internal/selection.ts";
@@ -19,7 +20,7 @@ import {
   useStableEvent,
   useState,
 } from "@bgub/fig";
-import { flushSync, on } from "@bgub/fig-dom";
+import { on } from "@bgub/fig-dom";
 import {
   type ChangeDetails,
   createChangeDetails,
@@ -187,8 +188,10 @@ const selectTriggerBehavior = /* @__PURE__ */ createMixin(
         const match = state.registry.typeahead(state.highlighted, event.key);
         if (!match) return;
         state.setHighlighted(match.value, true);
-        if (!state.open && state.multiple) state.popover.setOpen(true);
-        else if (!state.open && !state.readOnly) state.select(match, event);
+        if (!state.open) {
+          if (state.multiple) state.popover.setOpen(true);
+          else if (!state.readOnly) state.select(match, event);
+        }
       }),
       role: "combobox",
     };
@@ -263,7 +266,7 @@ const selectHiddenInputMixin = /* @__PURE__ */ createMixin(
       type: "hidden",
       value: context.props.value ?? formValue,
       bind: bindPart(context, state.registry, (node, signal) =>
-        state.bindForm(node, signal, state.multiple, item),
+        state.bindForm(node, signal, state.multiple || item !== null, item),
       ),
     };
   },
@@ -279,8 +282,7 @@ export function useSelect<Value = unknown>(
 export function useSelect<Value = unknown>(
   options: SelectOptions<Value> | MultipleSelectOptions<Value> = {},
 ): SelectParts<Value> | MultipleSelectParts<Value> {
-  const multiple = options.multiple === true;
-  const { disabled = false, readOnly = false } = options;
+  const { disabled = false, multiple = false, readOnly = false } = options;
   const controlled = options.value !== undefined;
   const explicitDefault = options.defaultValue !== undefined;
   const registrationChanged = useRegistrationReconcile();
@@ -290,57 +292,41 @@ export function useSelect<Value = unknown>(
   const [highlighted, setHighlightedState] = useState<{
     readonly value: unknown;
   }>(() => ({ value }));
-  const registry = useMemo(
-    () => createListbox("select", registrationChanged),
+  const [registry, labels, trigger, navigation, formReset] = useMemo(
+    () =>
+      [
+        createListbox("select", registrationChanged),
+        new WeakMap<HTMLElement, PartReference>(),
+        createPartSlot(registrationChanged),
+        { open: false } as { open: boolean; scrollTo?: { value: unknown } },
+        createSelectionForm(values, selection.reset, selection.defaults),
+      ] as const,
     [],
   );
   const popover = usePopover(options);
-  const labels = useMemo(() => new WeakMap<HTMLElement, PartReference>(), []);
-  const trigger = useMemo(() => createPartSlot(registrationChanged), []);
-  const navigation = useMemo<{
-    open: boolean;
-    scrollTo?: { value: unknown };
-  }>(
-    () => ({
-      open: false,
-    }),
-    [],
-  );
-  const formReset = useMemo(
-    () => createSelectionForm(values, selection.reset, selection.defaults),
-    [],
-  );
+  const unavailable = () =>
+    disabled || readOnly || !!trigger.node()?.matches(":disabled");
   const select = useStableEvent((option: ListboxOption, event: Event) => {
-    if (
-      disabled ||
-      readOnly ||
-      option.disabled ||
-      trigger.node()?.matches(":disabled")
-    )
-      return;
+    if (option.disabled || unavailable()) return;
     formReset.flush();
-    const before = formReset.committed();
     const previous = selection.current();
     const next = choose(previous, option.value as Value, multiple);
     if (
-      !flushSync(() =>
+      !formReset.run(previous, next, () =>
         selection.request(() => next, createChangeDetails(event, option.node)),
       )
     )
       return;
-    formReset.changed(before, previous, next);
     if (!multiple) popover.setOpen(false);
   });
   const remove = useStableEvent((item: Value, _signal: AbortSignal) => {
-    if (disabled || readOnly || trigger.node()?.matches(":disabled")) return;
+    if (unavailable()) return;
     formReset.flush();
-    const before = formReset.committed();
     const previous = selection.current();
-    const next = previous.filter((value) => !sameValue(item, value));
-    if (
-      flushSync(() => selection.request(() => next, createChangeDetails(null)))
-    )
-      formReset.changed(before, previous, next);
+    const next = exclude(previous, item);
+    formReset.run(previous, next, () =>
+      selection.request(() => next, createChangeDetails(null)),
+    );
   });
   const setHighlighted = useStableEvent(
     (next: unknown, scroll: boolean | undefined) => {
@@ -358,11 +344,8 @@ export function useSelect<Value = unknown>(
     navigation.open = popover.open;
     const mounted = registry.options();
     if (!multiple && !controlled && mounted.length) {
-      const selected =
-        value === null ? undefined : registry.option(value, mounted);
       if (
-        (value !== null && !selected) ||
-        (value === null && !explicitDefault)
+        value === null ? !explicitDefault : !registry.option(value, mounted)
       ) {
         const next = mounted.find((entry) => !entry.disabled)?.value ?? null;
         if (
@@ -442,7 +425,7 @@ export function useSelect<Value = unknown>(
     open: popover.open,
     option: (optionValue: Value, optionOptions: SelectOptionOptions = {}) =>
       listboxOptionMixin(state, {
-        disabled: optionOptions.disabled === true,
+        disabled: !!optionOptions.disabled,
         selected: values.includes(optionValue),
         textValue: optionOptions.textValue,
         value: optionValue,
@@ -451,16 +434,14 @@ export function useSelect<Value = unknown>(
     setOpen: (open: boolean) => popover.setOpen(open),
     trigger: () => selectTriggerMixin(state, popover.trigger()),
     value: multiple ? values : value,
-    hiddenInput: (item?: Value) =>
-      selectHiddenInputMixin(
+    hiddenInput: (item?: Value) => {
+      const current = multiple ? item : value;
+      return selectHiddenInputMixin(
         state,
-        multiple
-          ? getFormValue(item as Value)
-          : value === null
-            ? ""
-            : getFormValue(value),
-        item,
-      ),
+        !multiple && current === null ? "" : getFormValue(current as Value),
+        current,
+      );
+    },
   };
   if (multiple) (parts as { remove?: typeof remove }).remove = remove;
   return parts as SelectParts<Value> | MultipleSelectParts<Value>;

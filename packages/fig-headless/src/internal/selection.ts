@@ -1,4 +1,5 @@
 import { useMemo } from "@bgub/fig";
+import { flushSync } from "@bgub/fig-dom";
 import type { ChangeDetails } from "./changes.ts";
 import { useControllableValue } from "./controllable-value.ts";
 import { createFormReset, ownerForm } from "./form-reset.ts";
@@ -29,7 +30,7 @@ export function createSelectionForm<Value>(
     },
     () => {
       const out: HTMLFormElement[] = [];
-      if (getDefaults()?.length) {
+      if (getDefaults()) {
         for (const [item, form] of defaultOwners) {
           if (!form.isConnected) defaultOwners.delete(item);
           else if (!committed.includes(item)) out.push(form);
@@ -47,9 +48,12 @@ export function createSelectionForm<Value>(
   ) {
     reset.bind(node, signal);
     const form = ownerForm(node);
-    if (hasItem && getDefaults()?.includes(item as Value)) {
-      if (form) defaultOwners.set(item as Value, form);
-      else defaultOwners.delete(item as Value);
+    if (hasItem !== undefined) {
+      const defaults = getDefaults();
+      const target = hasItem ? (item as Value) : defaults?.[0];
+      if (defaults?.includes(target as Value))
+        if (form) defaultOwners.set(target as Value, form);
+        else defaultOwners.delete(target as Value);
     }
     const existing = nodes.get(node);
     if (existing?.[0] === signal) {
@@ -79,18 +83,23 @@ export function createSelectionForm<Value>(
     }
     return seen;
   }
-  function changed(
-    before: readonly Value[],
+  function run(
     previous: readonly Value[],
     next: readonly Value[],
+    apply: () => boolean,
+    sync = true,
   ) {
+    const before = committed;
+    if (!(sync ? flushSync(apply) : apply())) return false;
     editToken++;
-    if (sameValues(previous, next)) return;
-    resettingForms.clear();
-    if (committed === before) {
-      notified = next;
-      notifiedForms = notify();
+    if (!sameValues(previous, next)) {
+      resettingForms.clear();
+      if (committed === before) {
+        notified = next;
+        notifiedForms = notify();
+      }
     }
+    return true;
   }
   function commit(values: readonly Value[]) {
     if (!sameValues(committed, values)) {
@@ -110,9 +119,8 @@ export function createSelectionForm<Value>(
   }
   return {
     bind,
-    changed,
+    run,
     commit,
-    committed: () => committed,
     edited: () => {
       editToken++;
     },
@@ -152,15 +160,17 @@ export function sameValues(
   );
 }
 
+export function exclude<Value>(current: readonly Value[], item: Value) {
+  return current.filter((value) => !sameValue(value, item));
+}
+
 export function choose<Value>(
   current: readonly Value[],
   item: Value,
   multiple: boolean,
 ) {
   if (!multiple) return [item];
-  return current.includes(item)
-    ? current.filter((value) => !sameValue(value, item))
-    : [...current, item];
+  return current.includes(item) ? exclude(current, item) : [...current, item];
 }
 
 function single<Value>(item: Value | null | undefined): readonly Value[] {
@@ -172,15 +182,13 @@ export function usePopupSelection<Value>(
   options: SingleSelection<Value> | MultipleSelection<Value>,
   reconcile: () => void,
 ): ReturnType<typeof useControllableValue<readonly Value[]>> {
-  const { multiple } = options;
+  const { multiple, value: raw } = options;
   const value = useMemo(
     () =>
-      multiple
-        ? options.value
-        : options.value === undefined
-          ? undefined
-          : single(options.value),
-    [multiple, options.value],
+      multiple || raw === undefined
+        ? (raw as readonly Value[] | undefined)
+        : single(raw as Value | null),
+    [multiple, raw],
   );
   return useControllableValue<readonly Value[]>({
     value,

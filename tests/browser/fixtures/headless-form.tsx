@@ -1567,6 +1567,168 @@ function IndexKeyedDefaultReuseResetSection() {
   );
 }
 
+function SingleConditionalComboResetSection() {
+  const [submittedB, setSubmittedB] = useState("");
+  const [submitCountB, setSubmitCountB] = useState(0);
+  const combo = useCombobox<string>({
+    name: "tag",
+    defaultValue: "red",
+    defaultInputValue: "Red",
+  });
+  const formA = useForm({ onSubmit: () => {} });
+  const formB = useForm({
+    onSubmit: (data) => {
+      setSubmitCountB((n) => n + 1);
+      setSubmittedB(serializeFormData(data));
+    },
+  });
+  return (
+    <section>
+      <form id="r15-s1-a" data-r15-s1-form-a="" mix={formA.root()}>
+        <input
+          aria-label="R15 Single Combo"
+          data-r15-s1-input=""
+          mix={combo.input()}
+        />
+      </form>
+      <div mix={combo.popup()}>
+        <div mix={combo.option("red")}>Red</div>
+        <div mix={combo.option("blue")}>Blue</div>
+      </div>
+      <form id="r15-s1-b" data-r15-s1-form-b="" mix={formB.root()}>
+        <span data-r15-s1-form-b-output="">
+          {submitCountB}:{submittedB}
+        </span>
+      </form>
+      {combo.value !== null && (
+        <input
+          data-r15-s1-hidden=""
+          form="r15-s1-b"
+          mix={combo.hiddenInput()}
+        />
+      )}
+    </section>
+  );
+}
+
+function SingleKeyedSelectResetSection() {
+  const [submittedB, setSubmittedB] = useState("");
+  const [submitCountB, setSubmitCountB] = useState(0);
+  const select = useSelect<string>({
+    name: "fruit",
+    defaultValue: "red",
+  });
+  const formA = useForm({ onSubmit: () => {} });
+  const formB = useForm({
+    onSubmit: (data) => {
+      setSubmitCountB((n) => n + 1);
+      setSubmittedB(serializeFormData(data));
+    },
+  });
+  return (
+    <section>
+      <form id="r15-s2-a" data-r15-s2-form-a="" mix={formA.root()} />
+      <form id="r15-s2-b" data-r15-s2-form-b="" mix={formB.root()}>
+        <span data-r15-s2-form-b-output="">
+          {submitCountB}:{submittedB}
+        </span>
+      </form>
+      <button
+        aria-label="R15 Single Select"
+        form="r15-s2-a"
+        data-r15-s2-trigger=""
+        mix={select.trigger()}
+      >
+        Fruit
+      </button>
+      <div mix={select.popup()}>
+        <div data-r15-s2-red="" mix={select.option("red")}>
+          Red
+        </div>
+        <div data-r15-s2-blue="" mix={select.option("blue")}>
+          Blue
+        </div>
+      </div>
+      <input
+        key={select.value ?? "empty"}
+        data-r15-s2-hidden={select.value ?? "empty"}
+        form={select.value === "red" ? "r15-s2-b" : "r15-s2-a"}
+        mix={select.hiddenInput()}
+      />
+    </section>
+  );
+}
+
+function SingleEmptyMovedHiddenResetSection() {
+  const [owner, setOwner] = useState<"a" | "b">("b");
+  const [submittedB, setSubmittedB] = useState("");
+  const [submitCountB, setSubmitCountB] = useState(0);
+  const combo = useCombobox<string>({
+    name: "tag",
+    defaultValue: "red",
+    defaultInputValue: "Red",
+  });
+  const formA = useForm({ onSubmit: () => {} });
+  const formB = useForm({
+    onSubmit: (data) => {
+      setSubmitCountB((n) => n + 1);
+      setSubmittedB(serializeFormData(data));
+    },
+  });
+  return (
+    <section>
+      <form id="r15-s3-a" data-r15-s3-form-a="" mix={formA.root()}>
+        <input
+          aria-label="R15 Moved Empty Combo"
+          data-r15-s3-input=""
+          mix={combo.input()}
+        />
+      </form>
+      <div mix={combo.popup()}>
+        <div mix={combo.option("red")}>Red</div>
+      </div>
+      <form id="r15-s3-b" data-r15-s3-form-b="" mix={formB.root()}>
+        <input
+          aria-label="R15 Note B"
+          data-r15-s3-form-b-input=""
+          name="note"
+          defaultValue="before"
+        />
+        <button
+          type="submit"
+          data-r15-s3-form-b-submit=""
+          name="intent"
+          value="save"
+        >
+          Send R15 B
+        </button>
+        <span data-r15-s3-form-b-output="">
+          {submitCountB}:{submittedB}
+        </span>
+      </form>
+      <input
+        data-r15-s3-hidden=""
+        form={owner === "b" ? "r15-s3-b" : "r15-s3-a"}
+        mix={combo.hiddenInput()}
+      />
+      <button
+        type="button"
+        data-r15-s3-move-a=""
+        mix={on("click", () => setOwner("a"))}
+      >
+        Move R15 Hidden A
+      </button>
+      <button
+        type="button"
+        data-r15-s3-move-b=""
+        mix={on("click", () => setOwner("b"))}
+      >
+        Move R15 Hidden B
+      </button>
+    </section>
+  );
+}
+
 function Example() {
   const [result, setResult] = useState("");
   const count = useNumberField({
@@ -1703,6 +1865,9 @@ function Example() {
       <KeyedHiddenMoveResetSection mode="non-default" />
       <NonDefaultPartialRemoveResetSection />
       <IndexKeyedDefaultReuseResetSection />
+      <SingleConditionalComboResetSection />
+      <SingleKeyedSelectResetSection />
+      <SingleEmptyMovedHiddenResetSection />
     </>
   );
 }

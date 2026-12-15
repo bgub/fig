@@ -1967,3 +1967,146 @@ test("key={index} hidden input reuse after removing a default item keeps Form B 
   await expect(outputB).toHaveText("1:fruit=red&tag=red");
   expect(errors()).toEqual([]);
 });
+
+test("single Combobox conditional hidden input on Form B stays retained after typing to clear", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const input = page.locator("[data-r15-s1-input]");
+  const outputB = page.locator("[data-r15-s1-form-b-output]");
+
+  await expect(page.locator("[data-r15-s1-hidden]")).toHaveAttribute(
+    "form",
+    "r15-s1-b",
+  );
+  await input.click();
+  await input.fill("");
+  await expect(page.locator("[data-r15-s1-hidden]")).toHaveCount(0);
+
+  await page.evaluate(() => {
+    const formA = document.querySelector<HTMLFormElement>(
+      "[data-r15-s1-form-a]",
+    )!;
+    const formB = document.querySelector<HTMLFormElement>(
+      "[data-r15-s1-form-b]",
+    )!;
+    formA.reset();
+    formB.requestSubmit();
+  });
+  await expect(outputB).toHaveText("1:tag=red");
+  expect(errors()).toEqual([]);
+});
+
+test("single Select keyed hidden input switching owners retains Form B across Form A reset", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const outputB = page.locator("[data-r15-s2-form-b-output]");
+
+  await expect(page.locator('[data-r15-s2-hidden="red"]')).toHaveAttribute(
+    "form",
+    "r15-s2-b",
+  );
+  await page.locator("[data-r15-s2-trigger]").click();
+  await page.locator("[data-r15-s2-blue]").click();
+  await expect(page.locator('[data-r15-s2-hidden="blue"]')).toHaveAttribute(
+    "form",
+    "r15-s2-a",
+  );
+
+  await page.evaluate(() => {
+    const formA = document.querySelector<HTMLFormElement>(
+      "[data-r15-s2-form-a]",
+    )!;
+    const formB = document.querySelector<HTMLFormElement>(
+      "[data-r15-s2-form-b]",
+    )!;
+    formA.reset();
+    formB.requestSubmit();
+  });
+  await expect(outputB).toHaveText("1:fruit=red");
+  expect(errors()).toEqual([]);
+});
+
+test("moving an always-mounted empty single Combobox hidden input B to A releases Form B immediately", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const comboInput = page.locator("[data-r15-s3-input]");
+  const outputB = page.locator("[data-r15-s3-form-b-output]");
+
+  await expect(page.locator("[data-r15-s3-hidden]")).toHaveAttribute(
+    "form",
+    "r15-s3-b",
+  );
+  await comboInput.click();
+  await comboInput.fill("");
+  await page.locator("[data-r15-s3-move-a]").click();
+  await expect(page.locator("[data-r15-s3-hidden]")).toHaveAttribute(
+    "form",
+    "r15-s3-a",
+  );
+
+  // 1. Unprevented A.reset(); B.requestSubmit(button); edit B; disable button -> B submits synchronously.
+  await page.evaluate(() => {
+    const formA = document.querySelector<HTMLFormElement>(
+      "[data-r15-s3-form-a]",
+    )!;
+    const formB = document.querySelector<HTMLFormElement>(
+      "[data-r15-s3-form-b]",
+    )!;
+    const inputB = document.querySelector<HTMLInputElement>(
+      "[data-r15-s3-form-b-input]",
+    )!;
+    const buttonB = document.querySelector<HTMLButtonElement>(
+      "[data-r15-s3-form-b-submit]",
+    )!;
+    formA.reset();
+    formB.requestSubmit(buttonB);
+    inputB.value = "after";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  await expect(outputB).toHaveText("1:note=before&intent=save");
+
+  // 2. Repeat flow with prevented A.reset() -> B still submits synchronously.
+  await page.locator("[data-r15-s3-move-b]").click();
+  await expect(page.locator("[data-r15-s3-hidden]")).toHaveAttribute(
+    "form",
+    "r15-s3-b",
+  );
+  await comboInput.click();
+  await comboInput.fill("");
+  await page.locator("[data-r15-s3-move-a]").click();
+  await expect(page.locator("[data-r15-s3-hidden]")).toHaveAttribute(
+    "form",
+    "r15-s3-a",
+  );
+
+  await page.evaluate(() => {
+    const formA = document.querySelector<HTMLFormElement>(
+      "[data-r15-s3-form-a]",
+    )!;
+    const formB = document.querySelector<HTMLFormElement>(
+      "[data-r15-s3-form-b]",
+    )!;
+    const inputB = document.querySelector<HTMLInputElement>(
+      "[data-r15-s3-form-b-input]",
+    )!;
+    const buttonB = document.querySelector<HTMLButtonElement>(
+      "[data-r15-s3-form-b-submit]",
+    )!;
+    inputB.value = "before-prevented";
+    buttonB.disabled = false;
+    formA.addEventListener("reset", (event) => event.preventDefault(), {
+      once: true,
+    });
+    formA.reset();
+    formB.requestSubmit(buttonB);
+    inputB.value = "after-prevented";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  await expect(outputB).toHaveText("2:note=before-prevented&intent=save");
+  expect(errors()).toEqual([]);
+});

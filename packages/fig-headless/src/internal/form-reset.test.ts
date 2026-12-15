@@ -492,6 +492,76 @@ it("createSelectionForm tracks per-default-item owners across non-default remova
   slot0.remove();
 });
 
+it("createSelectionForm tracks single-selection default owners across unmount, non-default switch, and empty move/detach", async () => {
+  const formA = document.createElement("form");
+  const formB = document.createElement("form");
+  formA.id = "sel-r15-a";
+  formB.id = "sel-r15-b";
+  const visible = document.createElement("input");
+  visible.setAttribute("form", "sel-r15-a");
+  document.body.append(formA, formB, visible);
+
+  const onReset = vi.fn();
+  const selectionForm = createSelectionForm(["red"], onReset, () => ["red"]);
+  const lifeVis = new AbortController();
+  const hiddenB = document.createElement("input");
+  hiddenB.setAttribute("form", "sel-r15-b");
+  document.body.append(hiddenB);
+  const lifeHiddenB = new AbortController();
+  selectionForm.bind(visible, lifeVis.signal);
+  selectionForm.bind(hiddenB, lifeHiddenB.signal, true, "red");
+  selectionForm.commit(["red"]);
+
+  // 1. Conditional unmount on clear retains Form B.
+  lifeHiddenB.abort();
+  hiddenB.remove();
+  selectionForm.commit([]);
+  formA.reset();
+  expect(waitFormResets(formA)).not.toBeNull();
+  expect(waitFormResets(formB)).not.toBeNull();
+  await Promise.all([waitFormResets(formA), waitFormResets(formB)]);
+  expect(onReset).toHaveBeenCalledTimes(1);
+
+  // 2. Selecting non-default "blue" on Form A preserves Form B as the owner of default "red".
+  const hiddenA = document.createElement("input");
+  hiddenA.setAttribute("form", "sel-r15-a");
+  document.body.append(hiddenA);
+  const lifeHiddenA = new AbortController();
+  selectionForm.bind(hiddenA, lifeHiddenA.signal, true, "blue");
+  selectionForm.commit(["blue"]);
+  formA.reset();
+  expect(waitFormResets(formA)).not.toBeNull();
+  expect(waitFormResets(formB)).not.toBeNull();
+  await Promise.all([waitFormResets(formA), waitFormResets(formB)]);
+  expect(onReset).toHaveBeenCalledTimes(2);
+
+  // 3. Always-mounted empty single hidden input moving B -> A releases Form B immediately.
+  selectionForm.bind(hiddenA, lifeHiddenA.signal, false, null as never);
+  selectionForm.commit([]);
+  formA.reset();
+  expect(waitFormResets(formA)).not.toBeNull();
+  expect(waitFormResets(formB)).toBeNull();
+  await waitFormResets(formA);
+  expect(onReset).toHaveBeenCalledTimes(3);
+
+  // 4. Re-bind on Form B while default, clear, then detach from all forms -> releases Form B.
+  hiddenA.setAttribute("form", "sel-r15-b");
+  selectionForm.bind(hiddenA, lifeHiddenA.signal, true, "red");
+  selectionForm.commit(["red"]);
+  hiddenA.removeAttribute("form");
+  selectionForm.bind(hiddenA, lifeHiddenA.signal, false, null as never);
+  selectionForm.commit([]);
+  formA.reset();
+  expect(waitFormResets(formA)).not.toBeNull();
+  expect(waitFormResets(formB)).toBeNull();
+  await waitFormResets(formA);
+  expect(onReset).toHaveBeenCalledTimes(4);
+
+  lifeVis.abort();
+  lifeHiddenA.abort();
+  hiddenA.remove();
+});
+
 it("scopes pending resets to related forms so unrelated form resets do not delay independent forms", async () => {
   const formA = document.createElement("form");
   const formB = document.createElement("form");
