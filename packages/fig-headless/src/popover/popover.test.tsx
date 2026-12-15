@@ -422,12 +422,18 @@ it("follows committed naming parts and preserves focus outside on dismissal", as
   expect(document.activeElement).toBe(outside);
 });
 
-it("focuses the panel with no autofocus target and restores the trigger on dismiss", async () => {
+it("leaves focus on the trigger without autofocus and returns it after focus enters", async () => {
   const host = await render(<Example />);
   const trigger = requiredElement(host, "button");
+  const panel = requiredElement(host, '[role="dialog"]');
+  trigger.focus();
   await click(trigger);
-  expect(document.activeElement).toBe(requiredElement(host, '[role="dialog"]'));
+  expect(panel.hidden).toBe(false);
+  expect(document.activeElement).toBe(trigger);
+  await act(() => panel.focus());
+  expect(document.activeElement).toBe(panel);
   await click(trigger);
+  expect(panel.hidden).toBe(true);
   expect(document.activeElement).toBe(trigger);
 });
 

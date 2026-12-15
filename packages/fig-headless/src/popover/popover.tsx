@@ -54,7 +54,7 @@ interface DialogState {
   title: Slot;
   description: Slot;
   sync?: (node: HTMLElement) => void;
-  focused?: HTMLElement | null;
+  panel?: HTMLElement | null;
 }
 
 const dialog = /* @__PURE__ */ createMixin(
@@ -90,15 +90,16 @@ export function usePopover(options: PopoverOptions = {}): PopoverParts {
   useBeforePaint(() => {
     const node = registry.popup();
     if (node) state.sync?.(node);
-    const previous = state.focused;
-    if (open && node && node !== previous) {
-      (node.querySelector<HTMLElement>("[autofocus]") ?? node).focus();
-    } else if (!open && previous) {
+    const previous = state.panel;
+    state.panel = open ? node : null;
+    if (open) {
+      if (node !== previous)
+        node?.querySelector<HTMLElement>("[autofocus]")?.focus();
+    } else if (previous) {
       const { activeElement, body } = previous.ownerDocument;
       if (activeElement === body || containsPopup(previous, activeElement))
         registry.anchor()?.focus();
     }
-    state.focused = open ? node : undefined;
   });
   return {
     open,

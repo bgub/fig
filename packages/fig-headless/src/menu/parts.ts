@@ -1,4 +1,3 @@
-import { transitMoves } from "../internal/transit-moves.ts";
 import { createPartReference } from "../internal/part-reference.ts";
 import {
   createMixin,
@@ -80,21 +79,6 @@ const menuBehavior = /* @__PURE__ */ createMixin(
           state.registry
             .menuItemAt(event.target)
             ?.node.removeAttribute("data-highlighted");
-        }),
-        on("pointermove", (event) => {
-          if (
-            event.pointerType === "touch" ||
-            event.defaultPrevented ||
-            transitMoves.has(event)
-          )
-            return;
-          const item = state.registry.menuItemAt(event.target);
-          if (
-            item &&
-            !item.disabled &&
-            item.node !== item.node.ownerDocument.activeElement
-          )
-            item.node.focus({ preventScroll: true });
         }),
         on("keydown", (event) => {
           if (

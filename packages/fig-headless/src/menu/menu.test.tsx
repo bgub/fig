@@ -580,24 +580,26 @@ it.each([false, true])(
   },
 );
 
-it("tracks pointer focus without activating disabled or touch rows", async () => {
+it("keeps focus and highlight on the keyboard item during pointer movement", async () => {
   const host = await openMenu(await renderMenu({ disabledValue: "remove" }));
   const [first, second, disabled] = items(host);
   for (const [row, pointerType] of [
     [second, "mouse"],
+    [second, "pen"],
     [disabled, "mouse"],
-    [first, "touch"],
+    [second, "touch"],
   ] as const) {
     await act(() =>
       row.dispatchEvent(
         new PointerEvent("pointermove", { pointerType, bubbles: true }),
       ),
     );
-    expect(document.activeElement).toBe(second);
-    expect([...host.querySelectorAll("[data-highlighted]")]).toEqual([second]);
+    expect(document.activeElement).toBe(first);
+    expect([...host.querySelectorAll("[data-highlighted]")]).toEqual([first]);
   }
-  await keydown(second, "ArrowUp");
-  expect(document.activeElement).toBe(first);
+  await keydown(first, "ArrowDown");
+  expect(document.activeElement).toBe(second);
+  expect([...host.querySelectorAll("[data-highlighted]")]).toEqual([second]);
 });
 
 it("uses committed item callbacks, cancellation and the item binding lifetime", async () => {

@@ -189,7 +189,7 @@ test("disabled triggers and roots omit single and multiple values", async ({
   }
 });
 
-test("context movement skips disabled actions and menu hover and activation agree", async ({
+test("context navigation skips disabled actions and hover preserves keyboard focus", async ({
   page,
 }) => {
   await mount(page, "Actions");
@@ -202,16 +202,21 @@ test("context movement skips disabled actions and menu hover and activation agre
   await page.keyboard.press("ArrowUp");
   await expect(page.getByText("Back")).toBeFocused();
   await page.getByText("Reload").hover();
+  await expect(page.getByText("Back")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
   await expect(page.getByText("Reload")).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.locator("output")).toHaveText("reload");
   await page.getByText("Actions").press("ArrowDown");
+  await page.getByText("Pin").hover();
+  await expect(page.getByText("Copy")).toBeFocused();
+  await expect(page.locator("[data-highlighted]")).toHaveText("Copy");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("output")).toHaveText("copy");
+
+  await page.getByText("Actions").press("ArrowDown");
   for (const label of ["Pin", "Sort", "Copy"]) {
-    const row = page.getByText(label, { exact: true });
-    await row.hover();
-    await expect(row).toBeFocused();
-    await expect(page.locator("[data-highlighted]")).toHaveText(label);
-    await page.keyboard.press("Enter");
+    await page.getByText(label, { exact: true }).click();
     await expect(page.locator("output")).toHaveText(label.toLowerCase());
   }
 });
@@ -349,8 +354,13 @@ test("popover labels, autofocus, tab in both directions, dismissal and nested sc
   await expect(dialog).toBeHidden();
   const plain = page.getByRole("button", { name: "Plain" });
   await plain.press("Enter");
-  await expect(page.getByRole("dialog", { name: "Plain" })).toBeFocused();
+  const panel = page.getByRole("dialog", { name: "Plain" });
+  await expect(panel).toBeVisible();
+  await expect(plain).toBeFocused();
+  await panel.focus();
+  await expect(panel).toBeFocused();
   await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
   await expect(plain).toBeFocused();
 });
 
