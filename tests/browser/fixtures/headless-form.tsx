@@ -942,6 +942,85 @@ function IndependentFormsResetSection() {
   );
 }
 
+function ReassignedControlResetSection() {
+  const [owner, setOwner] = useState<"reassigned-a" | "reassigned-b">(
+    "reassigned-b",
+  );
+  const [submittedB, setSubmittedB] = useState("");
+  const [submitCountB, setSubmitCountB] = useState(0);
+  const field = useField();
+  const select = useSelect<string>({ name: "movedFruit", defaultValue: "a" });
+  const combo = useCombobox<string>({
+    name: "movedTag",
+    defaultValue: "red",
+    defaultInputValue: "Red",
+  });
+  const formA = useForm({ onSubmit: () => {} });
+  const formB = useForm({
+    onSubmit: (data) => {
+      setSubmitCountB((n) => n + 1);
+      setSubmittedB(serializeFormData(data));
+    },
+  });
+  return (
+    <section>
+      <form id="reassigned-a" data-reassigned-form-a="" mix={formA.root()} />
+      <form id="reassigned-b" data-reassigned-form-b="" mix={formB.root()}>
+        <input
+          aria-label="Reassigned Note B"
+          data-reassigned-form-b-input=""
+          name="note"
+          defaultValue="before"
+        />
+        <button
+          type="submit"
+          data-reassigned-form-b-submit=""
+          name="intent"
+          value="save"
+        >
+          Send Reassigned B
+        </button>
+        <span data-reassigned-form-b-output="">
+          {submitCountB}:{submittedB}
+        </span>
+      </form>
+      <input
+        aria-label="Moved Field"
+        data-reassigned-field=""
+        form={owner}
+        mix={field.control()}
+      />
+      <button
+        aria-label="Moved Select"
+        data-reassigned-select=""
+        form={owner}
+        mix={select.trigger()}
+      >
+        Moved Fruit
+      </button>
+      <div mix={select.popup()}>
+        <div mix={select.option("a")}>Alpha</div>
+      </div>
+      <input
+        aria-label="Moved Combo"
+        data-reassigned-combo=""
+        form={owner}
+        mix={combo.input()}
+      />
+      <div mix={combo.popup()}>
+        <div mix={combo.option("red")}>Red</div>
+      </div>
+      <button
+        type="button"
+        data-reassigned-move=""
+        mix={on("click", () => setOwner("reassigned-a"))}
+      >
+        Move To A
+      </button>
+    </section>
+  );
+}
+
 function Example() {
   const [result, setResult] = useState("");
   const count = useNumberField({
@@ -1069,6 +1148,7 @@ function Example() {
       <ComboFieldOnChangeSection mode="uncontrolled" />
       <ComboFieldOnChangeSection mode="controlled" />
       <IndependentFormsResetSection />
+      <ReassignedControlResetSection />
     </>
   );
 }

@@ -3007,3 +3007,129 @@ it("does not delay an independent form submission when an unrelated form resets"
     "note=before-prevented&intent=save",
   ]);
 });
+
+it("releases former form owner immediately when Field or selection trigger is reassigned from form B to form A", async () => {
+  const submissionsB: string[] = [];
+
+  function Example({
+    owner,
+  }: {
+    owner: "reassigned-a" | "reassigned-b";
+  }): FigNode {
+    const field = useField();
+    const select = useSelect<string>({ name: "fruit", defaultValue: "apple" });
+    const combo = useCombobox<string>({
+      name: "tag",
+      defaultValue: "red",
+      defaultInputValue: "Red",
+    });
+    const formA = useForm({ onSubmit: vi.fn() });
+    const formB = useForm({
+      onSubmit: (data) => {
+        submissionsB.push(
+          new URLSearchParams(
+            [...data].map(([key, value]) => [
+              key,
+              typeof value === "string" ? value : value.name,
+            ]),
+          ).toString(),
+        );
+      },
+    });
+    return (
+      <div>
+        <form id="reassigned-a" data-reassigned-a="" mix={formA.root()} />
+        <form id="reassigned-b" data-reassigned-b="" mix={formB.root()}>
+          <input
+            aria-label="Note B"
+            data-reassigned-b-input=""
+            name="note"
+            defaultValue="before"
+          />
+          <button
+            type="submit"
+            data-reassigned-b-submit=""
+            name="intent"
+            value="save"
+          >
+            Save B
+          </button>
+        </form>
+        <input aria-label="Moved Field" form={owner} mix={field.control()} />
+        <button aria-label="Moved Select" form={owner} mix={select.trigger()}>
+          Fruit
+        </button>
+        <div mix={select.popup()}>
+          <div mix={select.option("apple")}>Apple</div>
+        </div>
+        <input aria-label="Moved Combo" form={owner} mix={combo.input()} />
+        <div mix={combo.popup()}>
+          <div mix={combo.option("red")}>Red</div>
+        </div>
+      </div>
+    );
+  }
+
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    container.remove();
+  });
+  await act(() => root.render(<Example owner="reassigned-b" />));
+  await act(() => root.render(<Example owner="reassigned-a" />));
+
+  const formA = container.querySelector<HTMLFormElement>(
+    "[data-reassigned-a]",
+  )!;
+  const formB = container.querySelector<HTMLFormElement>(
+    "[data-reassigned-b]",
+  )!;
+  const inputB = container.querySelector<HTMLInputElement>(
+    "[data-reassigned-b-input]",
+  )!;
+  const buttonB = container.querySelector<HTMLButtonElement>(
+    "[data-reassigned-b-submit]",
+  )!;
+
+  // 1. Unprevented A.reset() followed synchronously by B submit, then edit B + disable submitter.
+  await act(() => {
+    formA.reset();
+    formB.dispatchEvent(
+      new SubmitEvent("submit", {
+        bubbles: true,
+        cancelable: true,
+        submitter: buttonB,
+      }),
+    );
+    inputB.value = "after";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  expect(submissionsB).toEqual(["note=before&intent=save"]);
+
+  // 2. Prevented A.reset() followed synchronously by B submit, then edit B + disable submitter.
+  inputB.value = "before-prevented";
+  buttonB.disabled = false;
+  await act(() => {
+    formA.addEventListener("reset", (event) => event.preventDefault(), {
+      once: true,
+    });
+    formA.reset();
+    formB.dispatchEvent(
+      new SubmitEvent("submit", {
+        bubbles: true,
+        cancelable: true,
+        submitter: buttonB,
+      }),
+    );
+    inputB.value = "after-prevented";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  expect(submissionsB).toEqual([
+    "note=before&intent=save",
+    "note=before-prevented&intent=save",
+  ]);
+});

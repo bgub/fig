@@ -1481,3 +1481,78 @@ test("unrelated form reset does not delay an independent form submission or drop
   await expect(outputB).toHaveText("2:note=before-prevented&intent=save");
   expect(errors()).toEqual([]);
 });
+
+test("reassigned Field and selection triggers release former form owner immediately", async ({
+  page,
+}) => {
+  const errors = collectBrowserErrors(page);
+  const outputB = page.locator("[data-reassigned-form-b-output]");
+
+  await expect(page.locator("[data-reassigned-field]")).toHaveAttribute(
+    "form",
+    "reassigned-b",
+  );
+  await page.locator("[data-reassigned-move]").click();
+  await expect(page.locator("[data-reassigned-field]")).toHaveAttribute(
+    "form",
+    "reassigned-a",
+  );
+  await expect(page.locator("[data-reassigned-select]")).toHaveAttribute(
+    "form",
+    "reassigned-a",
+  );
+  await expect(page.locator("[data-reassigned-combo]")).toHaveAttribute(
+    "form",
+    "reassigned-a",
+  );
+
+  // 1. Unprevented A.reset() followed synchronously by B.requestSubmit(button), then edit B + disable button.
+  await page.evaluate(() => {
+    const formA = document.querySelector<HTMLFormElement>(
+      "[data-reassigned-form-a]",
+    )!;
+    const formB = document.querySelector<HTMLFormElement>(
+      "[data-reassigned-form-b]",
+    )!;
+    const inputB = document.querySelector<HTMLInputElement>(
+      "[data-reassigned-form-b-input]",
+    )!;
+    const buttonB = document.querySelector<HTMLButtonElement>(
+      "[data-reassigned-form-b-submit]",
+    )!;
+    formA.reset();
+    formB.requestSubmit(buttonB);
+    inputB.value = "after";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  await expect(outputB).toHaveText("1:note=before&intent=save");
+
+  // 2. Prevented A.reset() followed synchronously by B.requestSubmit(button), then edit B + disable button.
+  await page.evaluate(() => {
+    const formA = document.querySelector<HTMLFormElement>(
+      "[data-reassigned-form-a]",
+    )!;
+    const formB = document.querySelector<HTMLFormElement>(
+      "[data-reassigned-form-b]",
+    )!;
+    const inputB = document.querySelector<HTMLInputElement>(
+      "[data-reassigned-form-b-input]",
+    )!;
+    const buttonB = document.querySelector<HTMLButtonElement>(
+      "[data-reassigned-form-b-submit]",
+    )!;
+    inputB.value = "before-prevented";
+    buttonB.disabled = false;
+    formA.addEventListener("reset", (event) => event.preventDefault(), {
+      once: true,
+    });
+    formA.reset();
+    formB.requestSubmit(buttonB);
+    inputB.value = "after-prevented";
+    inputB.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    buttonB.disabled = true;
+  });
+  await expect(outputB).toHaveText("2:note=before-prevented&intent=save");
+  expect(errors()).toEqual([]);
+});

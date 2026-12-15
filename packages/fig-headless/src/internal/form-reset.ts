@@ -10,109 +10,100 @@ export function waitFormResets(form: HTMLFormElement): Promise<void> | null {
   return pending?.size ? Promise.all(pending).then(() => {}) : null;
 }
 
+export function ownerForm(node: HTMLElement): HTMLFormElement | null {
+  return "form" in node
+    ? (node as HTMLInputElement).form
+    : node.closest("form");
+}
+
 /** Listens once per form, following committed host/form ownership. */
 export function createFormReset(
   onReset: (form: HTMLFormElement) => void,
   onSchedule?: () => () => boolean,
+  retain?: boolean,
 ) {
-  const forms = new Map<HTMLFormElement, [AbortController, number] | null>();
+  const forms = new Map<HTMLFormElement, AbortController | null>();
   const inputs = new Map<
     HTMLElement,
-    [HTMLFormElement, AbortSignal, () => void]
+    [HTMLFormElement, AbortSignal, (reassigned?: boolean | Event) => void]
   >();
-  const flushers = new Set<(sync: boolean) => boolean>();
+  const flushers = new Set<(sync?: boolean) => boolean>();
 
   function bind(node: HTMLElement, signal: AbortSignal): void {
     const previous = inputs.get(node);
-    const form =
-      "form" in node ? (node as HTMLInputElement).form : node.closest("form");
+    const form = ownerForm(node);
     if (previous?.[1] === signal && previous[0] === form) return;
-    previous?.[2]();
+    previous?.[2](true);
     if (!form) return;
-    let current = forms.get(form);
-    if (!current) {
-      const controller = new AbortController();
-      current = [controller, 0];
-      forms.set(form, current);
+    let controller = forms.get(form);
+    if (!controller) {
+      forms.set(form, (controller = new AbortController()));
       form.addEventListener(
         "reset",
         (event) => {
           if (event.target !== event.currentTarget) return;
           const allow = onSchedule?.();
-          let done: (() => void) | undefined;
+          let done!: () => void;
           let timer: ReturnType<typeof setTimeout> | undefined;
           const pending = new Promise<void>((resolve) => {
             done = resolve;
           });
-          const owners: HTMLFormElement[] = [];
+          const owners: Set<Promise<void>>[] = [];
           for (const [owner, active] of forms) {
             if (active || owner.isConnected) {
-              owners.push(owner);
-              pendingResets.set(
-                owner,
-                (pendingResets.get(owner) ?? new Set()).add(pending),
-              );
+              let set = pendingResets.get(owner);
+              if (!set) pendingResets.set(owner, (set = new Set()));
+              owners.push(set.add(pending));
             } else forms.delete(owner);
           }
-          const finish = (sync = true): boolean => {
-            if (!done) return false;
-            const resolve = done;
-            done = undefined;
+          const finish = (sync?: boolean): boolean => {
+            if (!flushers.delete(flushOne)) return false;
             clearTimeout(timer);
-            for (const owner of owners)
-              pendingResets.get(owner)?.delete(pending);
-            flushers.delete(flushOne);
+            for (const set of owners) set.delete(pending);
             try {
               if (
                 forms.get(form) &&
                 !event.defaultPrevented &&
                 allow?.() !== false
               ) {
-                if (sync) flushSync(() => onReset(form));
+                if (sync !== false) flushSync(() => onReset(form));
                 else onReset(form);
                 return true;
               }
               return false;
             } finally {
-              resolve();
+              done();
             }
           };
-          const flushOne = (sync: boolean): boolean =>
+          const flushOne = (sync?: boolean): boolean =>
             (!forms.get(form) || !event.eventPhase) && finish(sync);
           flushers.add(flushOne);
           // The platform resets native values after dispatch. Cancellation is
           // final only then; during UI clicks microtasks flush mid-dispatch
           // while eventPhase is non-zero, so defer to a macrotask then.
           queueMicrotask(() => {
-            if (forms.get(form) && event.eventPhase)
-              timer = setTimeout(finish, 0);
+            if (forms.get(form) && event.eventPhase) timer = setTimeout(finish);
             else finish();
           });
         },
         { capture: true, signal: controller.signal },
       );
     }
-    current[1]++;
-    const release = () => {
-      if (inputs.get(node) !== entry) return;
+    const release = (reassigned?: boolean | Event) => {
       inputs.delete(node);
       signal.removeEventListener("abort", release);
-      if (--current[1]) return;
-      current[0].abort();
-      forms.set(form, null);
+      for (const [, [owner]] of inputs) if (owner === form) return;
+      controller.abort();
+      if (retain && reassigned !== true) forms.set(form, null);
+      else forms.delete(form);
       if (flushers.size) queueMicrotask(flush);
     };
-    const entry: [HTMLFormElement, AbortSignal, () => void] = [
-      form,
-      signal,
-      release,
-    ];
-    inputs.set(node, entry);
-    signal.addEventListener("abort", release, { once: true });
+    inputs.set(node, [form, signal, release]);
+    signal.addEventListener("abort", release);
   }
-  function flush(sync = true): boolean {
+  function flush(sync?: boolean): boolean {
     let ran = false;
-    for (const run of new Set(flushers)) ran = run(sync) || ran;
+    for (const run of [...flushers]) ran = run(sync) || ran;
     return ran;
   }
   return { bind, flush };

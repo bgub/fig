@@ -1,15 +1,9 @@
 import { useMemo } from "@bgub/fig";
 import type { ChangeDetails } from "./changes.ts";
 import { useControllableValue } from "./controllable-value.ts";
-import { createFormReset } from "./form-reset.ts";
+import { createFormReset, ownerForm } from "./form-reset.ts";
 import { FORM_CHANGE_EVENT } from "./form-change.ts";
 import { onAbort, sameValue } from "./parts.ts";
-
-function ownerForm(node: HTMLElement): HTMLFormElement | null {
-  return "form" in node
-    ? (node as HTMLInputElement).form
-    : node.closest("form");
-}
 
 export function createSelectionForm<Value>(
   initial: readonly Value[],
@@ -31,6 +25,7 @@ export function createSelectionForm<Value>(
       const token = editToken;
       return () => editToken === token;
     },
+    true,
   );
   const nodes = new Map<HTMLElement, [AbortSignal, HTMLFormElement | null]>();
   function bind(node: HTMLElement, signal: AbortSignal) {

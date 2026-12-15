@@ -206,16 +206,18 @@ it("flushes settled resets synchronously while honoring preventDefault and mid-d
   lifetime.abort();
 });
 
-it("passes the resetting form element to onReset across multiple form owners", async () => {
+it("retains disconnected hidden-input owners only when retain is enabled, while reassignment releases immediately", async () => {
   const formA = document.createElement("form");
   const formB = document.createElement("form");
+  formA.id = "retain-a";
+  formB.id = "retain-b";
   const inputA = document.createElement("input");
   const inputB = document.createElement("input");
   formA.append(inputA);
   formB.append(inputB);
   document.body.append(formA, formB);
   const reset = vi.fn();
-  const registry = createFormReset(reset);
+  const registry = createFormReset(reset, undefined, true);
   const lifetimeA = new AbortController();
   const lifetimeB = new AbortController();
   registry.bind(inputA, lifetimeA.signal);
@@ -232,7 +234,7 @@ it("passes the resetting form element to onReset across multiple form owners", a
   expect(waitFormResets(formA)).toBeNull();
   expect(waitFormResets(formB)).toBeNull();
 
-  // Even after Form B's input unmounts, connected Form B still awaits Form A's reset.
+  // When retain=true, unmounting Form B's input keeps connected Form B awaiting Form A's reset.
   lifetimeB.abort();
   inputB.remove();
   formA.reset();
@@ -254,11 +256,14 @@ it("passes the resetting form element to onReset across multiple form owners", a
   expect(reset).toHaveBeenCalledTimes(3);
   expect(waitFormResets(formA)).toBeNull();
 
-  // Re-attach Form B and re-bind to confirm Form B's own reset works.
+  // Re-attach Form B and re-bind to confirm Form B's own reset works,
+  // then reassigning the bound node from Form B to Form A releases Form B immediately.
   document.body.append(formB);
-  formB.append(inputB);
+  const reassigned = document.createElement("input");
+  document.body.append(reassigned);
+  reassigned.setAttribute("form", "retain-b");
   const lifetimeB2 = new AbortController();
-  registry.bind(inputB, lifetimeB2.signal);
+  registry.bind(reassigned, lifetimeB2.signal);
   formB.reset();
   const pendingFromB = waitFormResets(formB);
   expect(pendingFromB).not.toBeNull();
@@ -266,8 +271,55 @@ it("passes the resetting form element to onReset across multiple form owners", a
   expect(reset).toHaveBeenCalledTimes(4);
   expect(reset).toHaveBeenLastCalledWith(formB);
   expect(waitFormResets(formB)).toBeNull();
+
+  reassigned.setAttribute("form", "retain-a");
+  registry.bind(reassigned, lifetimeB2.signal);
+  formA.reset();
+  expect(waitFormResets(formA)).not.toBeNull();
+  expect(waitFormResets(formB)).toBeNull();
+  await waitFormResets(formA);
+  expect(reset).toHaveBeenCalledTimes(5);
+  expect(waitFormResets(formA)).toBeNull();
   lifetimeA.abort();
   lifetimeB2.abort();
+});
+
+it("releases former form owners immediately by default on both reassignment and unmount", async () => {
+  const formA = document.createElement("form");
+  const formB = document.createElement("form");
+  formA.id = "default-a";
+  formB.id = "default-b";
+  const input = document.createElement("input");
+  document.body.append(formA, formB, input);
+  input.setAttribute("form", "default-b");
+  const reset = vi.fn();
+  const registry = createFormReset(reset);
+  const lifetime = new AbortController();
+  registry.bind(input, lifetime.signal);
+
+  // Reassigning from formB to formA releases formB immediately.
+  input.setAttribute("form", "default-a");
+  registry.bind(input, lifetime.signal);
+  formA.reset();
+  expect(waitFormResets(formA)).not.toBeNull();
+  expect(waitFormResets(formB)).toBeNull();
+  await waitFormResets(formA);
+  expect(reset).toHaveBeenCalledTimes(1);
+  expect(reset).toHaveBeenLastCalledWith(formA);
+
+  // Unmounting from formB when retain=false also releases formB immediately.
+  const inputB = document.createElement("input");
+  formB.append(inputB);
+  const lifeB = new AbortController();
+  registry.bind(inputB, lifeB.signal);
+  lifeB.abort();
+  inputB.remove();
+  formA.reset();
+  expect(waitFormResets(formA)).not.toBeNull();
+  expect(waitFormResets(formB)).toBeNull();
+  await waitFormResets(formA);
+  expect(reset).toHaveBeenCalledTimes(2);
+  lifetime.abort();
 });
 
 it("scopes pending resets to related forms so unrelated form resets do not delay independent forms", async () => {
