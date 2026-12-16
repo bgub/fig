@@ -80,6 +80,73 @@ describe("useOptimistic", () => {
     flushSync(() => root.unmount());
   });
 
+  it.each(["transition", "useTransition"] as const)(
+    "keeps a nested optimistic update until the enclosing %s commits",
+    async (owner) => {
+      const save = deferred<void>();
+      const runSave = box<() => void>();
+      const renders: string[] = [];
+
+      function App() {
+        const [committed, setCommitted] = useState("initial");
+        const [value, setOptimistic] = useOptimistic(committed);
+        const [, start] = useTransition();
+        const run: StartTransition =
+          owner === "transition" ? transition : start;
+        runSave.current = () => {
+          run(async (_signal, update) => {
+            transition(() => setOptimistic("opt"));
+            await save.promise;
+            update(() => setCommitted("final"));
+          });
+        };
+        renders.push(value);
+        return createElement("main", null, value);
+      }
+
+      const container = new FakeElement("root");
+      const root = createRoot(container as unknown as Element);
+      flushSync(() => root.render(createElement(App, null)));
+      renders.length = 0;
+      requireValue(runSave)();
+      await waitForHostTurns();
+      expect(container.textContent).toBe("opt");
+
+      save.resolve();
+      await waitForHostTurns();
+      expect(container.textContent).toBe("final");
+      expect(renders).not.toContain("initial");
+      flushSync(() => root.unmount());
+    },
+  );
+
+  it("keeps the enclosing scope alive for a returned async transition", async () => {
+    const setter = box<StateSetter<string>>();
+    function App() {
+      const [value, setOptimistic] = useOptimistic("base");
+      setter.current = setOptimistic;
+      return createElement("main", null, value);
+    }
+
+    const container = new FakeElement("root");
+    const root = createRoot(container as unknown as Element);
+    flushSync(() => root.render(createElement(App, null)));
+    const save = deferred<void>();
+    const result = transition(() =>
+      transition(async () => {
+        requireValue(setter)("saving");
+        await save.promise;
+      }),
+    );
+    await waitForHostTurns();
+    expect(container.textContent).toBe("saving");
+    save.reject(new Error("offline"));
+    await expect(result).rejects.toThrow("offline");
+    await waitForHostTurns();
+    expect(container.textContent).toBe("base");
+    flushSync(() => root.unmount());
+  });
+
   it("reverts automatically when a transition settles without updating committed state", async () => {
     const save = deferred<void>();
     const runSave = box<() => void>();
@@ -213,7 +280,7 @@ describe("useOptimistic", () => {
     flushSync(() => root.unmount());
   });
 
-  it("drops the superseded run's optimistic updater immediately when a newer run starts", async () => {
+  it("drops a nested optimistic updater immediately when a newer action supersedes its owner", async () => {
     const first = deferred<string>();
     const second = deferred<string>();
     const submit = box<(item: string) => void>();
@@ -221,7 +288,7 @@ describe("useOptimistic", () => {
     function App() {
       const [items, run, isPending] = useActionState(
         async (previous: string[], item: string, _signal: AbortSignal) => {
-          setOptimistic((list) => [...list, `${item}*`]);
+          transition(() => setOptimistic((list) => [...list, `${item}*`]));
           const created = await (item === "one"
             ? first.promise
             : second.promise);
@@ -591,8 +658,11 @@ describe("useOptimistic", () => {
     const outside = () => requireValue(setOptimisticRef)("bad");
     const message =
       "Optimistic state updates must occur inside a transition or action.";
-    if (__FIG_DEV__) expect(outside).toThrow(message);
-    else expect(outside).not.toThrow();
+    const insideFlushSync = () => transition(() => flushSync(outside));
+    for (const call of [outside, insideFlushSync]) {
+      if (__FIG_DEV__) expect(call).toThrow(message);
+      else expect(call).not.toThrow();
+    }
     await waitForHostTurns();
     expect(container.textContent).toBe("ok");
 

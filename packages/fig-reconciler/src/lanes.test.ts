@@ -110,18 +110,20 @@ describe("lanes", () => {
     expect(claimNextRetryLane()).toBe(first);
   });
 
-  it("tracks scoped transition priority", () => {
+  it("shares the enclosing transition scope but gives each callback its own signal", () => {
     runWithTransition((signal) => {
       const lane = requestUpdateLane();
       const outer = currentTransitionScope;
       expect(includesSomeLane(TransitionLanes, lane)).toBe(true);
       expect(outer?.signal).toBe(signal);
 
-      runWithTransition((innerSignal) => {
+      const innerSignal = runWithTransition((inner) => {
         expect(requestUpdateLane()).toBe(lane);
-        expect(currentTransitionScope?.signal).toBe(innerSignal);
-        expect(currentTransitionScope).not.toBe(outer);
+        expect(currentTransitionScope).toBe(outer);
+        return inner;
       });
+      expect(innerSignal.aborted).toBe(true);
+      expect(signal.aborted).toBe(false);
       expect(currentTransitionScope).toBe(outer);
       runWithPriority(SyncLane, () => {
         expect(currentTransitionScope).toBeNull();
@@ -131,6 +133,22 @@ describe("lanes", () => {
 
     expect(requestUpdateLane()).toBe(DefaultLane);
     expect(currentTransitionScope).toBeNull();
+  });
+
+  it("does not inherit an already aborted transition scope", () => {
+    const controller = new AbortController();
+    runWithTransitionLane(
+      TransitionLane1,
+      () => {
+        controller.abort();
+        runWithTransition((signal) => {
+          expect(currentTransitionScope?.signal).toBe(signal);
+          expect(signal.aborted).toBe(false);
+        });
+      },
+      undefined,
+      controller,
+    );
   });
 
   it("batches retry lanes together while keeping deferred lane distinct", () => {

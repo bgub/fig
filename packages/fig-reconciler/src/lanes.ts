@@ -402,7 +402,12 @@ export function runWithTransitionLane<T>(
   options?: TransitionOptions,
   controller = new AbortController(),
   onSettle?: TransitionSettlement,
-  scope = createTransitionScope(lane, controller),
+  // Nested transition() calls own their callback signals, but optimistic
+  // updates belong to the enclosing run. Hook starters pass their own scope.
+  scope = currentTransitionScope?.lane === lane &&
+  !currentTransitionScope.signal.aborted
+    ? currentTransitionScope
+    : createTransitionScope(lane, controller),
 ): T {
   if (!controller.signal.aborted) {
     const release = transitionOptionsHooks.retain?.(lane, options);

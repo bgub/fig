@@ -645,7 +645,7 @@ interface MemoState<T> {
 // and clear its ownership, which retires the run — retired settlements are
 // fully inert (no pending decrement, rejections swallowed).
 interface RunInstance {
-  scope?: ActiveTransitionScope;
+  scope: ActiveTransitionScope | null;
   controller: AbortController | null;
   live: boolean;
 }
@@ -2980,7 +2980,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function updateTransitionHook(): [boolean, StartTransition] {
     const hook = updateQueuedHook<TransitionState>(TransitionHook, () => ({
-      instance: { controller: null, live: false },
+      instance: { controller: null, live: false, scope: null },
       pending: 0,
       start: null,
     }));
@@ -3071,7 +3071,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       const previous = instance.controller;
       // Publish ownership and its pending slot before abort listeners can
       // start a newer run. A reentrant start must supersede this invocation.
-      if (instance.scope) instance.scope.cancelled = true;
+      if (instance.scope !== null) instance.scope.cancelled = true;
       instance.scope = scope;
       instance.controller = controller;
       if (previous !== null)
@@ -3087,7 +3087,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     ): void => {
       if (instance.controller !== controller) return;
       instance.controller = null;
-      instance.scope = undefined;
+      instance.scope = null;
       settled(lane, value, failed, asynchronous);
     };
 
@@ -3193,6 +3193,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   function createStableEventInstance(): StableEventInstance {
     const instance: StableEventInstance = {
       controller: null,
+      scope: null,
       handler: null,
       live: false,
       stable: (...args) => {
@@ -3407,6 +3408,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     const previousEffect = oldHook?.memoizedState ?? null;
     const instance: EffectInstance = previousEffect?.instance ?? {
       controller: null,
+      scope: null,
       live: false,
       pending: null,
     };
@@ -6059,6 +6061,17 @@ export function createRenderer<Container, Instance, TextInstance>(
             continue;
           }
 
+          if (hook.kind === OptimisticHook) {
+            const { queue } = hook as OptimisticHookNode;
+            if ((queue.listeners !== null) !== visible) {
+              throw new Error(
+                "Fig internal parity error: an optimistic hook was not " +
+                  "published by the commit index.",
+              );
+            }
+            continue;
+          }
+
           if (hook.kind === TransitionHook) {
             if (
               (hook.memoizedState as TransitionState).instance.live !== visible
@@ -6613,9 +6626,9 @@ function retireRun(instance: RunInstance): boolean {
   const controller = instance.controller;
   if (controller === null) return false;
   instance.controller = null;
-  if (instance.scope) {
+  if (instance.scope !== null) {
     instance.scope.cancelled = true;
-    instance.scope = undefined;
+    instance.scope = null;
   }
   controller.abort();
   return true;
@@ -6630,6 +6643,7 @@ function createActionState<S, Args extends unknown[]>(
     instance: {
       action,
       controller: null,
+      scope: null,
       live: false,
       runner: null,
       value,
