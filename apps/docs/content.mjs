@@ -5,6 +5,8 @@ import highlight from "highlight.js";
 import Slugger from "github-slugger";
 
 const read = (file) => readFileSync(file, "utf8");
+const site = "https://fig.bgub.dev";
+const skill = "https://github.com/bgub/fig/blob/main/skills/fig/SKILL.md";
 const root = resolve(import.meta.dirname, "../..");
 const guides = [
   "1-intro-to-fig",
@@ -14,6 +16,7 @@ const guides = [
   "5-data",
   "6-payload",
   "7-assets",
+  "one-route-migration",
   "faq",
 ];
 // Only publish explicitly listed documents. Library references keep their
@@ -73,6 +76,7 @@ addDocs("concepts", [
 for (const [slug, library, references] of [
   ["tanstack-start", "Fig TanStack Start", ["tanstack-start"]],
   ["tanstack-router", "Fig TanStack Router", ["tanstack-router"]],
+  ["tanstack-db", "Fig TanStack DB", []],
   ["headless", "Fig Headless", ["widgets"]],
   ["dom", "Fig DOM", ["jsx", "mixins", "events", "hydration"]],
   [
@@ -108,17 +112,10 @@ for (const [slug, library, references] of [
 }
 
 const router = resolve(root, "apps/demo-tanstack-start/src/router.tsx");
-const workspace = resolve(root, "pnpm-workspace.yaml");
 
-export const inputs = [readme, router, workspace, ...sources.keys()];
+export const inputs = [readme, router, ...sources.keys()];
 function startSource() {
-  const version = read(workspace).match(
-    /"@tanstack\/router-core": ([\d.]+)/,
-  )?.[1];
-  if (!version) throw Error("Missing TanStack Router Core catalog version");
-  return read(start)
-    .replace("{{routerVersion}}", version)
-    .replace("{{router}}", read(router).trim());
+  return read(start).replace("{{router}}", read(router).trim());
 }
 const md = new MarkdownIt({
   highlight(code, lang) {
@@ -182,7 +179,11 @@ export function generate() {
         const href = child.attrGet("href");
         const repo = "https://github.com/bgub/fig/blob/main/";
         const [path, hash] = href.split("#");
-        if (path.startsWith("https://") && !path.startsWith(repo)) continue;
+        if (
+          path === skill ||
+          (path.startsWith("https://") && !path.startsWith(repo))
+        )
+          continue;
         const target = path.startsWith(repo)
           ? resolve(root, path.slice(repo.length))
           : path
@@ -240,7 +241,15 @@ export function generate() {
             .children.map((token) => token.content)
             .join("")
         : undefined;
-    index.push({ ...page, title, description, headings, path, markdownPath });
+    index.push({
+      ...page,
+      title,
+      description,
+      headings,
+      path,
+      markdownPath,
+      canonical: site + path,
+    });
     if (file === start) save("start", { prompt: prompt[1], html });
     else save("articles/" + page.file, html);
   }
@@ -249,6 +258,15 @@ export function generate() {
       throw Error("Missing #" + hash + " in " + target + " from " + file);
   save("pages", index);
   documents["/llms.txt"] = agentIndex(index);
+  documents["/robots.txt"] =
+    `User-agent: *\nAllow: /\n\nSitemap: ${site}/sitemap.xml\n`;
+  documents["/sitemap.xml"] = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    ...index.map(({ canonical }) => `  <url><loc>${canonical}</loc></url>`),
+    "</urlset>",
+    "",
+  ].join("\n");
   save("agent/documents", documents);
 }
 
@@ -262,6 +280,8 @@ function agentIndex(pages) {
     "",
     "- [What is Fig?]({{origin}}/index.md) — Familiar components, native events, effect lifetimes, data, payload, and asset resources.",
     "- [Getting started]({{origin}}/getting-started.md) — Copy the agent prompt or follow the complete Vite, TypeScript, router, and first route setup.",
+    `- [Fig agent skill](${skill}) — Install with \`npx skills add bgub/fig\` for React differences, bind lifetimes, and route loaders.`,
+    "- [fig-cn](https://fig-cn.bgub.dev) — Install styled Fig components built on Fig Headless.",
   ];
   const groups = new Map();
   for (const page of pages) {
@@ -280,6 +300,10 @@ function agentIndex(pages) {
       "Set up the Vite plugin, document shell, server functions, and Payload routes.",
     "fig-tanstack-router":
       "Generate file routes and connect navigation and loaders to Fig’s data store.",
+    "one-route-migration":
+      "Ask before editing, migrate one React route, check hydration and interactions, then verify rollback.",
+    "fig-tanstack-db":
+      "Use @bgub/fig-tanstack-db for collections and live queries with Fig data resources.",
     "fig-headless":
       "Build accessible, unstyled widgets with hooks and host mixins.",
     "fig-dom":

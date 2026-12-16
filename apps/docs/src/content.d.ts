@@ -4,6 +4,7 @@ declare module "*/generated/pages.json" {
   const pages: Array<{
     library: string;
     path: string;
+    canonical: string;
     markdownPath: string;
     file: string;
     section: string;

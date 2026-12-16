@@ -57,7 +57,7 @@ function Navigation({ library }: { library: string }) {
                 </PageLink>
               ))}
           </div>
-          <h2>Reference</h2>
+          {local.length > 1 && <h2>Reference</h2>}
           {local
             .filter((p) => p !== guide)
             .map((page) => (
@@ -352,8 +352,9 @@ export function ArticleBody({ html }: { html: string }) {
   );
 }
 
-export function markdownHead(page: Page) {
+export function documentHead(page: Page) {
   return [
+    { rel: "canonical", href: page.canonical },
     {
       rel: "alternate",
       type: "text/markdown",
