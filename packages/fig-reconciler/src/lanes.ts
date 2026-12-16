@@ -87,8 +87,6 @@ const syncLaneExpirationMs = 250;
 const transitionLaneExpirationMs = 5_000;
 
 let currentUpdateLane: Lane = DefaultLane;
-let nextTransitionLane: Lane = TransitionLane1;
-let nextRetryLane: Lane = RetryLane1;
 
 interface TransitionOptionsHooks {
   retain?(
@@ -192,25 +190,43 @@ export function markRootFinished(root: LaneRoot, remainingLanes: Lanes): void {
   root.expiredLanes &= remainingLanes;
   root.entangledLanes &= remainingLanes;
 
-  forEachLane(noLongerPending, (_lane, index) => {
+  for (
+    let remaining = noLongerPending;
+    remaining !== NoLanes;
+    remaining &= remaining - 1
+  ) {
+    const lane = getHighestPriorityLane(remaining);
+    const index = laneToIndex(lane);
     root.entanglements[index] = NoLanes;
     root.expirationTimes[index] = NoTimestamp;
-  });
+  }
 
   // A surviving lane must not retain an edge to a completed lane: that bit
   // may be allocated to unrelated work on the next trip around the pool.
-  forEachLane(root.entangledLanes, (_lane, index) => {
+  for (
+    let remaining = root.entangledLanes;
+    remaining !== NoLanes;
+    remaining &= remaining - 1
+  ) {
+    const lane = getHighestPriorityLane(remaining);
+    const index = laneToIndex(lane);
     root.entanglements[index] &= remainingLanes;
-  });
+  }
 }
 
 export function markRootSuspended(root: LaneRoot, lanes: Lanes): void {
   root.suspendedLanes |= lanes;
   root.pingedLanes &= ~lanes;
 
-  forEachLane(lanes, (_lane, index) => {
+  for (
+    let remaining = lanes;
+    remaining !== NoLanes;
+    remaining &= remaining - 1
+  ) {
+    const lane = getHighestPriorityLane(remaining);
+    const index = laneToIndex(lane);
     root.expirationTimes[index] = NoTimestamp;
-  });
+  }
 }
 
 export function markRootPinged(root: LaneRoot, lanes: Lanes): void {
@@ -220,16 +236,28 @@ export function markRootPinged(root: LaneRoot, lanes: Lanes): void {
 export function markRootEntangled(root: LaneRoot, lanes: Lanes): void {
   root.entangledLanes |= lanes;
 
-  forEachLane(lanes, (_lane, index) => {
+  for (
+    let remaining = lanes;
+    remaining !== NoLanes;
+    remaining &= remaining - 1
+  ) {
+    const lane = getHighestPriorityLane(remaining);
+    const index = laneToIndex(lane);
     root.entanglements[index] |= lanes;
-  });
+  }
 }
 
 export function markStarvedLanesAsExpired(
   root: LaneRoot,
   currentTime: number,
 ): void {
-  forEachLane(root.pendingLanes & ~RetryLanes, (lane, index) => {
+  for (
+    let remaining = root.pendingLanes & ~RetryLanes;
+    remaining !== NoLanes;
+    remaining &= remaining - 1
+  ) {
+    const lane = getHighestPriorityLane(remaining);
+    const index = laneToIndex(lane);
     const expiration = root.expirationTimes[index];
 
     if (expiration === NoTimestamp) {
@@ -242,42 +270,21 @@ export function markStarvedLanesAsExpired(
     } else if (expiration <= currentTime) {
       root.expiredLanes |= lane;
     }
-  });
-}
-
-function forEachLane(
-  lanes: Lanes,
-  visit: (lane: Lane, index: number) => void,
-): void {
-  while (lanes !== NoLanes) {
-    const index = laneToIndex(lanes);
-    const lane = 1 << index;
-    visit(lane, index);
-    lanes &= ~lane;
   }
 }
 
-export function claimNextTransitionLane(): Lane {
-  const lane = nextTransitionLane;
-  nextTransitionLane <<= 1;
-
-  if (!includesSomeLane(TransitionLanes, nextTransitionLane)) {
-    nextTransitionLane = TransitionLane1;
-  }
-
-  return lane;
+function laneAllocator(pool: Lanes): () => Lane {
+  const first = getHighestPriorityLane(pool);
+  let next = first;
+  return () => {
+    const lane = next;
+    next = (lane << 1) & pool || first;
+    return lane;
+  };
 }
 
-export function claimNextRetryLane(): Lane {
-  const lane = nextRetryLane;
-  nextRetryLane <<= 1;
-
-  if (!includesSomeLane(RetryLanes, nextRetryLane)) {
-    nextRetryLane = RetryLane1;
-  }
-
-  return lane;
-}
+export const claimNextTransitionLane = laneAllocator(TransitionLanes);
+export const claimNextRetryLane = laneAllocator(RetryLanes);
 
 export function isSyncLane(lane: Lane): boolean {
   return includesSomeLane(SyncHydrationLane | SyncLane, lane);

@@ -31,69 +31,24 @@ const priorityTimeouts: Record<PriorityLevel, number> = {
 const frameInterval = 5;
 
 interface Task {
-  id: number;
   callback: SchedulerCallback | null;
   expirationTime: number;
 }
 
-function compare(a: Task, b: Task): number {
-  return a.expirationTime - b.expirationTime || a.id - b.id;
-}
-
 const taskQueue: Task[] = [];
 
-function pushTask(value: Task): void {
-  let index = taskQueue.length;
-  taskQueue.push(value);
-
-  while (index > 0) {
-    const parentIndex = (index - 1) >>> 1;
-    const parent = taskQueue[parentIndex];
-    if (compare(parent, value) <= 0) return;
-
-    taskQueue[parentIndex] = value;
-    taskQueue[index] = parent;
-    index = parentIndex;
+// Each root schedules at most one render and one reactive flush. Keep the
+// common empty / already ordered enqueue an append. Equal deadlines stay
+// FIFO, including continuations which retain their place in the queue.
+function pushTask(queue: Task[], task: Task): void {
+  let index = queue.length;
+  while (index > 0 && queue[index - 1].expirationTime > task.expirationTime) {
+    queue[index] = queue[index - 1];
+    index--;
   }
+  queue[index] = task;
 }
 
-function popTask(): void {
-  const first = taskQueue[0];
-  const last = taskQueue.pop();
-  if (last === undefined || first === last) return;
-
-  taskQueue[0] = last;
-  const length = taskQueue.length;
-  let index = 0;
-
-  while (index < length) {
-    const leftIndex = index * 2 + 1;
-    const rightIndex = leftIndex + 1;
-    let smallest = index;
-
-    if (
-      leftIndex < length &&
-      compare(taskQueue[leftIndex], taskQueue[smallest]) < 0
-    ) {
-      smallest = leftIndex;
-    }
-
-    if (
-      rightIndex < length &&
-      compare(taskQueue[rightIndex], taskQueue[smallest]) < 0
-    ) {
-      smallest = rightIndex;
-    }
-
-    if (smallest === index) return;
-
-    taskQueue[index] = taskQueue[smallest];
-    taskQueue[smallest] = last;
-    index = smallest;
-  }
-}
-
-let taskId = 1;
 let messageLoopRunning = false;
 let needsPaint = false;
 let startTime = -1;
@@ -123,20 +78,19 @@ export function scheduleCallback(
   callback: SchedulerCallback,
 ): ScheduledTask {
   const task: Task = {
-    id: taskId++,
     callback,
     expirationTime: now() + priorityTimeouts[priority],
   };
 
-  if (actQueue !== null) {
-    actQueue.push(task);
-  } else {
-    pushTask(task);
-    requestHostCallback();
-  }
+  const queue = actQueue ?? taskQueue;
+  pushTask(queue, task);
+  if (actQueue === null) requestHostCallback();
 
   return {
     cancel() {
+      // Synchronous flushes often cancel the task they just scheduled.
+      if (task.callback !== null && queue[queue.length - 1] === task)
+        queue.pop();
       task.callback = null;
     },
   };
@@ -226,19 +180,12 @@ function flushActQueue(queue: Task[]): void {
 
   flushingActQueue = true;
   try {
-    let task = takeNextActTask(queue);
-    while (task !== null) {
-      const callback = task.callback!;
-      task.callback = null;
-      needsPaint = false;
-      startTime = now();
-      const continuation = callback();
-      if (typeof continuation === "function") {
-        task.callback = continuation;
-        queue.push(task);
+    while (queue.length > 0) {
+      if (queue[0].callback !== null) {
+        needsPaint = false;
+        startTime = now();
       }
-
-      task = takeNextActTask(queue);
+      runNextTask(queue);
     }
   } finally {
     flushingActQueue = false;
@@ -247,26 +194,6 @@ function flushActQueue(queue: Task[]): void {
 
 function hasActWork(queue: Task[]): boolean {
   return queue.some((task) => task.callback !== null);
-}
-
-function takeNextActTask(queue: Task[]): Task | null {
-  let nextIndex = -1;
-  for (let index = 0; index < queue.length; index += 1) {
-    const task = queue[index];
-    if (task.callback === null) continue;
-
-    if (nextIndex === -1 || compare(task, queue[nextIndex]) < 0) {
-      nextIndex = index;
-    }
-  }
-
-  if (nextIndex === -1) {
-    queue.length = 0;
-    return null;
-  }
-
-  const [task] = queue.splice(nextIndex, 1);
-  return task;
 }
 
 function waitForActMacrotask(): Promise<void> {
@@ -327,29 +254,20 @@ const scheduleHostCallback: () => void =
       : () => void setTimeout(performWorkUntilDeadline, 0);
 
 function flushWork(currentTime: number): boolean {
-  let task = taskQueue[0];
-  while (task !== undefined) {
-    if (task.expirationTime > currentTime && shouldYieldToHost()) break;
-
-    const callback = task.callback;
-    if (callback === null) {
-      popTask();
-    } else {
-      task.callback = null;
-      const continuation = callback();
-
-      if (typeof continuation === "function") {
-        task.callback = continuation;
-      } else if (task === taskQueue[0]) {
-        // The callback may have scheduled work that sorts ahead of this task,
-        // so only pop when this task is still at the top of the heap; a stale
-        // entry is skipped via its null callback when it surfaces later.
-        popTask();
-      }
-    }
-
-    task = taskQueue[0];
+  while (taskQueue.length > 0) {
+    if (taskQueue[0].expirationTime > currentTime && shouldYieldToHost())
+      return true;
+    runNextTask(taskQueue);
   }
+  return false;
+}
 
-  return task !== undefined;
+function runNextTask(queue: Task[]): void {
+  const task = queue[0];
+  const callback = task.callback;
+  task.callback = null;
+  const continuation = callback?.();
+  if (typeof continuation === "function") task.callback = continuation;
+  // A callback may have inserted more urgent work ahead of itself.
+  else if (queue[0] === task) queue.shift();
 }

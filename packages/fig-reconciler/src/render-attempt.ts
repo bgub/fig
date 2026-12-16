@@ -1,5 +1,4 @@
 import type { FigDataReads } from "@bgub/fig/internal";
-import type { ReconcilerMutationResult } from "./commit-coordinator.ts";
 import { type Lanes, NoLanes } from "./lanes.ts";
 import { CommitIndexedFlag, type Flag, NoFlags } from "./fiber-work.ts";
 
@@ -18,7 +17,8 @@ interface StoreRead {
   value: unknown;
 }
 
-interface OwnerReads {
+interface OwnerReads<Owner> {
+  owner: Owner;
   data?: FigDataReads;
   stores?: StoreRead[];
 }
@@ -40,228 +40,150 @@ const zeroCheckpoint: RenderCheckpoint = {
 // The index accelerates commit traversal; the read journal owns observations.
 // Their lifetimes meet here, so discarding work cannot strand data in a store
 // or mistake a reused fiber's previous attempt for the current one.
-export class RenderAttempt<Owner extends WorkOwner, Retry, Queued = unknown> {
-  readonly #work: Owner[] = [];
-  readonly #retries: Retry[] = [];
-  readonly #queuedHooks: QueueRead<Queued>[] = [];
-  readonly #reads = new Map<Owner, OwnerReads>();
-  readonly #readers: Owner[] = [];
-  readonly #release?: (reads: FigDataReads) => void;
-  #phase: "rendering" | "prepared" | "disposed" = "rendering";
-
-  // Told about every data read set this attempt discards uncommitted, so the
-  // store can release what those reads were holding open.
-  constructor(releaseDataReads?: (reads: FigDataReads) => void) {
-    this.#release = releaseDataReads;
-  }
-
-  get disposed(): boolean {
-    return this.#phase === "disposed";
-  }
-  get commitIndex(): readonly Owner[] {
-    return this.#work;
-  }
-  get retries(): readonly Retry[] {
-    return this.#retries;
-  }
-  get queuedHooks(): readonly QueueRead<Queued>[] {
-    return this.#queuedHooks;
-  }
-  get reads(): ReadonlyMap<Owner, OwnerReads> {
-    return this.#reads;
-  }
-
-  record(owner: Owner, flags: Flag = NoFlags): void {
-    if (this.#phase === "disposed")
-      throw new Error("Cannot record work in a disposed render attempt.");
-    owner.flags |= flags;
-    if ((owner.flags & CommitIndexedFlag) !== 0) return;
-    owner.flags |= CommitIndexedFlag;
-    this.#work.push(owner);
-  }
-
-  recordRetry(retry: Retry): void {
-    this.#retries.push(retry);
-  }
-
-  recordQueuedHook(candidate: Queued, committed: Queued): void {
-    this.#queuedHooks.push({ candidate, committed, retryLanes: NoLanes });
-  }
-
-  checkpoint(): RenderCheckpoint {
-    return {
-      work: this.#work.length,
-      readers: this.#readers.length,
-      retries: this.#retries.length,
-      queuedHooks: this.#queuedHooks.length,
-    };
-  }
-
-  dataReads(owner: Owner): FigDataReads {
-    return (this.#ownerReads(owner).data ??= new Map());
-  }
-
-  observeStore(owner: Owner, getSnapshot: () => unknown, value: unknown): void {
-    (this.#ownerReads(owner).stores ??= []).push({ getSnapshot, value });
-  }
-
-  // A suspended boundary owns reads since its checkpoint. Earlier sibling
-  // reads may be held separately by the root during a preserved transition.
-  readKeys(start = 0, end = this.#readers.length): string[] {
-    const keys: string[] = [];
-    for (let i = start; i < end; i += 1) {
-      const data = this.#reads.get(this.#readers[i])!.data;
-      if (data !== undefined) keys.push(...data.keys());
-    }
-    return keys;
-  }
-
-  rollback(checkpoint: RenderCheckpoint, retryLanes = NoLanes): void {
-    for (let i = checkpoint.readers; i < this.#readers.length; i += 1) {
-      const owner = this.#readers[i];
-      releaseReads(this.#reads.get(owner)!.data, this.#release);
-      this.#reads.delete(owner);
-    }
-    this.#readers.length = checkpoint.readers;
-    this.#retries.length = checkpoint.retries;
-    if (retryLanes === NoLanes) {
-      this.#queuedHooks.length = checkpoint.queuedHooks;
-    } else {
-      // A retained Suspense primary retries its reads instead of consuming
-      // them. Nested fallbacks already captured their own render lanes.
-      for (
-        let i = checkpoint.queuedHooks;
-        i < this.#queuedHooks.length;
-        i += 1
-      ) {
-        const read = this.#queuedHooks[i];
-        if (read.retryLanes === NoLanes) read.retryLanes = retryLanes;
-      }
-    }
-    for (let i = checkpoint.work; i < this.#work.length; i += 1) {
-      const owner = this.#work[i];
-      owner.flags &= ~CommitIndexedFlag;
-    }
-    this.#work.length = checkpoint.work;
-  }
-
-  finish(validate: () => boolean, publish: () => void): CommitCandidate {
-    if (this.#phase !== "rendering")
-      throw new Error(
-        "A render attempt can prepare only one commit candidate.",
-      );
-    this.#phase = "prepared";
-    return new CommitCandidate(this, validate, publish);
-  }
-
-  dispose(): void {
-    if (this.#phase === "disposed") return;
-    this.rollback(zeroCheckpoint);
-    this.#phase = "disposed";
-  }
-
-  #ownerReads(owner: Owner): OwnerReads {
-    if (this.#phase !== "rendering")
-      throw new Error(
-        "Cannot observe reads after preparing a commit candidate.",
-      );
-    let reads = this.#reads.get(owner);
-    if (reads === undefined) {
-      reads = {};
-      this.#reads.set(owner, reads);
-      this.#readers.push(owner);
-    }
-    return reads;
-  }
+export interface RenderAttempt<
+  Owner extends WorkOwner,
+  Retry = unknown,
+  Queued = unknown,
+> {
+  commitIndex: Owner[];
+  retries: Retry[];
+  queuedHooks: QueueRead<Queued>[];
+  // Only data resources need random access during commit. Client store
+  // observations are validated in render order and never enter this map.
+  reads: Map<Owner, FigDataReads>;
+  readers: OwnerReads<Owner>[];
+  release?: (reads: FigDataReads) => void;
 }
 
-type MutationState = "pending" | "running" | "committed" | "stale" | "failed";
-
-// A candidate keeps the identity of its attempt across host callbacks. Mutation
-// is one-shot; capture release is a separate, idempotent transition, including
-// when validation skips the mutation entirely.
-export class CommitCandidate {
-  readonly #attempt: { readonly disposed: boolean; dispose(): void };
-  readonly #validate: () => boolean;
-  readonly #publish: () => void;
-  #mutation: MutationState = "pending";
-  #released = false;
-  #deferred = false;
-  #interrupt: (() => void) | null = null;
-
-  constructor(
-    attempt: { readonly disposed: boolean; dispose(): void },
-    validate: () => boolean,
-    publish: () => void,
-  ) {
-    this.#attempt = attempt;
-    this.#validate = validate;
-    this.#publish = publish;
-  }
-
-  get outcome(): MutationState {
-    return this.#mutation;
-  }
-  get captureReleased(): boolean {
-    return this.#released;
-  }
-  get deferred(): boolean {
-    return this.#deferred;
-  }
-
-  defer(interrupt: () => void): void {
-    this.#deferred = true;
-    if (!this.#released) this.#interrupt = interrupt;
-  }
-
-  interruptCapture(): void {
-    this.#interrupt?.();
-    if (!this.#released)
-      throw new Error(
-        "A commit coordinator must release capture synchronously when interrupted.",
-      );
-  }
-
-  runMutation<Result>(
-    afterMutation: () => Result,
-  ): ReconcilerMutationResult<Result> {
-    if (this.#mutation !== "pending")
-      throw new Error(
-        "A commit coordinator may run its mutation transaction only once.",
-      );
-    this.#mutation = "running";
-    try {
-      if (this.#attempt.disposed || (this.#deferred && !this.#validate())) {
-        this.#mutation = "stale";
-        this.#attempt.dispose();
-        return { kind: "stale" };
-      }
-      this.#publish();
-      this.#attempt.dispose();
-      this.#mutation = "committed";
-      return { kind: "committed", value: afterMutation() };
-    } catch (error) {
-      this.#mutation = "failed";
-      this.#attempt.dispose();
-      throw error;
-    }
-  }
-
-  releaseCapture(): void {
-    if (this.#mutation === "pending" || this.#mutation === "running")
-      throw new Error(
-        "A commit coordinator cannot finish capture before running the mutation transaction.",
-      );
-    this.#released = true;
-    this.#interrupt = null;
-  }
+export function createRenderAttempt<
+  Owner extends WorkOwner,
+  Retry = unknown,
+  Queued = unknown,
+>(
+  release?: (reads: FigDataReads) => void,
+): RenderAttempt<Owner, Retry, Queued> {
+  return {
+    commitIndex: [],
+    retries: [],
+    queuedHooks: [],
+    reads: new Map(),
+    readers: [],
+    release,
+  };
 }
 
-function releaseReads(
-  data: FigDataReads | undefined,
-  release: ((reads: FigDataReads) => void) | undefined,
+export function record<Owner extends WorkOwner>(
+  attempt: RenderAttempt<Owner>,
+  owner: Owner,
+  flags: Flag = NoFlags,
 ): void {
-  if (data === undefined || data.size === 0) return;
-  release?.(data);
-  data.clear();
+  owner.flags |= flags;
+  if ((owner.flags & CommitIndexedFlag) === 0) {
+    owner.flags |= CommitIndexedFlag;
+    attempt.commitIndex.push(owner);
+  }
+}
+
+export function recordQueuedHook<Queued>(
+  attempt: RenderAttempt<WorkOwner, unknown, Queued>,
+  candidate: Queued,
+  committed: Queued,
+): void {
+  attempt.queuedHooks.push({ candidate, committed, retryLanes: NoLanes });
+}
+
+export function checkpoint(
+  attempt: RenderAttempt<WorkOwner>,
+): RenderCheckpoint {
+  return {
+    work: attempt.commitIndex.length,
+    readers: attempt.readers.length,
+    retries: attempt.retries.length,
+    queuedHooks: attempt.queuedHooks.length,
+  };
+}
+
+function ownerReads<Owner extends WorkOwner>(
+  attempt: RenderAttempt<Owner>,
+  owner: Owner,
+): OwnerReads<Owner> {
+  // A component runs all its hooks before rendering any descendants.
+  const readers = attempt.readers;
+  const last = readers[readers.length - 1];
+  if (last?.owner === owner) return last;
+  const reads = { owner };
+  readers.push(reads);
+  return reads;
+}
+
+export function dataReads<Owner extends WorkOwner>(
+  attempt: RenderAttempt<Owner>,
+  owner: Owner,
+): FigDataReads {
+  let data = attempt.reads.get(owner);
+  if (data === undefined) {
+    data = new Map();
+    attempt.reads.set(owner, data);
+    ownerReads(attempt, owner).data = data;
+  }
+  return data;
+}
+
+export function observeStore<Owner extends WorkOwner>(
+  attempt: RenderAttempt<Owner>,
+  owner: Owner,
+  read: StoreRead,
+): void {
+  (ownerReads(attempt, owner).stores ??= []).push(read);
+}
+
+export function readKeys(
+  attempt: RenderAttempt<WorkOwner>,
+  start = 0,
+  end = attempt.readers.length,
+): string[] {
+  const keys: string[] = [];
+  for (let i = start; i < end; i += 1) {
+    const data = attempt.readers[i].data;
+    if (data !== undefined) keys.push(...data.keys());
+  }
+  return keys;
+}
+
+export function rollback(
+  attempt: RenderAttempt<WorkOwner>,
+  checkpoint: RenderCheckpoint = zeroCheckpoint,
+  retryLanes = NoLanes,
+  retainRetries = false,
+): void {
+  for (let i = checkpoint.readers; i < attempt.readers.length; i += 1) {
+    const { owner, data } = attempt.readers[i];
+    if (data === undefined) continue;
+    if (data.size !== 0) {
+      attempt.release?.(data);
+      data.clear();
+    }
+    attempt.reads.delete(owner);
+  }
+  attempt.readers.length = checkpoint.readers;
+  if (!retainRetries) attempt.retries.length = checkpoint.retries;
+  if (retryLanes === NoLanes) {
+    attempt.queuedHooks.length = checkpoint.queuedHooks;
+  } else {
+    // A retained Suspense primary retries its reads instead of consuming
+    // them. Nested fallbacks already captured their own render lanes.
+    for (
+      let i = checkpoint.queuedHooks;
+      i < attempt.queuedHooks.length;
+      i += 1
+    ) {
+      const read = attempt.queuedHooks[i];
+      if (read.retryLanes === NoLanes) read.retryLanes = retryLanes;
+    }
+  }
+  for (let i = checkpoint.work; i < attempt.commitIndex.length; i += 1) {
+    const owner = attempt.commitIndex[i];
+    owner.flags &= ~CommitIndexedFlag;
+  }
+  attempt.commitIndex.length = checkpoint.work;
 }
