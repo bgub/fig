@@ -11,6 +11,13 @@ import { parseSync } from "vite";
 const homepage = "https://fig-cn.bgub.dev";
 const src = join(import.meta.dirname, "../src");
 const ui = "components/ui";
+const headless = JSON.parse(
+  readFileSync(
+    join(import.meta.dirname, "../../../packages/fig-headless/package.json"),
+    "utf8",
+  ),
+);
+const headlessTag = headless.version.match(/-([a-z]+)/i)?.[1];
 
 const sources = new Map([
   ["lib/utils.ts", "registry:lib"],
@@ -42,8 +49,9 @@ function codeItem(path, type, baseUrl) {
     if (!source) continue;
     const { value, start, end } = source;
     if (!value.startsWith(".")) {
+      const pkg = value.split("/", value.startsWith("@") ? 2 : 1).join("/");
       dependencies.add(
-        value.split("/", value.startsWith("@") ? 2 : 1).join("/"),
+        pkg === headless.name && headlessTag ? `${pkg}@${headlessTag}` : pkg,
       );
       continue;
     }

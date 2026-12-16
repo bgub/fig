@@ -72,7 +72,7 @@ it("derives package roots, aliases and re-export dependencies", () => {
   expect(read("dialog").dependencies).toEqual([
     "@bgub/fig",
     "@bgub/fig-dom",
-    "@bgub/fig-headless",
+    "@bgub/fig-headless@alpha",
   ]);
   expect(read("utils").dependencies).toEqual([
     "@bgub/fig-dom",

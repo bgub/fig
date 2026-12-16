@@ -7,9 +7,8 @@ Use a Fig TypeScript app with `jsxImportSource` set to `@bgub/fig-dom` and
 `@/*` mapped to `./src/*`. Import `src/styles/globals.css` from your entry point
 and start it with `@import "tailwindcss";`.
 
-> Select and Menubar need the multiple-selection and `useMenubar` APIs from
-> Fig main. Until those ship on npm, install a workspace build of
-> `@bgub/fig-headless` first.
+> While `@bgub/fig-headless` is in alpha, fig-cn installs
+> `@bgub/fig-headless@alpha` (`>=0.1.0-alpha.3`).
 
 Add this `components.json` at the project root.
 
