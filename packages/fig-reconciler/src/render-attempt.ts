@@ -1,10 +1,16 @@
 import type { FigDataReads } from "@bgub/fig/internal";
 import type { ReconcilerMutationResult } from "./commit-coordinator.ts";
+import { type Lanes, NoLanes } from "./lanes.ts";
 import { CommitIndexedFlag, type Flag, NoFlags } from "./fiber-work.ts";
 
 interface WorkOwner {
   flags: Flag;
-  retryQueueReads?: unknown;
+}
+
+interface QueueRead<Hook> {
+  candidate: Hook;
+  committed: Hook;
+  retryLanes: Lanes;
 }
 
 interface StoreRead {
@@ -21,16 +27,23 @@ export interface RenderCheckpoint {
   readonly work: number;
   readonly readers: number;
   readonly retries: number;
+  readonly queuedHooks: number;
 }
 
-const zeroCheckpoint: RenderCheckpoint = { work: 0, readers: 0, retries: 0 };
+const zeroCheckpoint: RenderCheckpoint = {
+  work: 0,
+  readers: 0,
+  retries: 0,
+  queuedHooks: 0,
+};
 
 // The index accelerates commit traversal; the read journal owns observations.
 // Their lifetimes meet here, so discarding work cannot strand data in a store
 // or mistake a reused fiber's previous attempt for the current one.
-export class RenderAttempt<Owner extends WorkOwner, Retry> {
+export class RenderAttempt<Owner extends WorkOwner, Retry, Queued = unknown> {
   readonly #work: Owner[] = [];
   readonly #retries: Retry[] = [];
+  readonly #queuedHooks: QueueRead<Queued>[] = [];
   readonly #reads = new Map<Owner, OwnerReads>();
   readonly #readers: Owner[] = [];
   readonly #release?: (reads: FigDataReads) => void;
@@ -51,12 +64,15 @@ export class RenderAttempt<Owner extends WorkOwner, Retry> {
   get retries(): readonly Retry[] {
     return this.#retries;
   }
+  get queuedHooks(): readonly QueueRead<Queued>[] {
+    return this.#queuedHooks;
+  }
   get reads(): ReadonlyMap<Owner, OwnerReads> {
     return this.#reads;
   }
 
   record(owner: Owner, flags: Flag = NoFlags): void {
-    if (this.disposed)
+    if (this.#phase === "disposed")
       throw new Error("Cannot record work in a disposed render attempt.");
     owner.flags |= flags;
     if ((owner.flags & CommitIndexedFlag) !== 0) return;
@@ -68,11 +84,16 @@ export class RenderAttempt<Owner extends WorkOwner, Retry> {
     this.#retries.push(retry);
   }
 
+  recordQueuedHook(candidate: Queued, committed: Queued): void {
+    this.#queuedHooks.push({ candidate, committed, retryLanes: NoLanes });
+  }
+
   checkpoint(): RenderCheckpoint {
     return {
       work: this.#work.length,
       readers: this.#readers.length,
       retries: this.#retries.length,
+      queuedHooks: this.#queuedHooks.length,
     };
   }
 
@@ -84,27 +105,9 @@ export class RenderAttempt<Owner extends WorkOwner, Retry> {
     (this.#ownerReads(owner).stores ??= []).push({ getSnapshot, value });
   }
 
-  // A strict shadow pass shares a fiber identity, but none of its observations.
-  resetReads(owner: Owner): void {
-    const reads = this.#reads.get(owner);
-    releaseReads(reads?.data, this.#release);
-    if (reads?.stores !== undefined) reads.stores.length = 0;
-  }
-
-  // Keys read by owners recorded after the checkpoint. Without a checkpoint,
-  // collect the whole suspended root.
-  readKeys(checkpoint?: RenderCheckpoint): string[] {
-    return this.#readKeys(checkpoint?.readers ?? 0, this.#readers.length);
-  }
-
-  // Keys read by owners recorded before the checkpoint, so a preserved
-  // transition can hold earlier sibling reads at root scope while keeping its
-  // own reads boundary-owned.
-  readKeysBefore(checkpoint: RenderCheckpoint): string[] {
-    return this.#readKeys(0, checkpoint.readers);
-  }
-
-  #readKeys(start: number, end: number): string[] {
+  // A suspended boundary owns reads since its checkpoint. Earlier sibling
+  // reads may be held separately by the root during a preserved transition.
+  readKeys(start = 0, end = this.#readers.length): string[] {
     const keys: string[] = [];
     for (let i = start; i < end; i += 1) {
       const data = this.#reads.get(this.#readers[i])!.data;
@@ -113,7 +116,7 @@ export class RenderAttempt<Owner extends WorkOwner, Retry> {
     return keys;
   }
 
-  rollback(checkpoint: RenderCheckpoint): void {
+  rollback(checkpoint: RenderCheckpoint, retryLanes = NoLanes): void {
     for (let i = checkpoint.readers; i < this.#readers.length; i += 1) {
       const owner = this.#readers[i];
       releaseReads(this.#reads.get(owner)!.data, this.#release);
@@ -121,9 +124,22 @@ export class RenderAttempt<Owner extends WorkOwner, Retry> {
     }
     this.#readers.length = checkpoint.readers;
     this.#retries.length = checkpoint.retries;
+    if (retryLanes === NoLanes) {
+      this.#queuedHooks.length = checkpoint.queuedHooks;
+    } else {
+      // A retained Suspense primary retries its reads instead of consuming
+      // them. Nested fallbacks already captured their own render lanes.
+      for (
+        let i = checkpoint.queuedHooks;
+        i < this.#queuedHooks.length;
+        i += 1
+      ) {
+        const read = this.#queuedHooks[i];
+        if (read.retryLanes === NoLanes) read.retryLanes = retryLanes;
+      }
+    }
     for (let i = checkpoint.work; i < this.#work.length; i += 1) {
       const owner = this.#work[i];
-      owner.retryQueueReads = undefined;
       owner.flags &= ~CommitIndexedFlag;
     }
     this.#work.length = checkpoint.work;
@@ -139,7 +155,7 @@ export class RenderAttempt<Owner extends WorkOwner, Retry> {
   }
 
   dispose(): void {
-    if (this.disposed) return;
+    if (this.#phase === "disposed") return;
     this.rollback(zeroCheckpoint);
     this.#phase = "disposed";
   }

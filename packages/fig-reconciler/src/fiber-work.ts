@@ -44,6 +44,17 @@ export const SingletonStaticFlag = 1 << 15;
 // commits and bailouts so post-commit boundary collection prunes completely
 // once hydration finishes.
 export const DehydratedStaticFlag = 1 << 18;
+// A Portal fiber (or a subtree containing one). Durable across commits and
+// bailouts so preassembled placement and deletion skip portal scans when none
+// exist.
+export const PortalStaticFlag = 1 << 19;
+// A fiber with live hook instances or external store subscriptions (or a
+// subtree containing one). Durable across commits and bailouts so commit and
+// teardown skip hook walks on pure state/host subtrees.
+export const LiveHookStaticFlag = 1 << 20;
+// A fiber that read data resources (or must release previous dependencies on
+// commit). Sparse-indexed, so it never enters subtreeFlags.
+export const DataDependencyFlag = 1 << 21;
 
 export type Flag = number;
 
@@ -56,6 +67,7 @@ export const HostUpdateMask = UpdateFlag | TextContentFlag;
 const SubtreeMaskedFlags =
   AssetFlag |
   CommitIndexedFlag |
+  DataDependencyFlag |
   HostUpdateMask |
   HoistedStaticFlag |
   SingletonStaticFlag;
@@ -65,7 +77,9 @@ export const StaticFlagsMask =
   ViewTransitionStaticFlag |
   HoistedStaticFlag |
   SingletonStaticFlag |
-  DehydratedStaticFlag;
+  DehydratedStaticFlag |
+  PortalStaticFlag |
+  LiveHookStaticFlag;
 
 export function childSubtreeFlags(node: {
   flags: Flag;

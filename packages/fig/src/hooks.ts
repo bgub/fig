@@ -228,11 +228,9 @@ export function setCurrentDispatcher(
 }
 
 function resolveDispatcher(caller = "Hooks"): RenderDispatcher {
-  if (currentDispatcher === null) {
-    throw new Error(
-      `${caller} can only be called while rendering a component.`,
-    );
-  }
+  return currentDispatcher ?? throwMissingDispatcher(caller);
+}
 
-  return currentDispatcher;
+function throwMissingDispatcher(caller: string): never {
+  throw new Error(`${caller} can only be called while rendering a component.`);
 }

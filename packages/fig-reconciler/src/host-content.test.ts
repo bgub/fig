@@ -13,6 +13,11 @@ describe("host content", () => {
     );
   });
 
+  it("distinguishes empty text from arrays containing only empty children", () => {
+    expect(hostTextContent([null, [false, undefined]])).toBeNull();
+    expect(hostTextContent([null, [false, ""]])).toBe("");
+  });
+
   it("rejects text-content mode when an element is present", () => {
     expect(hostTextContent(["one", createElement("span", null, "two")])).toBe(
       null,

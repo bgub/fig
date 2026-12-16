@@ -233,34 +233,40 @@ export function createElement<P extends Props>(
   type: ElementType<P>,
   config?: (P & { key?: Key | null }) | null,
   ...children: FigNode[]
+): FigElement<P>;
+export function createElement<P extends Props>(
+  type: ElementType<P>,
+  config?: (P & { key?: Key | null }) | null,
+  child?: FigNode,
 ): FigElement<P> {
+  // Keep the common zero- and one-child calls free of rest arrays.
+  const children =
+    arguments.length > 3
+      ? (Array.prototype.slice.call(arguments, 2) as FigNode[])
+      : child;
   let key: Key | null = null;
   let props: P & { children?: FigNode };
   if (config == null) {
-    props = {} as P & { children?: FigNode };
-  } else if (Object.prototype.propertyIsEnumerable.call(config, "key")) {
-    // Destructure `key` via object rest so keyed elements stay in V8 fast
-    // properties mode (no `delete props.key`) while preserving exact own
-    // enumerable string/symbol spread semantics and safe `__proto__` handling.
-    const { key: rawKey, ...rest } = config;
-    key = rawKey ?? null;
-    props = rest as P & { children?: FigNode };
+    props = (arguments.length > 2 ? { children } : {}) as P & {
+      children?: FigNode;
+    };
   } else {
-    props = { ...config } as P & { children?: FigNode };
+    if (Object.prototype.propertyIsEnumerable.call(config, "key")) {
+      // Destructure `key` via object rest so keyed elements stay in V8 fast
+      // properties mode (no `delete props.key`) while preserving exact own
+      // enumerable string/symbol spread semantics and safe `__proto__` handling.
+      const { key: rawKey, ...rest } = config;
+      key = rawKey ?? null;
+      props = rest as P & { children?: FigNode };
+    } else {
+      props = { ...config } as P & { children?: FigNode };
+    }
+
+    if (arguments.length > 2) props.children = children;
+    if (typeof type === "string" && "mix" in props)
+      props = resolveHostMix(type, props);
   }
-
-  if (children.length === 1) props.children = children[0];
-  else if (children.length > 1) props.children = children;
-
-  return {
-    $$typeof: FigElementSymbol,
-    type,
-    key,
-    props:
-      "mix" in props && typeof type === "string"
-        ? resolveHostMix(type, props)
-        : props,
-  };
+  return { $$typeof: FigElementSymbol, type, key, props };
 }
 
 /** Checks whether valid element. */

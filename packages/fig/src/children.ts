@@ -1,10 +1,10 @@
 import {
   type AwaitedFigNode,
   type FigElement,
+  FigElementSymbol,
   type FigNode,
   type FigPortal,
-  isPortal,
-  isValidElement,
+  FigPortalSymbol,
 } from "./element.ts";
 import { isThenable } from "./thenables.ts";
 
@@ -46,44 +46,49 @@ export function collectChildren(
   return children;
 }
 
+function isElementOrPortal(
+  node: FigNode,
+): node is FigElement<any> | FigPortal<any> {
+  if (typeof node !== "object" || node === null || !("$$typeof" in node))
+    return false;
+  const brand = node.$$typeof;
+  return brand === FigElementSymbol || brand === FigPortalSymbol;
+}
+
 function collectArrayChildren(
   children: FigNode[],
   slots: ChildSlot[] | undefined,
 ): NormalizedChild[] {
   let previousWasText = false;
-  for (let index = 0; index < children.length; index += 1) {
+  let index = 0;
+  for (; index < children.length; index += 1) {
     const child = children[index];
     if (typeof child === "string") {
-      if (child !== "" && !previousWasText) {
-        previousWasText = true;
-        continue;
-      }
+      if (child === "" || previousWasText) break;
+      previousWasText = true;
     } else {
       previousWasText = false;
+      if (isElementOrPortal(child)) continue;
       if (
-        !Array.isArray(child) &&
-        child !== null &&
-        child !== undefined &&
-        typeof child !== "boolean" &&
-        typeof child !== "number"
-      ) {
-        if (isValidElement(child) || isPortal(child) || isThenable(child)) {
-          continue;
-        }
-        throw invalidChildError(child);
-      }
+        Array.isArray(child) ||
+        child == null ||
+        typeof child === "boolean" ||
+        typeof child === "number"
+      )
+        break;
+      if (!isThenable(child)) throw invalidChildError(child);
     }
-
-    const normalized = children.slice(0, index) as NormalizedChild[];
-    if (slots !== undefined) {
-      for (let slot = 0; slot < index; slot += 1) slots.push(slot);
-    }
-    for (; index < children.length; index += 1) {
-      collectChild(children[index], normalized, slots, null, index);
-    }
-    return normalized;
   }
-  return children as NormalizedChild[];
+  if (index === children.length) return children as NormalizedChild[];
+
+  const normalized = children.slice(0, index) as NormalizedChild[];
+  if (slots !== undefined) {
+    for (let slot = 0; slot < index; slot += 1) slots.push(slot);
+  }
+  for (; index < children.length; index += 1) {
+    collectChild(children[index], normalized, slots, null, index);
+  }
+  return normalized;
 }
 
 // A child's slot is `index` within the array at `path` (null at the top
@@ -116,7 +121,7 @@ function collectChild(
     return;
   }
 
-  if (isValidElement(node) || isPortal(node)) {
+  if (isElementOrPortal(node)) {
     children.push(node);
     // A keyed child is matched by key; its slot is never read.
     slots?.push(node.key === null ? slotPath(path, index) : index);
