@@ -1,9 +1,4 @@
 import {
-  EARLY_EVENT_HANDLER_PROPERTY,
-  EARLY_EVENT_QUEUE_PROPERTY,
-  REPLAYABLE_EVENT_TYPES,
-} from "@bgub/fig/internal";
-import {
   type EventPriority,
   type HydrationTargetResult,
   runWithEventPriority,
@@ -30,7 +25,6 @@ interface EventSlot {
   callback: EventCallback;
   controller: AbortController | null;
   passive: boolean;
-  slot: string;
   type: string;
 }
 
@@ -49,7 +43,6 @@ type EventAttachment =
 interface DispatchEntry {
   callback: EventCallback;
   element: Element;
-  root: Container | null;
   slot: EventSlot;
 }
 
@@ -63,29 +56,13 @@ interface RootListener {
   type: string;
 }
 
-interface QueuedReplayableEvent {
-  event: Event;
-  // The logical dispatch origin (a portal target or the root), captured
-  // while the target is still attached so replays keep portal bubbling.
-  listenerTarget: Container | null;
-  root: Container;
-  type: string;
-}
-
 interface PortalChild {
   logicalParent: Container;
   root: Container;
   target: Container;
 }
 
-interface RootOptions {
-  hydrate?: HydrationCallback;
-  run: RootRun;
-}
-
 interface ContainerRecord {
-  hydrate: HydrationCallback | null;
-  hydrationListeners: Array<readonly [string, EventListener]> | null;
   listeners: Map<string, RootListener>;
   // Each root delegates once per physical target, shared by all portal
   // children there. The root itself holds one permanent reference.
@@ -93,200 +70,62 @@ interface ContainerRecord {
   run: RootRun;
 }
 
+export interface EventHydrationHooks {
+  clear(container: Container): void;
+  guard(root: Container, event: Event): HydrationTargetResult;
+  replay(this: void): void;
+}
+
 // A target (often document.body) can contain children of several portals.
 // Only a direct child identifies which logical branch an event came from.
 const portalChildren = new WeakMap<EventTarget, PortalChild>();
-const eventSlots = new WeakMap<Element, EventSlot[]>();
+const eventSlots = new WeakMap<Element, Map<string, EventSlot>>();
 const containerRecords = new WeakMap<Container, ContainerRecord>();
-// Keyed per (event, root): each root resolves selective hydration against
-// its own tree, so an outer root's "none" must not shadow a nested root's
-// "blocked". The inner WeakMap avoids retaining other roots' containers
-// while a queued replayable event keeps the native event alive.
-const eventHydrationResults = new WeakMap<
-  Event,
-  WeakMap<Container, HydrationTargetResult>
->();
-const queuedReplayableEvents: QueuedReplayableEvent[] = [];
-// Shared with the server's inline early-event-capture script: both sides
-// must agree on which events queue for replay.
-const replayableEvents = new Set<string>(REPLAYABLE_EVENT_TYPES);
-const discreteEvents = new Set([
-  "beforeinput",
-  "beforetoggle",
-  "cancel",
-  "close",
-  "blur",
-  "change",
-  "click",
-  "contextmenu",
-  "dblclick",
-  "focus",
-  "focusin",
-  "focusout",
-  "input",
-  "keydown",
-  "keyup",
-  "mousedown",
-  "mouseup",
-  "pointercancel",
-  "pointerdown",
-  "pointerup",
-  "reset",
-  "submit",
-  "toggle",
-  "touchcancel",
-  "touchend",
-  "touchstart",
-]);
-const continuousEvents = new Set([
-  "drag",
-  "dragover",
-  "mousemove",
-  "pointermove",
-  "scroll",
-  "touchmove",
-  "wheel",
-]);
-const hydrationEvents = new Set([
-  ...discreteEvents,
-  ...continuousEvents,
-  "mouseenter",
-  "mouseleave",
-]);
+
+const wordSet = (words: string): Set<string> => new Set(words.split(" "));
+
+export const discreteEvents = wordSet(
+  "beforeinput beforetoggle cancel close blur change click contextmenu dblclick focus focusin focusout input keydown keyup mousedown mouseup pointercancel pointerdown pointerup reset submit toggle touchcancel touchend touchstart",
+);
+export const continuousEvents = wordSet(
+  "drag dragover mousemove pointermove scroll touchmove wheel",
+);
 // Non-bubbling events attach directly to their element with native
 // semantics: a delegated bubble-phase root listener would never fire for
 // them in a real browser. focus/blur included — the platform's bubbling
 // variants are focusin/focusout, which delegate like any bubbling event, so
 // Fig does not emulate bubbling focus the way React does.
-const nonDelegatedEvents = new Set([
-  "abort",
-  "beforetoggle",
-  "blur",
-  "cancel",
-  "canplay",
-  "canplaythrough",
-  "close",
-  "durationchange",
-  "emptied",
-  "encrypted",
-  "ended",
-  "error",
-  "focus",
-  "invalid",
-  "load",
-  "loadeddata",
-  "loadedmetadata",
-  "loadstart",
-  "mouseenter",
-  "mouseleave",
-  "pause",
-  "play",
-  "playing",
-  "pointerenter",
-  "pointerleave",
-  "progress",
-  "ratechange",
-  "resize",
-  "scroll",
-  "scrollend",
-  "seeked",
-  "seeking",
-  "stalled",
-  "suspend",
-  "timeupdate",
-  "toggle",
-  "volumechange",
-  "waiting",
-]);
+const nonDelegatedEvents = wordSet(
+  "abort beforetoggle blur cancel canplay canplaythrough close durationchange emptied encrypted ended error focus invalid load loadeddata loadedmetadata loadstart mouseenter mouseleave pause play playing pointerenter pointerleave progress ratechange resize scroll scrollend seeked seeking stalled suspend timeupdate toggle volumechange waiting",
+);
 let batch: Batch = (callback) => callback();
-
-type HydrationCallback = (
-  target: EventTarget | null,
-  priority: EventPriority,
-) => HydrationTargetResult;
+let eventHydration: EventHydrationHooks | null = null;
 
 export function setEventBatching(nextBatch: Batch): void {
   batch = nextBatch;
 }
 
-export function registerRoot(container: Container, options: RootOptions): void {
-  const record: ContainerRecord = {
-    hydrate: null,
-    hydrationListeners: null,
-    listeners: new Map(),
-    targets: new Map([[container, 1]]),
-    run: options.run,
-  };
-  containerRecords.set(container, record);
-  if (options.hydrate === undefined) return;
-
-  record.hydrate = options.hydrate;
-  ensureHydrationListeners(container, record);
-  adoptEarlyEvents(container);
+export function installEventHydration(hooks: EventHydrationHooks): void {
+  eventHydration = hooks;
 }
 
-type EarlyEventCarrier = Document & {
-  [EARLY_EVENT_QUEUE_PROPERTY]?: Event[];
-  [EARLY_EVENT_HANDLER_PROPERTY]?: EventListener;
-};
+export function scheduleHydrationReplay(): void {
+  if (eventHydration !== null) queueMicrotask(eventHydration.replay);
+}
 
-// Events left over after each root claimed its own, kept per document so
-// later-hydrating roots (multiple containers on one page) still find theirs.
-const unclaimedEarlyEvents = new WeakMap<Document, Event[]>();
-
-// The server's inline capture script queues replayable events that fired
-// before this bundle executed. Adopt them into the standard replay queue:
-// a discrete replay forces synchronous hydration of its target, so a
-// pre-bundle click on server-rendered content is honored as soon as the
-// drain microtask runs instead of being lost.
-function adoptEarlyEvents(root: Container): void {
-  const carrier = (root.ownerDocument ?? root) as EarlyEventCarrier;
-  let unclaimed = unclaimedEarlyEvents.get(carrier);
-
-  if (unclaimed === undefined) {
-    const queue = carrier[EARLY_EVENT_QUEUE_PROPERTY];
-    if (!Array.isArray(queue)) return;
-
-    const handler = carrier[EARLY_EVENT_HANDLER_PROPERTY];
-    if (
-      typeof handler === "function" &&
-      typeof carrier.removeEventListener === "function"
-    ) {
-      for (const type of REPLAYABLE_EVENT_TYPES) {
-        carrier.removeEventListener(type, handler, true);
-      }
-    }
-    delete carrier[EARLY_EVENT_QUEUE_PROPERTY];
-    delete carrier[EARLY_EVENT_HANDLER_PROPERTY];
-
-    unclaimed = queue;
-    unclaimedEarlyEvents.set(carrier, unclaimed);
-  }
-
-  let claimed = false;
-  for (let index = 0; index < unclaimed.length;) {
-    const event = unclaimed[index];
-    if (
-      replayableEvents.has(event.type) &&
-      targetWithinRoot(root, event.target)
-    ) {
-      unclaimed.splice(index, 1);
-      queueReplayableEvent(root, event.type, event);
-      claimed = true;
-      continue;
-    }
-    index += 1;
-  }
-
-  if (claimed) queueMicrotask(replayQueuedEvents);
+export function registerRoot(container: Container, run: RootRun): void {
+  containerRecords.set(container, {
+    listeners: new Map(),
+    targets: new Map([[container, 1]]),
+    run,
+  });
 }
 
 export function unregisterRoot(container: Container): void {
   const record = containerRecords.get(container);
   if (record === undefined) return;
 
-  clearHydrationListeners(container, record);
-  record.hydrate = null;
+  eventHydration?.clear(container);
 
   // Slot teardown normally empties this map before unmount finishes; sweep
   // whatever remains so no delegated listener outlives the root.
@@ -296,52 +135,28 @@ export function unregisterRoot(container: Container): void {
   }
 
   containerRecords.delete(container);
-
-  for (let index = queuedReplayableEvents.length - 1; index >= 0; index -= 1) {
-    if (queuedReplayableEvents[index].root === container) {
-      queuedReplayableEvents.splice(index, 1);
-    }
-  }
-}
-
-export function enableRootHydration(container: Container): void {
-  const record = containerRecords.get(container);
-  if (record === undefined || record.hydrate === null) return;
-  ensureHydrationListeners(container, record);
-}
-
-export function disableRootHydration(container: Container): void {
-  const record = containerRecords.get(container);
-  if (record !== undefined) clearHydrationListeners(container, record);
-}
-
-function clearHydrationListeners(
-  container: Container,
-  record: ContainerRecord,
-): void {
-  if (record.hydrationListeners === null) return;
-  for (const [type, listener] of record.hydrationListeners) {
-    container.removeEventListener(type, listener, true);
-  }
-  record.hydrationListeners = null;
 }
 
 export function updateEvents(
   element: Element,
   descriptors: readonly NativeEventDescriptor[],
 ): void {
-  const previousSlots = eventSlots.get(element) ?? [];
-  if (previousSlots.length === 0 && descriptors.length === 0) return;
-  const previousBySlot = new Map<string, EventSlot>();
-  for (const slot of previousSlots) previousBySlot.set(slot.slot, slot);
-  const nextSlots: EventSlot[] = [];
+  const previous = eventSlots.get(element);
+  if (previous === undefined && descriptors.length === 0) return;
+
+  if (descriptors.length === 0) {
+    detachElementEvents(element);
+    return;
+  }
+
+  const next = new Map<string, EventSlot>();
   let root: Container | null | undefined;
 
   for (const descriptor of descriptors) {
     const capture = descriptor.options?.capture === true;
     const passive = descriptor.options?.passive === true;
-    let slot = previousBySlot.get(descriptor.slot);
-    previousBySlot.delete(descriptor.slot);
+    let slot = previous?.get(descriptor.slot);
+    previous?.delete(descriptor.slot);
 
     if (
       slot === undefined ||
@@ -351,16 +166,25 @@ export function updateEvents(
     ) {
       if (root === undefined) root = rootFor(element);
       if (slot !== undefined) removeEventSlot(slot);
-      slot = addEventSlot(element, root, descriptor, capture, passive);
-    } else if (slot.callback !== descriptor.callback) {
+      slot = {
+        attachment: null,
+        capture,
+        callback: descriptor.callback,
+        controller: null,
+        passive,
+        type: descriptor.type,
+      };
+      attachEventSlot(element, root, slot);
+    } else {
       slot.callback = descriptor.callback;
     }
-    nextSlots.push(slot);
+    next.set(descriptor.slot, slot);
   }
 
-  for (const slot of previousBySlot.values()) removeEventSlot(slot);
-  if (nextSlots.length === 0) eventSlots.delete(element);
-  else eventSlots.set(element, nextSlots);
+  if (previous !== undefined) {
+    for (const slot of previous.values()) removeEventSlot(slot);
+  }
+  eventSlots.set(element, next);
 }
 
 export function attachElementEvents(element: Element): void {
@@ -368,7 +192,7 @@ export function attachElementEvents(element: Element): void {
   if (slots === undefined) return;
   const root = rootFor(element);
 
-  for (const slot of slots) {
+  for (const slot of slots.values()) {
     attachEventSlot(element, root, slot);
   }
 }
@@ -376,7 +200,7 @@ export function attachElementEvents(element: Element): void {
 export function detachElementEvents(element: Element): void {
   const slots = eventSlots.get(element);
   if (slots === undefined) return;
-  for (const slot of slots) removeEventSlot(slot);
+  for (const slot of slots.values()) removeEventSlot(slot);
   eventSlots.delete(element);
 }
 
@@ -420,61 +244,6 @@ export function removePortalChild(child: Node): void {
   }
 }
 
-export function replayQueuedEvents(): void {
-  // Replays preserve the user's input order per root: a still-blocked entry
-  // stalls later entries of ITS root only, so an independent root's
-  // never-completing boundary cannot head-of-line block everyone else.
-  const stalledRoots = new Set<Container>();
-
-  for (let index = 0; index < queuedReplayableEvents.length;) {
-    const queued = queuedReplayableEvents[index];
-
-    // Liveness is checked against the logical dispatch origin: a portal
-    // target lives outside the root container's DOM.
-    const anchor = queued.listenerTarget ?? queued.root;
-    if (!targetWithinRoot(anchor, queued.event.target)) {
-      queuedReplayableEvents.splice(index, 1);
-      continue;
-    }
-
-    // Attempt hydration even for stalled roots so later boundaries make
-    // progress; only dispatch is withheld to keep ordering.
-    if (hydrateQueuedEvent(queued) === "blocked") {
-      stalledRoots.add(queued.root);
-      index += 1;
-      continue;
-    }
-
-    if (stalledRoots.has(queued.root)) {
-      index += 1;
-      continue;
-    }
-
-    queuedReplayableEvents.splice(index, 1);
-    dispatchReplayedEvent(queued);
-  }
-}
-
-function addEventSlot(
-  element: Element,
-  root: Container | null,
-  descriptor: NativeEventDescriptor,
-  capture: boolean,
-  passive: boolean,
-): EventSlot {
-  const slot: EventSlot = {
-    attachment: null,
-    capture,
-    callback: descriptor.callback,
-    controller: null,
-    passive,
-    slot: descriptor.slot,
-    type: descriptor.type,
-  };
-  attachEventSlot(element, root, slot);
-  return slot;
-}
-
 function removeEventSlot(slot: EventSlot): void {
   detachEventSlot(slot);
   abortEventSlot(slot);
@@ -482,21 +251,19 @@ function removeEventSlot(slot: EventSlot): void {
 
 function dispatchRootEvent(
   root: Container,
-  listenerTarget: Container,
-  type: string,
   capture: boolean,
   passive: boolean,
   event: Event,
 ): void {
+  const listenerTarget = event.currentTarget as Container;
   // A portal target can contain the root or sit inside it. Only the first
   // boundary for this root dispatches the event.
   if (listenerTargetFor(event.target, root) !== listenerTarget) return;
-  if (hydrateForEvent(root, type, event) === "blocked") return;
+  if (eventHydration?.guard(root, event) === "blocked") return;
 
   const entries = extractDispatches(
     root,
     listenerTarget,
-    type,
     capture,
     passive,
     event,
@@ -504,87 +271,7 @@ function dispatchRootEvent(
   if (entries.length === 0) return;
 
   withPropagationState(event, false, (state) =>
-    invokeDispatches(entries, event, state),
-  );
-}
-
-function ensureHydrationListeners(
-  root: Container,
-  record: ContainerRecord,
-): void {
-  if (record.hydrationListeners !== null) return;
-  record.hydrationListeners = [];
-
-  for (const type of hydrationEvents) {
-    const listener = (event: Event) => hydrateForEvent(root, type, event);
-    record.hydrationListeners.push([type, listener]);
-    root.addEventListener(type, listener, {
-      capture: true,
-      passive: passiveHydrationEvent(type),
-    });
-  }
-}
-
-function activeHydrationCallback(root: Container): HydrationCallback | null {
-  const record = containerRecords.get(root);
-  return record !== undefined && record.hydrationListeners !== null
-    ? record.hydrate
-    : null;
-}
-
-function hydrateForEvent(
-  root: Container,
-  type: string,
-  event: Event,
-): HydrationTargetResult {
-  const hydrate = activeHydrationCallback(root);
-  if (hydrate === null) return "none";
-
-  let results = eventHydrationResults.get(event);
-  const previousResult = results?.get(root);
-  if (previousResult !== undefined) return previousResult;
-
-  const priority = eventPriority(type);
-  const result = runWithEventPriority(priority, () =>
-    hydrate(event.target, priority),
-  );
-  if (results === undefined) {
-    results = new WeakMap();
-    eventHydrationResults.set(event, results);
-  }
-  results.set(root, result);
-
-  // Queue only on the fresh computation: the capture hydration listener and
-  // the delegated dispatch guard both land here for the same (event, root).
-  if (result === "blocked" && replayableEvents.has(type)) {
-    queueReplayableEvent(root, type, event);
-  }
-
-  return result;
-}
-
-function queueReplayableEvent(
-  root: Container,
-  type: string,
-  event: Event,
-): void {
-  queuedReplayableEvents.push({
-    event,
-    listenerTarget: listenerTargetFor(event.target, root),
-    root,
-    type,
-  });
-}
-
-function hydrateQueuedEvent(
-  queued: QueuedReplayableEvent,
-): HydrationTargetResult {
-  const hydrate = activeHydrationCallback(queued.root);
-  if (hydrate === null) return "none";
-
-  const priority = eventPriority(queued.type);
-  return runWithEventPriority(priority, () =>
-    hydrate(queued.event.target, priority),
+    invokeDispatches(root, entries, event, state),
   );
 }
 
@@ -594,31 +281,27 @@ function hydrateQueuedEvent(
 // them by key here). The bubble phase extracts after capture handlers ran,
 // mirroring live DOM listener semantics; one propagation state spans both
 // phases, ignoring the spent event's stale cancelBubble.
-function dispatchReplayedEvent(queued: QueuedReplayableEvent): void {
-  const { event, root, type } = queued;
-  const listenerTarget = queued.listenerTarget ?? queued.root;
-
+export function dispatchReplayedRootEvent(
+  root: Container,
+  listenerTarget: Container,
+  event: Event,
+): void {
   withPropagationState(event, true, (state) => {
-    invokeDispatches(
-      extractDispatches(root, listenerTarget, type, true, null, event),
-      event,
-      state,
-    );
-
-    if (state.immediateStopped || state.stopped) return;
-
-    invokeDispatches(
-      extractDispatches(root, listenerTarget, type, false, null, event),
-      event,
-      state,
-    );
+    for (const capture of [true, false]) {
+      invokeDispatches(
+        root,
+        extractDispatches(root, listenerTarget, capture, null, event),
+        event,
+        state,
+      );
+      if (state.immediateStopped || state.stopped) return;
+    }
   });
 }
 
 function extractDispatches(
   root: Container,
   listenerTarget: Container,
-  type: string,
   capture: boolean,
   passive: boolean | null,
   event: Event,
@@ -626,6 +309,7 @@ function extractDispatches(
   const path = eventPath(root, listenerTarget, event);
   const entries: DispatchEntry[] = [];
   const step = capture ? -1 : 1;
+  const type = event.type;
 
   for (
     let index = capture ? path.length - 1 : 0;
@@ -636,7 +320,7 @@ function extractDispatches(
     const slots = eventSlots.get(element);
     if (slots === undefined) continue;
 
-    for (const slot of slots) {
+    for (const slot of slots.values()) {
       if (
         slot.attachment?.root !== root ||
         slot.type !== type ||
@@ -646,12 +330,7 @@ function extractDispatches(
         continue;
       }
 
-      entries.push({
-        callback: slot.callback,
-        element,
-        root,
-        slot,
-      });
+      entries.push({ callback: slot.callback, element, slot });
     }
   }
 
@@ -659,6 +338,7 @@ function extractDispatches(
 }
 
 function invokeDispatches(
+  root: Container,
   entries: DispatchEntry[],
   event: Event,
   state: PropagationState,
@@ -676,51 +356,52 @@ function invokeDispatches(
     }
 
     try {
-      dispatchEventSlot(entry, event);
+      dispatchEventSlot(entry.slot, entry.element, entry.callback, root, event);
     } catch (error) {
       // A delegated callback is a native listener: reporting its error must
       // not stop other listeners or turn event replay into a render failure.
-      reportHandlerError(error);
-    } finally {
-      // A slot detached mid-dispatch still ran — it was subscribed when the
-      // event fired — but its signal must end aborted per the abort-on-removal
-      // contract, even if the handler threw.
-      const slot = entry.slot;
-      if (slot.attachment === null) {
-        abortEventSlot(slot);
-      }
+      if (typeof reportError === "function") reportError(error);
+      else
+        setTimeout(() => {
+          throw error;
+        });
     }
   }
 }
 
-function reportHandlerError(error: unknown): void {
-  if (typeof reportError === "function") reportError(error);
-  else
-    setTimeout(() => {
-      throw error;
-    });
-}
-
-function dispatchEventSlot(entry: DispatchEntry, event: Event): void {
-  const slot = entry.slot;
+function dispatchEventSlot(
+  slot: EventSlot,
+  element: Element,
+  callback: EventCallback,
+  root: Container | null,
+  event: Event,
+): void {
   abortEventSlot(slot);
   slot.controller = new AbortController();
   const signal = slot.controller.signal;
 
-  batch(() => {
-    runWithRootScope(entry.root, () =>
-      runWithEventPriority(eventPriority(slot.type), () => {
-        withCurrentTarget(event, entry.element, (currentEvent) => {
-          entry.callback(currentEvent, signal);
+  try {
+    batch(() => {
+      const invoke = () =>
+        runWithEventPriority(eventPriority(slot.type), () => {
+          if (event.currentTarget === element) {
+            callback(event, signal);
+          } else {
+            withCurrentTarget(event, element, (currentEvent) =>
+              callback(currentEvent, signal),
+            );
+          }
         });
-      }),
-    );
-  });
-}
-
-function runWithRootScope<T>(root: Container | null, callback: () => T): T {
-  const run = root === null ? null : (containerRecords.get(root)?.run ?? null);
-  return run === null ? callback() : run(callback);
+      const run = root === null ? null : containerRecords.get(root)?.run;
+      if (run) run(invoke);
+      else invoke();
+    });
+  } finally {
+    // A slot detached mid-dispatch still ran — it was subscribed when the
+    // event fired — but its signal must end aborted per the abort-on-removal
+    // contract, even if the handler threw.
+    if (slot.attachment === null) abortEventSlot(slot);
+  }
 }
 
 function abortEventSlot(slot: EventSlot): void {
@@ -756,27 +437,23 @@ function attachDirectEventSlot(
   }
 
   const listener: EventListener = (event) => {
-    try {
-      dispatchEventSlot(
-        {
-          callback: slot.callback,
-          element,
-          root: slot.attachment?.root ?? null,
-          slot,
-        },
-        event,
-      );
-    } finally {
-      if (slot.attachment === null) {
-        abortEventSlot(slot);
-      }
-    }
+    dispatchEventSlot(
+      slot,
+      element,
+      slot.callback,
+      slot.attachment?.root ?? null,
+      event,
+    );
   };
   slot.attachment = { element, listener, root };
   element.addEventListener(slot.type, listener, {
     capture: slot.capture,
     passive: slot.passive,
   });
+}
+
+function listenerKey(slot: EventSlot): string {
+  return `${slot.type}:${slot.capture}:${slot.passive}`;
 }
 
 function listen(target: Container, entry: RootListener): void {
@@ -800,21 +477,13 @@ function attachDelegatedEventSlot(
 
   const record = containerRecords.get(root)!;
   const { type, capture, passive } = slot;
-  const key = `${type}:${capture}:${passive}`;
+  const key = listenerKey(slot);
   let entry = record.listeners.get(key);
   if (entry === undefined) {
     entry = {
       capture,
       count: 0,
-      listener: (event) =>
-        dispatchRootEvent(
-          root,
-          event.currentTarget as Container,
-          type,
-          capture,
-          passive,
-          event,
-        ),
+      listener: (event) => dispatchRootEvent(root, capture, passive, event),
       passive,
       type,
     };
@@ -844,10 +513,7 @@ function detachEventSlot(slot: EventSlot): void {
       slot.capture,
     );
   } else {
-    releaseRootListener(
-      attachment.root,
-      `${slot.type}:${slot.capture}:${slot.passive}`,
-    );
+    releaseRootListener(attachment.root, listenerKey(slot));
   }
 }
 
@@ -858,27 +524,24 @@ function eventPath(
 ): Element[] {
   const path: Element[] = [];
   const composedPath = event.composedPath?.();
+  const index = composedPath?.indexOf(listenerTarget) ?? -1;
+  let child: EventTarget | null | undefined;
 
-  if (composedPath !== undefined) {
-    const index = composedPath.indexOf(listenerTarget);
-    if (index !== -1) {
-      for (let pathIndex = 0; pathIndex < index; pathIndex += 1) {
-        const node = composedPath[pathIndex];
-        if (isElementNode(node)) path.push(node);
-      }
-      appendLogicalPortalPath(path, root, composedPath[index - 1]);
-      return path;
+  if (index !== -1) {
+    for (let i = 0; i < index; i += 1) {
+      const node = composedPath![i];
+      if (isElementNode(node)) path.push(node);
     }
-  }
-
-  let child: EventTarget | null = null;
-  for (
-    let current = event.target;
-    current && current !== listenerTarget;
-    current = parentOf(current)
-  ) {
-    child = current;
-    if (isElementNode(current)) path.push(current);
+    child = composedPath![index - 1];
+  } else {
+    for (
+      let current = event.target;
+      current && current !== listenerTarget;
+      current = parentOf(current)
+    ) {
+      child = current;
+      if (isElementNode(current)) path.push(current);
+    }
   }
 
   appendLogicalPortalPath(path, root, child);
@@ -902,19 +565,7 @@ function appendLogicalPortalPath(
   }
 }
 
-function targetWithinRoot(
-  root: Container,
-  target: EventTarget | null,
-): boolean {
-  for (let current: unknown = target; current !== null;) {
-    if (current === root) return true;
-    current = parentOf(current);
-  }
-
-  return false;
-}
-
-function listenerTargetFor(
+export function listenerTargetFor(
   node: EventTarget | null,
   root: Container,
 ): Container | null {
@@ -926,16 +577,8 @@ function listenerTargetFor(
   return null;
 }
 
-function eventPriority(type: string): EventPriority {
+export function eventPriority(type: string): EventPriority {
   if (discreteEvents.has(type)) return "discrete";
   if (continuousEvents.has(type)) return "continuous";
   return "default";
-}
-
-function passiveHydrationEvent(type: string): boolean {
-  // Hydration listeners never call preventDefault, so scroll-blocking touch
-  // events can stay passive alongside the continuous set.
-  return (
-    continuousEvents.has(type) || type === "touchstart" || type === "touchend"
-  );
 }

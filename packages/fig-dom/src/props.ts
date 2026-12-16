@@ -190,29 +190,30 @@ export function hydrateElement(element: Element, nextProps: Props): void {
   // style prop into the same declaration and runs the bind callback (which
   // may set attributes), so a post-update enumeration could not tell
   // server-set names from client-set ones.
-  let serverStyles: string[] = [];
-  let styleAttributeIsCaptureOnly = false;
   if (__DEV__) {
     const hydratedStyles = hydratedStyleNames(element);
-    serverStyles = hydratedStyles.filter(
+    const serverStyles = hydratedStyles.filter(
       (name) => !annotatedViewTransitionStyle(element, name),
     );
-    styleAttributeIsCaptureOnly =
+    const styleAttributeIsCaptureOnly =
       hydratedStyles.length > 0 && serverStyles.length === 0;
+    const serverAttributes = attributeNames(element);
+
+    updateElement(element, {}, nextProps, { hydrating: true });
+
+    if (nextProps.suppressHydrationWarning !== true) {
+      warnExtraHydratedAttributes(
+        element,
+        nextProps,
+        serverStyles,
+        serverAttributes,
+        styleAttributeIsCaptureOnly,
+      );
+    }
+    return;
   }
-  const serverAttributes = __DEV__ ? attributeNames(element) : [];
 
   updateElement(element, {}, nextProps, { hydrating: true });
-
-  if (__DEV__ && nextProps.suppressHydrationWarning !== true) {
-    warnExtraHydratedAttributes(
-      element,
-      nextProps,
-      serverStyles,
-      serverAttributes,
-      styleAttributeIsCaptureOnly,
-    );
-  }
 }
 
 // Server-only attributes and styles are preserved (extensions and internal
@@ -232,7 +233,12 @@ function warnExtraHydratedAttributes(
   const html = isHtmlElement(element);
 
   for (const name of Object.keys(nextProps)) {
-    if (name === "bind" || reserved(name)) {
+    if (
+      name === "bind" ||
+      name === "mix" ||
+      name === "unsafeHTML" ||
+      reserved(name)
+    ) {
       continue;
     }
 
@@ -353,40 +359,27 @@ function hostAttributeName(name: string, html: boolean): string {
   return html ? name.toLowerCase() : name;
 }
 
-function setAttribute(
+export function setAttribute(
   element: Element,
   attribute: string,
   value: unknown,
 ): void {
+  const xlink = attribute === "xlink:href";
   if (isEmptyPropValue(value)) {
-    removeAttribute(element, attribute);
-    return;
-  }
-
-  if (attribute === "xlink:href") {
+    if (xlink) element.removeAttributeNS(xlinkNamespace, "href");
+    else element.removeAttribute(attribute);
+  } else if (xlink) {
     element.setAttributeNS(xlinkNamespace, attribute, String(value));
-    return;
+  } else {
+    element.setAttribute(attribute, String(value));
   }
-
-  element.setAttribute(attribute, String(value));
-}
-
-function removeAttribute(element: Element, attribute: string): void {
-  if (attribute === "xlink:href") {
-    element.removeAttributeNS(xlinkNamespace, "href");
-    return;
-  }
-
-  element.removeAttribute(attribute);
 }
 
 function reserved(name: string): boolean {
   return (
     name === "children" ||
     name === "key" ||
-    name === "mix" ||
     name === "suppressHydrationWarning" ||
-    name === "unsafeHTML" ||
     event(name)
   );
 }

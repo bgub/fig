@@ -17,13 +17,13 @@ import {
 import type { FigDataStore, FigDataReads } from "@bgub/fig/internal";
 import { expect, it } from "vitest";
 import { createRoot, flushSync, hydrateRoot } from "./index.ts";
-import { domRenderer } from "./renderer.ts";
+import { getDomRenderer } from "./renderer.ts";
 import { createViewTransitionCommitCoordinator } from "../../fig-reconciler/src/view-transitions.ts";
 import { waitForHostTurns } from "./test-utils.ts";
 
 let defer = false;
 const pending: Array<() => void> = [];
-domRenderer.installCommitCoordinator(
+getDomRenderer().installCommitCoordinator(
   createViewTransitionCommitCoordinator({
     apply: () => {},
     restore: () => {},

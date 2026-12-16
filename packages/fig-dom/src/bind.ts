@@ -54,6 +54,8 @@ export function hostBinding<T extends Element = Element>(
   return binding;
 }
 
+type BindKey = number | string;
+
 interface BindSlot {
   assetOwner: AssetResourceOwner | undefined;
   callback: Bind;
@@ -62,12 +64,12 @@ interface BindSlot {
   strictRan?: boolean;
 }
 
-const bindSlots = new WeakMap<Element, Map<string, BindSlot>>();
+const bindSlots = new WeakMap<Element, Map<BindKey, BindSlot>>();
 const suspendedBindElements = new WeakSet<Element>();
 
 interface PendingBind {
   element: Element;
-  key: string;
+  key: BindKey;
   update: boolean;
 }
 
@@ -121,76 +123,64 @@ export function updateBind(
   assetOwner?: AssetResourceOwner,
 ): void {
   const previous = bindSlots.get(element);
-  const descriptors = new Map<
-    string,
-    { callback: Bind; owner: object | undefined }
-  >();
+  if (isEmptyPropValue(value)) {
+    if (previous !== undefined) detachElementBind(element);
+    return;
+  }
+
+  const next = new Map<BindKey, BindSlot>();
   let position = 0;
+
+  function add(key: BindKey, callback: Bind, owner?: object): void {
+    const old = previous?.get(key);
+    const same =
+      old !== undefined &&
+      old.owner === owner &&
+      (owner !== undefined || old.callback === callback);
+    const slot: BindSlot = same
+      ? old
+      : { assetOwner, callback, owner, controller: null };
+    if (__DEV__ && !same && old !== undefined && old.owner === owner) {
+      slot.strictRan = old.strictRan;
+    }
+    slot.assetOwner = assetOwner;
+    slot.callback = callback;
+    next.set(key, slot);
+  }
+
   function collect(input: unknown): void {
-    if (isEmptyPropValue(input)) {
-      position++;
-      return;
+    if (isEmptyPropValue(input)) position++;
+    else if (Array.isArray(input)) input.forEach(collect);
+    else if (typeof input === "function") add(position++, input as Bind);
+    else if (isHostBinding(input)) {
+      if (next.has(input.slot)) throw new Error("Duplicate host binding slot.");
+      add(input.slot, input[HostBindingBrand], input.owner);
+    } else {
+      throw new Error("The bind prop must contain callbacks or host bindings.");
     }
-    if (Array.isArray(input)) {
-      input.forEach(collect);
-      return;
-    }
-    if (typeof input === "function") {
-      descriptors.set(`callback:${position++}`, {
-        callback: input as Bind,
-        owner: undefined,
-      });
-      return;
-    }
-    if (isHostBinding(input)) {
-      const key = `host:${input.slot}`;
-      if (descriptors.has(key)) throw new Error("Duplicate host binding slot.");
-      descriptors.set(key, {
-        callback: input[HostBindingBrand],
-        owner: input.owner,
-      });
-      return;
-    }
-    throw new Error("The bind prop must contain callbacks or host bindings.");
   }
-  collect(value);
-  // Retire removed owners before publishing any replacements.
+
+  // Single-callback fast path skips recursive array/host-binding inspection.
+  if (typeof value === "function") add(0, value as Bind);
+  else collect(value);
+
+  // Retire removed or replaced owners before publishing any replacements.
   if (previous !== undefined) {
-    for (const [key, slot] of previous) {
-      const next = descriptors.get(key);
-      if (
-        next === undefined ||
-        next.owner !== slot.owner ||
-        (next.owner === undefined && next.callback !== slot.callback)
-      )
-        removeBindSlot(slot);
+    for (const [key, old] of previous) {
+      if (next.get(key) !== old) removeBindSlot(old);
     }
   }
-  if (descriptors.size === 0) {
+
+  if (next.size === 0) {
     if (previous !== undefined) bindSlots.delete(element);
     return;
   }
-  const slots = new Map<string, BindSlot>();
-  for (const [key, next] of descriptors) {
-    const old = previous?.get(key);
-    const slot =
-      old !== undefined && old.owner === next.owner
-        ? old
-        : {
-            assetOwner,
-            callback: next.callback,
-            owner: next.owner,
-            controller: null,
-          };
-    slot.assetOwner = assetOwner;
-    slot.callback = next.callback;
-    slots.set(key, slot);
-  }
   // Publish every retained lifetime before user code can throw and trigger
   // teardown, including siblings whose update has not run yet.
-  bindSlots.set(element, slots);
-  for (const [key, slot] of slots)
+  bindSlots.set(element, next);
+  for (const [key, slot] of next) {
     scheduleBindSlot(element, key, slot, slot.owner !== undefined);
+  }
 }
 
 export function attachElementBind(element: Element): void {
@@ -200,8 +190,7 @@ export function attachElementBind(element: Element): void {
 
 export function suspendBind(element: Element): void {
   suspendedBindElements.add(element);
-  for (const slot of bindSlots.get(element)?.values() ?? [])
-    removeBindSlot(slot);
+  abortElementBinds(element);
 }
 
 export function resumeBind(element: Element): void {
@@ -210,14 +199,18 @@ export function resumeBind(element: Element): void {
 }
 
 export function detachElementBind(element: Element): void {
+  abortElementBinds(element);
+  bindSlots.delete(element);
+}
+
+function abortElementBinds(element: Element): void {
   for (const slot of bindSlots.get(element)?.values() ?? [])
     removeBindSlot(slot);
-  bindSlots.delete(element);
 }
 
 function scheduleBindSlot(
   element: Element,
-  key: string,
+  key: BindKey,
   slot: BindSlot,
   update: boolean,
 ): void {
@@ -231,7 +224,7 @@ function scheduleBindSlot(
 
 function runBindSlot(
   element: Element,
-  key: string,
+  key: BindKey,
   slot: BindSlot,
   update: boolean,
 ): void {

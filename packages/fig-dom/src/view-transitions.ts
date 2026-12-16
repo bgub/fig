@@ -4,7 +4,8 @@
  * @module
  */
 import { createViewTransitionCommitCoordinator } from "@bgub/fig-reconciler/view-transitions";
-import { domRenderer } from "./renderer.ts";
+import type { Container } from "./events.ts";
+import { getDomRenderer } from "./renderer.ts";
 import { viewTransitionHostConfig } from "./view-transition.ts";
 
 export {
@@ -13,11 +14,15 @@ export {
   type ViewTransitionPseudoElements,
 } from "./view-transition-pseudos.ts";
 
-const coordinator = createViewTransitionCommitCoordinator(
-  viewTransitionHostConfig,
-);
+let coordinator: ReturnType<
+  typeof createViewTransitionCommitCoordinator<Container, Element>
+> | null = null;
 
 /** Enables view transitions. */
 export function enableViewTransitions(): void {
-  domRenderer.installCommitCoordinator(coordinator);
+  getDomRenderer().installCommitCoordinator(
+    (coordinator ??= createViewTransitionCommitCoordinator(
+      viewTransitionHostConfig,
+    )),
+  );
 }

@@ -45,6 +45,7 @@
     "./package.json": "./package.json"
   },
   "types": "./dist/index.d.ts",
+  "sideEffects": false,
   "files": [
     "dist",
     "dist-development",

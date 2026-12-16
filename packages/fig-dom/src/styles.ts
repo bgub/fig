@@ -12,6 +12,7 @@ type StyleTarget = Record<string, unknown> & {
 };
 
 const warnedStyles = new Set<string>();
+const emptyStyle: Record<string, unknown> = {};
 
 export function updateStyle(
   element: Element,
@@ -32,14 +33,23 @@ export function updateStyle(
   const nextStyle = styleProps(next);
 
   for (const name of Object.keys(previousStyle)) {
-    if (!(name in nextStyle)) clearStyle(style, name);
+    if (!(name in nextStyle)) writeStyle(style, name, "", true);
   }
 
   for (const [name, value] of Object.entries(nextStyle)) {
     if (isEmptyPropValue(value)) {
-      clearStyle(style, name);
+      writeStyle(style, name, "", true);
+    } else if (typeof value === "number" || typeof value === "bigint") {
+      if (__DEV__) {
+        warnStyle(
+          `${name}:${typeof value}`,
+          `The style property "${name}" received a ${typeof value} ` +
+            `(${String(value)}); Fig style values must be strings, so this ` +
+            "style is ignored.",
+        );
+      }
     } else {
-      setStyle(style, name, value);
+      writeStyle(style, name, value, false);
     }
   }
 }
@@ -76,34 +86,20 @@ export function hydratedStyleNames(element: Element): string[] {
 function styleProps(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null
     ? (value as Record<string, unknown>)
-    : {};
+    : emptyStyle;
 }
 
-function setStyle(style: StyleTarget, name: string, value: unknown): void {
-  if (typeof value === "number" || typeof value === "bigint") {
-    if (__DEV__) {
-      warnStyle(
-        `${name}:${typeof value}`,
-        `The style property "${name}" received a ${typeof value} ` +
-          `(${String(value)}); Fig style values must be strings, so this ` +
-          "style is ignored.",
-      );
-    }
-    return;
-  }
-
+function writeStyle(
+  style: StyleTarget,
+  name: string,
+  value: unknown,
+  clear: boolean,
+): void {
   if (name.startsWith("--")) {
-    style.setProperty(name, String(value));
+    if (clear) style.removeProperty(name);
+    else style.setProperty(name, String(value));
   } else {
-    style[name] = value;
-  }
-}
-
-function clearStyle(style: StyleTarget, name: string): void {
-  if (name.startsWith("--")) {
-    style.removeProperty(name);
-  } else {
-    style[name] = "";
+    style[name] = clear ? "" : value;
   }
 }
 

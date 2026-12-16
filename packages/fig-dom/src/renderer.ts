@@ -1,8 +1,5 @@
 import type { Props } from "@bgub/fig";
 import {
-  ACTIVITY_TEMPLATE_ATTRIBUTE,
-  HYDRATION_SKIP_ATTRIBUTE,
-  TEXT_SEPARATOR_DATA,
   validateInstanceNesting,
   validateTextNesting,
 } from "@bgub/fig/internal";
@@ -22,71 +19,64 @@ import { attachSubtree, detachSubtree } from "./attachment.ts";
 import { deferBindCallbacks, resumeBind, suspendBind } from "./bind.ts";
 import {
   type Container,
-  disableRootHydration,
-  enableRootHydration,
   registerPortalChild,
   removePortalChild,
-  replayQueuedEvents,
+  scheduleHydrationReplay,
   setEventBatching,
 } from "./events.ts";
+import { preserveFocus } from "./focus.ts";
 import {
   shouldRestoreControlledFormState,
   updateParentSelect,
 } from "./form-controls.ts";
-import { hydrateElement, updateElement } from "./props.ts";
-import { preserveFocus } from "./focus.ts";
 import { insertDomNode } from "./placement.ts";
+import { updateElement } from "./props.ts";
 import { configureDomRefreshScheduler } from "./refresh-internal.ts";
-import {
-  enclosingSuspenseBoundaryStart,
-  isWithinSuspenseBoundary,
-  removeNode,
-  removeSuspenseBoundaryRange,
-  suspenseBoundaryFor,
-} from "./suspense-markers.ts";
 import {
   elementName,
   htmlNamespace,
   isElementNode,
-  isEmptyPropValue,
   mathNamespace,
   svgNamespace,
 } from "./tree.ts";
 
-type TextLike = Text | Comment;
-type HydrationNode = Element | TextLike | DocumentType;
-type RetriableSuspenseMarker = TextLike & { __figRetry?: () => void };
+export type TextLike = Text | Comment;
 
 declare const __FIG_DEV__: boolean | undefined;
 
 const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
-function isDocumentContainer(container: Container): container is Document {
+export function isDocumentContainer(
+  container: Container,
+): container is Document {
   return container.nodeType === 9;
 }
 
-const hostConfig: HostConfig<Container, Element, TextLike> = {
+export function isDocumentShellName(name: string): boolean {
+  return name === "html" || name === "head" || name === "body";
+}
+
+export const hostConfig: HostConfig<Container, Element, TextLike> = {
   createInstance: createDomElement,
   commitMutation: (container, mutate) =>
     deferBindCallbacks(() => preserveFocus(container, mutate)),
   createTextInstance: (text) => document.createTextNode(text),
-  // The dev gates below run at call time (never at module scope, which
-  // would throw on import wherever bundler defines don't apply). They must
-  // stay in block form — `if (dev) { validate() }` — not early-return form:
-  // esbuild only eliminates the constant branch (and with it the dom-nesting
-  // module import) at parse time, before symbol retention is decided; code
-  // after an `if (prod) return` keeps the import referenced and ships the
-  // whole module in production bundles.
-  validateInstanceNesting: (type, _props, ancestors) => {
-    if (__DEV__) {
-      validateInstanceNesting(type, ancestors);
-    }
-  },
-  validateTextNesting: (text, ancestors) => {
-    if (__DEV__) {
-      validateTextNesting(text, ancestors);
-    }
-  },
+  // Keep dev-only nesting validators out of production hostConfig so both
+  // dom-nesting.ts and the runtime ancestor-check overhead disappear in prod.
+  ...(__DEV__
+    ? {
+        validateInstanceNesting: (
+          type: string,
+          _props: Props,
+          ancestors: readonly string[],
+        ) => {
+          validateInstanceNesting(type, ancestors);
+        },
+        validateTextNesting: (text: string, ancestors: readonly string[]) => {
+          validateTextNesting(text, ancestors);
+        },
+      }
+    : undefined),
   containerType: (container) =>
     isElementNode(container) ? elementName(container) : null,
   appendInitialChild: (parent, child) => {
@@ -103,20 +93,6 @@ const hostConfig: HostConfig<Container, Element, TextLike> = {
   setTextContent: (instance, text) => {
     if (instance.textContent !== text) instance.textContent = text;
   },
-  getFirstHydratableChild: hydratableFirstChild,
-  getNextHydratableSibling: (node) =>
-    nextHydratableNode(node.nextSibling as HydrationNode | null),
-  canHydrateInstance: isHydratableElement,
-  canHydrateTextInstance: (node, text, suppressHydrationWarning) =>
-    isHydratableText(node) &&
-    (suppressHydrationWarning === true || node.nodeValue === text),
-  // Password managers and other browser extensions can append their own roots
-  // before hydration. Html, head, and body are document singletons, so retain
-  // an unmatched tail instead of clearing the document and its stylesheets.
-  canRetainHydrationTail: (instance) => {
-    const name = elementName(instance);
-    return name === "html" || name === "head" || name === "body";
-  },
   resolveSingletonInstance: documentSingleton,
   acquireSingletonInstance: (instance, props) => {
     removeAttributes(instance);
@@ -130,10 +106,10 @@ const hostConfig: HostConfig<Container, Element, TextLike> = {
   // (the server registers them and emits nothing inline): hydration must not
   // match them against the DOM cursor, and commit acquires/releases them in
   // the head registry instead of inserting/removing at the fiber position.
-  resolveHoistedInstance: (type, props, parent) => {
-    if (namespaceFor(type, parent) !== htmlNamespace) return null;
-    return adoptDocumentResource(type, props);
-  },
+  resolveHoistedInstance: (type, props, parent) =>
+    namespaceFor(type, parent) === htmlNamespace
+      ? adoptDocumentResource(type, props)
+      : null,
   commitHoistedInstance: acquireDocumentResource,
   commitAssetResources,
   removeHoistedInstance: releaseDocumentResource,
@@ -143,7 +119,7 @@ const hostConfig: HostConfig<Container, Element, TextLike> = {
   clearContainer: (container) => {
     clearDomChildren(container, isDocumentContainer(container));
     // Hydration-mismatch recovery may detach queued event targets; drain them.
-    queueMicrotask(replayQueuedEvents);
+    scheduleHydrationReplay();
   },
   insertBefore: (parent, child, before, portal) => {
     if (portal) registerPortalChild(parent, child, portal);
@@ -154,31 +130,9 @@ const hostConfig: HostConfig<Container, Element, TextLike> = {
     if (isElementNode(child) && optionLike(child)) updateParentSelect(child);
     attachSubtree(child);
   },
-  removeChild: (parent, child) => {
-    detachSubtree(child);
-    removePortalChild(child);
-    parent.removeChild(child);
-  },
-  commitTextUpdate: (text, value) => {
-    if (text.nodeValue !== value) text.nodeValue = value;
-  },
+  removeChild: removeDomChild,
+  commitTextUpdate: setTextNodeValue,
   commitUpdate: updateElement,
-  commitHydratedInstance: hydrateElement,
-  getActivityBoundary: activityBoundary,
-  getFirstActivityHydratable: (boundary) =>
-    nextHydratableNode(
-      activityTemplateContent(boundary).firstChild as HydrationNode | null,
-    ),
-  commitHydratedActivityBoundary: (boundary) => {
-    const parent = boundary.parentNode;
-    if (parent === null) return;
-
-    const content = activityTemplateContent(boundary);
-    while (content.firstChild !== null) {
-      parent.insertBefore(content.firstChild, boundary);
-    }
-    parent.removeChild(boundary);
-  },
   hideInstance: (instance) => {
     suspendBind(instance);
     (instance as HTMLElement).style.setProperty("display", "none", "important");
@@ -194,64 +148,22 @@ const hostConfig: HostConfig<Container, Element, TextLike> = {
   hideTextInstance: (text) => {
     text.nodeValue = "";
   },
-  unhideTextInstance: (text, value) => {
-    if (text.nodeValue !== value) text.nodeValue = value;
-  },
-  getSuspenseBoundary: suspenseBoundaryFor,
-  getEnclosingSuspenseBoundaryStart: enclosingSuspenseBoundaryStart,
-  isTargetWithinSuspenseBoundary: isWithinSuspenseBoundary,
-  shouldRecoverSuspenseMismatchAtRoot: (container, boundary) =>
-    isDocumentContainer(container) &&
-    isWithinSuspenseBoundary(container.documentElement, boundary),
-  registerSuspenseBoundaryRetry: (boundary, retry) => {
-    (boundary.start as RetriableSuspenseMarker).__figRetry = retry;
-  },
-  commitHydratedSuspenseBoundary: (boundary) => {
-    if (boundary.status === "completed" && !boundary.forceClientRender) {
-      removeNode(boundary.start);
-      removeNode(boundary.end);
-    } else {
-      removeSuspenseBoundaryRange(boundary);
-    }
-
-    queueMicrotask(replayQueuedEvents);
-  },
-  removeDehydratedSuspenseBoundary: (boundary) => {
-    // The replay pass drops queued events whose targets left the tree with
-    // the boundary.
-    removeSuspenseBoundaryRange(boundary);
-    queueMicrotask(replayQueuedEvents);
-  },
-  completeRootHydration: (container) => {
-    disableRootHydration(container);
-    // Non-discrete early events blocked on the pre-commit shell have no
-    // boundary hook to re-drain them; root completion is their backstop.
-    queueMicrotask(replayQueuedEvents);
-  },
-  resumeRootHydration: enableRootHydration,
+  unhideTextInstance: setTextNodeValue,
 };
 
-export const domRenderer: FigRenderer<Container, Element> =
-  createRenderer(hostConfig);
-setEventBatching(domRenderer.batchedUpdates);
-configureDomRefreshScheduler(domRenderer.scheduleRefresh);
+let renderer: FigRenderer<Container, Element> | null = null;
 
-// Real templates hold children in a content fragment; test doubles hold
-// them directly.
-function activityTemplateContent(boundary: Element): ParentNode {
-  return "content" in boundary ? (boundary.content as ParentNode) : boundary;
+export function getDomRenderer(): FigRenderer<Container, Element> {
+  if (renderer === null) {
+    renderer = createRenderer(hostConfig);
+    setEventBatching(renderer.batchedUpdates);
+    configureDomRefreshScheduler(renderer.scheduleRefresh);
+  }
+  return renderer;
 }
 
-function activityBoundary(node: Element | TextLike): Element | null {
-  return isElementNode(node) &&
-    elementName(node) === "template" &&
-    node.getAttribute(ACTIVITY_TEMPLATE_ATTRIBUTE) !== null
-    ? node
-    : null;
-}
-
-function isHydratableElement(node: Element | TextLike, type: string): boolean {
-  return isElementNode(node) && elementName(node) === type.toLowerCase();
+function setTextNodeValue(text: TextLike, value: string): void {
+  if (text.nodeValue !== value) text.nodeValue = value;
 }
 
 function createDomElement(
@@ -269,22 +181,15 @@ function documentSingleton(
   type: string,
   parent: Container | Element,
 ): Element | null {
+  const name = type.toLowerCase();
   if (isDocumentContainer(parent)) {
-    return type.toLowerCase() === "html" ? parent.documentElement : null;
+    return name === "html" ? parent.documentElement : null;
   }
 
   const owner = parent.ownerDocument;
-  if (owner == null) return null;
-  if (parent !== owner.documentElement) return null;
-
-  switch (type.toLowerCase()) {
-    case "head":
-      return owner.head;
-    case "body":
-      return owner.body;
-    default:
-      return null;
-  }
+  if (owner == null || parent !== owner.documentElement) return null;
+  if (name === "head") return owner.head;
+  return name === "body" ? owner.body : null;
 }
 
 function removeAttributes(element: Element): void {
@@ -293,40 +198,34 @@ function removeAttributes(element: Element): void {
   }
 }
 
+function removeDomChild(parent: Container | Element, child: Node): void {
+  detachSubtree(child);
+  removePortalChild(child);
+  parent.removeChild(child);
+}
+
 function clearDomChildren(
   parent: Container | Element,
   preserveShell: boolean,
 ): void {
-  let child = parent.firstChild as HydrationNode | null;
-
-  while (child !== null) {
-    const next = child.nextSibling as HydrationNode | null;
-    if (child.nodeType === 10) {
-      child = next;
-      continue;
-    }
-
-    if (preserveShell && isElementNode(child)) {
-      const name = elementName(child);
-      if (name === "html" || name === "head" || name === "body") {
-        clearDomChildren(child, true);
-        child = next;
-        continue;
-      }
-      if (
-        name === "script" ||
-        name === "style" ||
-        (name === "link" &&
-          child.getAttribute("rel")?.toLowerCase() === "stylesheet")
+  for (let child = parent.firstChild; child !== null;) {
+    const next = child.nextSibling;
+    if (child.nodeType !== 10) {
+      const name =
+        preserveShell && isElementNode(child) ? elementName(child) : null;
+      if (name !== null && isDocumentShellName(name)) {
+        clearDomChildren(child as Element, true);
+      } else if (
+        name !== "script" &&
+        name !== "style" &&
+        !(
+          name === "link" &&
+          (child as Element).getAttribute("rel")?.toLowerCase() === "stylesheet"
+        )
       ) {
-        child = next;
-        continue;
+        removeDomChild(parent, child);
       }
     }
-
-    detachSubtree(child);
-    removePortalChild(child);
-    parent.removeChild(child);
     child = next;
   }
 }
@@ -339,67 +238,6 @@ function namespaceFor(type: string, parent: Container | Element): string {
   return isElementNode(parent) && elementName(parent) !== "foreignobject"
     ? (parent.namespaceURI ?? htmlNamespace)
     : htmlNamespace;
-}
-
-function hydratableFirstChild(
-  parent: Container | Element,
-  props?: Props,
-): Element | TextLike | null {
-  if (props !== undefined && !isEmptyPropValue(props.unsafeHTML)) return null;
-
-  if (
-    isElementNode(parent) &&
-    elementName(parent) === "textarea" &&
-    props !== undefined &&
-    hasManagedTextareaContent(props)
-  ) {
-    return null;
-  }
-
-  return nextHydratableNode(parent.firstChild as HydrationNode | null);
-}
-
-// The server writes a text-separator comment (TEXT_SEPARATOR_DATA, the
-// shared protocol constant) between adjacent text nodes that come from
-// different fibers. The hydration cursor steps over separators when
-// advancing; only comments with exactly this data are skipped, so the
-// fig:suspense marker comments are never affected.
-// A DocumentType is document metadata rather than content represented by a
-// fiber, so full-document hydration advances through it to the existing html
-// element. This also matters when a root Suspense marker precedes the doctype.
-// Server-owned elements carrying the shared skip marker likewise have no
-// in-tree hydration fiber; the DOM renderer need not know why each exists.
-function nextHydratableNode(
-  node: HydrationNode | null,
-): Element | TextLike | null {
-  let current = node;
-  while (
-    current !== null &&
-    (isTextSeparator(current) ||
-      current.nodeType === 10 ||
-      isServerOwnedNode(current))
-  ) {
-    current = current.nextSibling as HydrationNode | null;
-  }
-  return current as Element | TextLike | null;
-}
-
-function isServerOwnedNode(node: HydrationNode): boolean {
-  return (
-    isElementNode(node) && node.getAttribute(HYDRATION_SKIP_ATTRIBUTE) !== null
-  );
-}
-
-function isTextSeparator(node: HydrationNode): boolean {
-  return node.nodeType === 8 && node.nodeValue === TEXT_SEPARATOR_DATA;
-}
-
-function hasManagedTextareaContent(props: Props): boolean {
-  return props.value !== undefined || props.defaultValue !== undefined;
-}
-
-function isHydratableText(node: Element | TextLike): boolean {
-  return node.nodeType === 3;
 }
 
 function optionLike(element: Element): boolean {

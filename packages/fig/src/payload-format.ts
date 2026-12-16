@@ -310,6 +310,7 @@ export interface PayloadGraphEncodeContext {
   // is popping the stack. A reverse id→object map would be redundant state.
   defined: object[];
   ids: WeakMap<object, number>;
+  sortKeys?: boolean;
 }
 
 interface PayloadGraphDecodeContext {
@@ -391,10 +392,9 @@ export function encodePayloadValueWithGraph(
     throw new Error("Functions cannot be serialized into the payload.");
   }
 
+  const encode = (child: unknown) => encodePayloadValueWithGraph(child, graph);
   if (Array.isArray(value)) {
-    return serializePayloadArray(value, graph, (item) =>
-      encodePayloadValueWithGraph(item, graph),
-    );
+    return serializePayloadArray(value, graph, encode);
   }
   if (value instanceof Date) {
     const json = value.toJSON();
@@ -405,19 +405,15 @@ export function encodePayloadValueWithGraph(
   }
   if (value instanceof Map) {
     return serializePayloadMap(value, graph, ([key, item]) => [
-      encodePayloadValueWithGraph(key, graph),
-      encodePayloadValueWithGraph(item, graph),
+      encode(key),
+      encode(item),
     ]);
   }
   if (value instanceof Set) {
-    return serializePayloadSet(value, graph, (item) =>
-      encodePayloadValueWithGraph(item, graph),
-    );
+    return serializePayloadSet(value, graph, encode);
   }
 
-  return serializePayloadPlainObject(value as object, graph, (child) =>
-    encodePayloadValueWithGraph(child, graph),
-  );
+  return serializePayloadPlainObject(value as object, graph, encode);
 }
 
 /** Serializes payload map. */
@@ -426,12 +422,9 @@ export function serializePayloadMap(
   graph: PayloadGraphEncodeContext,
   encodeEntry: (entry: [unknown, unknown]) => [PayloadModel, PayloadModel],
 ): PayloadModel {
-  const existing = payloadGraphReference(graph, value);
-  if (existing !== null) return existing;
-  const id = definePayloadGraphObject(graph, value);
-  const entries: Array<[PayloadModel, PayloadModel]> = [];
-  for (const entry of value) entries.push(encodeEntry(entry));
-  return { $fig: "map", id, entries };
+  const id = definePayloadGraphElement(graph, value);
+  if (typeof id !== "number") return id;
+  return { $fig: "map", id, entries: Array.from(value, encodeEntry) };
 }
 
 /** Serializes payload set. */
@@ -440,30 +433,9 @@ export function serializePayloadSet(
   graph: PayloadGraphEncodeContext,
   encodeItem: (value: unknown) => PayloadModel,
 ): PayloadModel {
-  const existing = payloadGraphReference(graph, value);
-  if (existing !== null) return existing;
-  const id = definePayloadGraphObject(graph, value);
-  const values: PayloadModel[] = [];
-  for (const item of value) values.push(encodeItem(item));
-  return { $fig: "set", id, values };
-}
-
-function payloadGraphReference(
-  graph: PayloadGraphEncodeContext,
-  value: object,
-): PayloadSpecialModel | null {
-  const id = graph.ids.get(value);
-  return id === undefined ? null : { $fig: "ref", id };
-}
-
-function definePayloadGraphObject(
-  graph: PayloadGraphEncodeContext,
-  value: object,
-): number {
-  graph.defined.push(value);
-  const id = graph.defined.length;
-  graph.ids.set(value, id);
-  return id;
+  const id = definePayloadGraphElement(graph, value);
+  if (typeof id !== "number") return id;
+  return { $fig: "set", id, values: Array.from(value, encodeItem) };
 }
 
 /** Checkpoint payload graph. */
@@ -488,9 +460,11 @@ export function definePayloadGraphElement(
   graph: PayloadGraphEncodeContext,
   value: object,
 ): number | PayloadSpecialModel {
-  const existing = payloadGraphReference(graph, value);
-  if (existing !== null) return existing;
-  return definePayloadGraphObject(graph, value);
+  const existing = graph.ids.get(value);
+  if (existing !== undefined) return { $fig: "ref", id: existing };
+  const id = graph.defined.push(value);
+  graph.ids.set(value, id);
+  return id;
 }
 
 /** Serializes payload array. */
@@ -499,9 +473,8 @@ export function serializePayloadArray<T>(
   graph: PayloadGraphEncodeContext,
   encodeChild: (value: T) => PayloadModel,
 ): PayloadModel {
-  const existing = payloadGraphReference(graph, value);
-  if (existing !== null) return existing;
-  const id = definePayloadGraphObject(graph, value);
+  const id = definePayloadGraphElement(graph, value);
+  if (typeof id !== "number") return id;
   return { $fig: "array", id, value: value.map(encodeChild) };
 }
 
@@ -511,35 +484,22 @@ export function serializePayloadPlainObject(
   graph: PayloadGraphEncodeContext,
   encodeChild: (value: unknown) => PayloadModel,
 ): PayloadModel {
-  const existing = payloadGraphReference(graph, value);
-  if (existing !== null) return existing;
-  const id = definePayloadGraphObject(graph, value);
-  return {
-    $fig: "object",
-    id,
-    value: encodePayloadRecord(plainPayloadObject(value), encodeChild),
-  };
-}
-
-function plainPayloadObject(value: object): Record<string, unknown> {
+  const id = definePayloadGraphElement(graph, value);
+  if (typeof id !== "number") return id;
   const prototype = Object.getPrototypeOf(value);
   if (prototype !== Object.prototype && prototype !== null) {
     throw new Error(
       `Cannot serialize ${prototype.constructor?.name ?? "object"} into the payload.`,
     );
   }
-  return value as Record<string, unknown>;
-}
-
-function encodePayloadRecord(
-  record: Record<string, unknown>,
-  encodeChild: (value: unknown) => PayloadModel,
-): Record<string, PayloadModel> {
+  const record = value as Record<string, unknown>;
   const encoded: Record<string, PayloadModel> = {};
-  for (const [name, child] of Object.entries(record)) {
-    encoded[name] = encodeChild(child);
+  const keys = Object.keys(record);
+  if (graph.sortKeys) keys.sort();
+  for (const name of keys) {
+    encoded[name] = encodeChild(record[name]);
   }
-  return encoded;
+  return { $fig: "object", id, value: encoded };
 }
 
 function encodePayloadNumber(value: number): number | PayloadSpecialModel {

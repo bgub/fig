@@ -6,64 +6,71 @@ declare const __FIG_DEV__: boolean | undefined;
 
 const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
-export class MetadataClaims {
-  private readonly byOwner = new Map<AssetResourceOwner, Props>();
-  private rendered: Props | null = null;
-  private winner: AssetResourceOwner;
+export interface MetadataClaims {
+  readonly byOwner: Map<AssetResourceOwner, Props>;
+  readonly element: Element;
+  readonly kind: "title" | "meta";
+  rendered: Props;
+  winner: AssetResourceOwner;
+}
 
-  constructor(
-    readonly element: Element,
-    private readonly resourceKind: "title" | "meta",
-    owner: AssetResourceOwner,
-    props: Props,
-  ) {
-    this.winner = owner;
-    this.byOwner.set(owner, props);
-    this.applyWinner(props);
+export function createMetadataClaims(
+  element: Element,
+  kind: "title" | "meta",
+  owner: AssetResourceOwner,
+  props: Props,
+): MetadataClaims {
+  const claims: MetadataClaims = {
+    byOwner: new Map(),
+    element,
+    kind,
+    rendered: {},
+    winner: owner,
+  };
+  setMetadataClaim(claims, owner, props);
+  return claims;
+}
+
+export function setMetadataClaim(
+  claims: MetadataClaims,
+  owner: AssetResourceOwner,
+  props: Props,
+  update?: boolean,
+): void {
+  const known = claims.byOwner.has(owner);
+  if (update && !known) {
+    if (__DEV__) throw new Error("Expected a live metadata claim.");
+    return;
   }
+  claims.byOwner.set(owner, props);
+  if (!known) claims.winner = owner;
+  if (claims.winner === owner) applyWinner(claims, props);
+}
 
-  acquire(owner: AssetResourceOwner, props: Props): void {
-    const isNewOwner = !this.byOwner.has(owner);
-    this.byOwner.set(owner, props);
-    if (isNewOwner) this.winner = owner;
-    if (this.winner === owner) this.applyWinner(props);
+/** Returns true when the last owner was released and the element can be removed. */
+export function releaseMetadataClaimEntry(
+  claims: MetadataClaims,
+  owner: AssetResourceOwner,
+): boolean {
+  if (!claims.byOwner.delete(owner)) {
+    if (__DEV__) throw new Error("Expected a live metadata claim.");
+    return false;
   }
-
-  update(owner: AssetResourceOwner, props: Props): void {
-    if (!this.byOwner.has(owner)) {
-      if (__DEV__) throw new Error("Expected a live metadata claim.");
-      return;
-    }
-    this.byOwner.set(owner, props);
-    if (this.winner === owner) this.applyWinner(props);
-  }
-
-  release(owner: AssetResourceOwner): "empty" | "retained" {
-    if (!this.byOwner.delete(owner)) {
-      if (__DEV__) throw new Error("Expected a live metadata claim.");
-      return "retained";
-    }
-    if (this.byOwner.size === 0) return "empty";
-    if (this.winner !== owner) return "retained";
-
-    let winner!: AssetResourceOwner;
+  if (claims.byOwner.size === 0) return true;
+  if (claims.winner === owner) {
     let props!: Props;
-    for (const [candidate, candidateProps] of this.byOwner) {
-      winner = candidate;
-      props = candidateProps;
-    }
-    this.winner = winner;
-    this.applyWinner(props);
-    return "retained";
+    for ([claims.winner, props] of claims.byOwner);
+    applyWinner(claims, props);
   }
+  return false;
+}
 
-  private applyWinner(props: Props): void {
-    updateElement(this.element, this.rendered ?? {}, props, {
-      assetOwner: this.winner,
-    });
-    if (this.resourceKind === "title") {
-      this.element.textContent = String(props.children ?? "");
-    }
-    this.rendered = props;
+function applyWinner(claims: MetadataClaims, props: Props): void {
+  updateElement(claims.element, claims.rendered, props, {
+    assetOwner: claims.winner,
+  });
+  if (claims.kind === "title") {
+    claims.element.textContent = String(props.children ?? "");
   }
+  claims.rendered = props;
 }

@@ -5,105 +5,79 @@ import {
   SUSPENSE_END_MARKER,
   SUSPENSE_PENDING_PREFIX,
 } from "@bgub/fig/internal";
-import type {
-  DehydratedSuspenseBoundary,
-  DehydratedSuspenseError,
-} from "@bgub/fig-reconciler";
+import type { DehydratedSuspenseBoundary } from "@bgub/fig-reconciler";
 
 // Parsing of the server's Suspense streaming markers (see
 // @bgub/fig/internal suspense-protocol) into dehydrated boundaries, plus the
 // DOM-range helpers that consume them.
 
 type TextLike = Text | Comment;
-
-interface SuspenseMarker {
-  id: string | null;
-  status: DehydratedSuspenseBoundary<Element, TextLike>["status"];
-}
+type BoundaryStatus = DehydratedSuspenseBoundary<Element, TextLike>["status"];
 
 export function suspenseBoundaryFor(
   node: Element | TextLike,
 ): DehydratedSuspenseBoundary<Element, TextLike> | null {
-  if (!isComment(node)) return null;
+  const initialStatus = suspenseStatus(node);
+  if (initialStatus === null) return null;
 
-  const marker = suspenseMarker(node);
-  return marker === null ? null : suspenseBoundary(node, marker);
-}
-
-function suspenseBoundary(
-  start: Comment,
-  initialMarker: SuspenseMarker,
-): DehydratedSuspenseBoundary<Element, TextLike> | null {
-  const end = suspenseBoundaryEnd(start);
+  const start = node as Comment;
+  const end = findBalancedMarker(start.nextSibling, true);
   if (end === null) return null;
+
   return {
     end,
     forceClientRender: false,
-    id: initialMarker.id,
+    id:
+      initialStatus === "pending"
+        ? start.data.slice(SUSPENSE_PENDING_PREFIX.length)
+        : null,
     start,
     get error() {
-      return suspenseBoundaryError(start);
+      const placeholder = start.nextSibling;
+      if (placeholder === null || !("dataset" in placeholder)) return null;
+      const { dataset } = placeholder as Element & { dataset: DOMStringMap };
+      return { digest: dataset.dgst, message: dataset.msg };
     },
     get status() {
-      return suspenseMarker(start)?.status ?? initialMarker.status;
+      return suspenseStatus(start) ?? initialStatus;
     },
   };
 }
 
-function suspenseMarker(node: Comment): SuspenseMarker | null {
-  if (node.data === SUSPENSE_COMPLETED_MARKER) {
-    return { id: null, status: "completed" };
-  }
-
-  if (node.data === SUSPENSE_CLIENT_MARKER) {
-    return { id: null, status: "client-rendered" };
-  }
-
-  if (node.data === SUSPENSE_BROWSER_MARKER) {
-    return { id: null, status: "browser-rendered" };
-  }
-
-  const pending = node.data.startsWith(SUSPENSE_PENDING_PREFIX)
-    ? node.data.slice(SUSPENSE_PENDING_PREFIX.length)
+function suspenseStatus(node: Node): BoundaryStatus | null {
+  if (node.nodeType !== 8) return null;
+  const data = (node as Comment).data;
+  if (data === SUSPENSE_COMPLETED_MARKER) return "completed";
+  if (data === SUSPENSE_CLIENT_MARKER) return "client-rendered";
+  if (data === SUSPENSE_BROWSER_MARKER) return "browser-rendered";
+  return data.startsWith(SUSPENSE_PENDING_PREFIX) &&
+    data.length > SUSPENSE_PENDING_PREFIX.length
+    ? "pending"
     : null;
-  if (pending !== null && pending !== "") {
-    return { id: pending, status: "pending" };
-  }
-  return null;
 }
 
-function suspenseBoundaryEnd(start: TextLike): TextLike | null {
+function findBalancedMarker(
+  node: Node | null,
+  forward: boolean,
+): Comment | null {
   let depth = 0;
 
   for (
-    let node: Node | null = start.nextSibling;
-    node !== null;
-    node = node.nextSibling
+    let current = node;
+    current !== null;
+    current = forward ? current.nextSibling : current.previousSibling
   ) {
-    if (!isComment(node)) continue;
-
-    if (suspenseMarker(node) !== null) {
-      depth += 1;
-      continue;
+    if (current.nodeType !== 8) continue;
+    const isEnd = (current as Comment).data === SUSPENSE_END_MARKER;
+    const isStart = !isEnd && suspenseStatus(current) !== null;
+    if (forward ? isStart : isEnd) depth += 1;
+    else if (forward ? isEnd : isStart) {
+      if (depth === 0) return current as Comment;
+      depth -= 1;
     }
-
-    if (node.data !== SUSPENSE_END_MARKER) continue;
-    if (depth === 0) return node;
-    depth -= 1;
   }
 
   return null;
-}
-
-function suspenseBoundaryError(start: Comment): DehydratedSuspenseError | null {
-  const placeholder = start.nextSibling;
-  if (placeholder === null || !("dataset" in placeholder)) return null;
-
-  const { dataset } = placeholder as Element & { dataset: DOMStringMap };
-  return {
-    digest: dataset.dgst,
-    message: dataset.msg,
-  };
 }
 
 // Event-target boundary discovery walks outward from the target instead of
@@ -119,24 +93,8 @@ export function enclosingSuspenseBoundaryStart(
   if (!isNode(target)) return null;
 
   for (let node: Node | null = target; node !== null; node = node.parentNode) {
-    let depth = 0;
-
-    for (
-      let sibling = node.previousSibling;
-      sibling !== null;
-      sibling = sibling.previousSibling
-    ) {
-      if (!isComment(sibling)) continue;
-
-      if (sibling.data === SUSPENSE_END_MARKER) {
-        depth += 1;
-        continue;
-      }
-
-      if (suspenseMarker(sibling) === null) continue;
-      if (depth === 0) return sibling;
-      depth -= 1;
-    }
+    const start = findBalancedMarker(node.previousSibling, false);
+    if (start !== null) return start;
   }
 
   return null;
@@ -148,52 +106,35 @@ export function isWithinSuspenseBoundary(
 ): boolean {
   if (!isNode(target)) return false;
 
-  const startParent = boundary.start.parentNode;
-  const endParent = boundary.end.parentNode;
+  const { start, end } = boundary;
+  const startParent = start.parentNode;
+  const endParent = end.parentNode;
   if (startParent === null && endParent === null) return false;
 
   for (let node: Node | null = target; node !== null; node = node.parentNode) {
-    if (node === boundary.start || node === boundary.end) return false;
+    if (node === start || node === end) return false;
 
     if (startParent !== null && node.parentNode === startParent) {
-      return isSiblingAfterStartBeforeEnd(node, boundary.start, boundary.end);
+      for (
+        let sibling: Node | null = node;
+        sibling !== null;
+        sibling = sibling.previousSibling
+      ) {
+        if (sibling === start) return true;
+        if (sibling === end) return false;
+      }
+      return false;
     }
-    if (
-      endParent !== null &&
-      endParent !== startParent &&
-      node.parentNode === endParent
-    ) {
-      return isSiblingBeforeEnd(node, boundary.end);
+    if (endParent !== null && node.parentNode === endParent) {
+      for (
+        let sibling: Node | null = node;
+        sibling !== null;
+        sibling = sibling.nextSibling
+      ) {
+        if (sibling === end) return true;
+      }
+      return false;
     }
-  }
-
-  return false;
-}
-
-function isSiblingAfterStartBeforeEnd(
-  node: Node,
-  start: Node,
-  end: Node,
-): boolean {
-  for (
-    let sibling: Node | null = node;
-    sibling !== null;
-    sibling = sibling.previousSibling
-  ) {
-    if (sibling === start) return true;
-    if (sibling === end) return false;
-  }
-
-  return false;
-}
-
-function isSiblingBeforeEnd(node: Node, end: Node): boolean {
-  for (
-    let sibling: Node | null = node;
-    sibling !== null;
-    sibling = sibling.nextSibling
-  ) {
-    if (sibling === end) return true;
   }
 
   return false;
@@ -212,10 +153,6 @@ export function removeSuspenseBoundaryRange(
 
 export function removeNode(node: Node): void {
   node.parentNode?.removeChild(node);
-}
-
-function isComment(node: Node): node is Comment {
-  return node.nodeType === 8;
 }
 
 function isNode(value: unknown): value is Node {

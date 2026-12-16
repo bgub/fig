@@ -21,7 +21,8 @@ import {
   on,
 } from "./event-descriptor.ts";
 import { type Container, registerRoot, unregisterRoot } from "./events.ts";
-import { domRenderer } from "./renderer.ts";
+import { attachHydration, registerHydrationRoot } from "./hydration.ts";
+import { getDomRenderer } from "./renderer.ts";
 import { adoptStreamedData } from "./streamed-data.ts";
 
 export { insertAssetResources } from "./asset-resources.ts";
@@ -58,15 +59,17 @@ export function readBrowser(reason?: BrowserRenderReason): void {
 }
 
 /** The flush sync. */
-export const flushSync = domRenderer.flushSync;
+export function flushSync<T>(this: void, callback: () => T): T {
+  return getDomRenderer().flushSync(callback);
+}
 
 /** Creates root. */
 export function createRoot(
   container: Container,
   options?: FigRootOptions,
 ): FigRoot {
-  const root = domRenderer.createRoot(container, options);
-  registerRoot(container, { run: (callback) => root.data.run(callback) });
+  const root = getDomRenderer().createRoot(container, options);
+  registerRoot(container, (callback) => root.data.run(callback));
   return withEventTeardown(root, container);
 }
 
@@ -76,12 +79,13 @@ export function hydrateRoot(
   children: FigNode,
   options?: FigRootOptions,
 ): FigRoot {
-  const root = domRenderer.hydrateRoot(container, children, options);
-  registerRoot(container, {
-    hydrate: (target, priority) =>
-      domRenderer.hydrateTarget(container, target, priority),
-    run: (callback) => root.data.run(callback),
-  });
+  attachHydration();
+  const renderer = getDomRenderer();
+  const root = renderer.hydrateRoot(container, children, options);
+  registerRoot(container, (callback) => root.data.run(callback));
+  registerHydrationRoot(container, (target, priority) =>
+    renderer.hydrateTarget(container, target, priority),
+  );
   // The root's handle is its renderer store, which accepts streamed rows.
   return withEventTeardown(
     root,
