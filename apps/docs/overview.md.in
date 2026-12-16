@@ -27,3 +27,7 @@ A [payload component](../../docs/6-payload.md) makes a server-rendered tree a da
 ## Load assets with their components
 
 A chart can declare its own stylesheet and font as [asset resources](../../docs/7-assets.md). Fig discovers them when it renders the chart, loads shared assets once, and can wait for the stylesheet before showing the chart.
+
+## UI components
+
+[`fig-cn`](https://fig-cn.bgub.dev) offers styled components built on [Fig Headless](../../packages/fig-headless/README.md). Choose a component and run its `npx shadcn@latest add` command to add the source to your project.

@@ -189,13 +189,14 @@ kbd {
   padding: 0 6px;
   font: 13px/20px monospace;
 }
-.github {
+.bar-link {
+  white-space: nowrap;
   font-size: 14px;
   color: var(--ink);
   font-weight: 600;
   margin-left: 10px;
 }
-.github span {
+.bar-link span {
   color: var(--plum);
   font-size: 17px;
 }
@@ -553,7 +554,7 @@ input {
   kbd {
     display: none;
   }
-  .github {
+  .bar-link {
     margin: 0;
   }
   main {
@@ -568,7 +569,7 @@ input {
   .bar {
     padding-inline: 19px;
   }
-  .github {
+  .bar-link {
     display: none;
   }
   .libraries {
