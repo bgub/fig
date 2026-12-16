@@ -1,7 +1,8 @@
 ---
 packages:
   "@bgub/fig-headless":
-    type: minor
+    replay:
+      - exit-prerelease(npm:@bgub/fig-headless)
 ---
 
 ## Menubars and more predictable widget interactions

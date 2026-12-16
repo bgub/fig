@@ -1,11 +1,8 @@
 ---
 packages:
-  "@bgub/fig-dom":
-    type: patch
   "@bgub/fig-headless":
-    type: patch
-  "@bgub/fig-reconciler":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@bgub/fig-headless)
 ---
 
 ## Fix shared portal targets and headless widget updates

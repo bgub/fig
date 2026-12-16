@@ -1,3 +1,27 @@
+## @bgub/fig-headless@0.1.0-alpha.3 (alpha)
+
+### Fix shared portal targets and headless widget updates
+
+- Nested portals can share a target such as `document.body`. Events follow each child's logical ancestors once in each phase.
+- Menubar triggers can read the bar and menu from separate context providers without causing a render loop.
+- Controlled Number Field edits snap and clamp before blur validation even when input and blur occur in the same task.
+
+### Keep context menus open after right-click
+
+Wait for the matching pointer release when the browser sends `contextmenu` early, so the same click cannot immediately dismiss the menu.
+
+### Multiple selection, validation and numeric inputs
+
+Select and Combobox accept `multiple: true` for array values and removable selections. Field supports native and asynchronous checks. The new Form and Number Field entries coordinate validated submission and native numeric editing.
+
+### Menubars and more predictable widget interactions
+
+The menu entry now exports `useMenubar` and `Menubar`. Menus support item-level `onSelect` and expose `data-highlighted` on the focused enabled item. Context menus skip disabled actions during navigation.
+
+Number Field preserves untouched values and uses the native step base. It clamps and snaps edits on commit by default, adds Page Up, Page Down, Home and End, and repeats held steps. Use `allowOutOfRange: true` and `snapOnStep: false` to keep raw edits for validation.
+
+Popover adds title and description parts and returns focus to the trigger when dismissed from inside. Native autofocus in a portaled child keeps its parent popover open. Popover and Select close when focus leaves, including when focus moves out of a portaled child popup. Select restores the selected highlight, exposes placeholder state and excludes disabled values from submission. List navigation handles rapid keys, Command skips filtered items and supports Home and End, Field preserves authored invalid state, and popup positioning respects authored overflow.
+
 ## @bgub/fig-headless@0.1.0-alpha.2 (alpha)
 
 ### Trim defensive guards and simplify package internals
