@@ -115,6 +115,7 @@ export {
   decodePayloadValue,
   definePayloadGraphElement,
   definePayloadProperty,
+  encodeJsonPayloadRow,
   encodePayloadDataEntries,
   encodePayloadValue,
   encodePayloadValueWithGraph,

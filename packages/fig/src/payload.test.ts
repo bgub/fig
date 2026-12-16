@@ -15,9 +15,12 @@ import {
 } from "./internal.ts";
 import {
   assertPayloadCodecMatches,
+  createPayloadGraphEncodeContext,
   decodePayloadValue,
-  encodePayloadValue,
+  encodeJsonPayloadRow,
   encodePayloadDataEntries,
+  encodePayloadValue,
+  encodePayloadValueWithGraph,
   jsonPayloadCodec,
   payloadCodecIdFromContentType,
   type PayloadRow,
@@ -61,7 +64,7 @@ function streamFromRows(
   return new ReadableStream({
     start(controller) {
       for (const row of rows) {
-        controller.enqueue(jsonPayloadCodec.encodeRow(row));
+        controller.enqueue(encodeJsonPayloadRow(row));
       }
       controller.close();
     },
@@ -83,8 +86,7 @@ function controlledRowStream(): {
   return {
     close: () => controller.close(),
     fail: (error: unknown) => controller.error(error),
-    push: (row: PayloadRow) =>
-      controller.enqueue(jsonPayloadCodec.encodeRow(row)),
+    push: (row: PayloadRow) => controller.enqueue(encodeJsonPayloadRow(row)),
     stream,
   };
 }
@@ -204,6 +206,79 @@ describe("decodePayloadStream", () => {
     expect(children[1]).toBe("body text");
 
     expect(await done).toEqual({ status: "complete" });
+  });
+
+  it("defaults a short element tuple to a null key and empty props", async () => {
+    await expect(decodeRows([model(0, ["$", "div"])])).resolves.toMatchObject({
+      type: "div",
+      key: null,
+      props: {},
+    });
+  });
+
+  it("rejects value tags and malformed tuples in element type position", async () => {
+    for (const type of [["$b", "42"], ["$fragment", 1], ["$c"], null]) {
+      await expect(decodeRows([model(0, element(type))])).rejects.toThrow(
+        "Invalid Payload element type",
+      );
+    }
+  });
+
+  it("rejects client element types pointing to a model row", async () => {
+    await expect(
+      decodeRows([model(1, ["$b", "42"]), model(0, element(["$c", 1]))]),
+    ).rejects.toThrow("Expected a client row");
+  });
+
+  it("requires plain object props, including through graph references", async () => {
+    for (const props of ["oops", [1], ["$a", 1, []], ["$d", "2026-01-01"]]) {
+      await expect(
+        decodeRows([model(0, ["$", "div", null, props])]),
+      ).rejects.toThrow("Invalid Payload element props");
+    }
+    await expect(
+      decodeRows([
+        model(1, ["$t", 1, []]),
+        model(0, ["$", "div", null, ["$r", 1]]),
+      ]),
+    ).rejects.toThrow("Invalid Payload element props");
+  });
+
+  it("stops at a failed model before sibling rows can read its graph or publish effects", async () => {
+    const rows = [
+      model(1, [
+        ["$o", 1, { leaked: true }],
+        ["$r", 999],
+      ]),
+      model(0, ["$r", 1]),
+      { tag: "data", value: [{ key: ["user"], value: "Ada" }] },
+      { tag: "assets", value: [{ kind: "stylesheet", href: "/late.css" }] },
+    ];
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode(
+            rows.map((row) => JSON.stringify(row)).join("\n") + "\n",
+          ),
+        );
+        controller.close();
+      },
+    });
+    const effects: string[] = [];
+    const { done, onStreamDone } = streamDone();
+    await expect(
+      decodePayloadStream(stream, {
+        hydrate() {
+          effects.push("data");
+        },
+        prepareAssets() {
+          effects.push("assets");
+        },
+        onStreamDone,
+      }),
+    ).rejects.toThrow("Payload referenced unknown object id 999.");
+    expect(await done).toMatchObject({ status: "failed" });
+    expect(effects).toEqual([]);
   });
 
   it("decodes fragments, suspense, and view transitions", async () => {
@@ -1137,10 +1212,38 @@ describe("Payload value tuples", () => {
     expect(raw.$fig).toBe("element");
   });
 
+  it("rejects a non-plain object without registering it in the graph", () => {
+    class Invalid {}
+    const value = new Invalid();
+    const graph = createPayloadGraphEncodeContext();
+    const encode = () => encodePayloadValueWithGraph(value, graph);
+    expect(encode).toThrow("Cannot serialize Invalid");
+    expect(encode).toThrow("Cannot serialize Invalid");
+    expect(graph.defined).toHaveLength(0);
+  });
+
+  it("rejects duplicate object ids across container types", () => {
+    expect(() =>
+      decodePayloadValue([
+        ["$o", 1, { a: 1 }],
+        ["$a", 1, [1, 2, 3]],
+      ]),
+    ).toThrow("Duplicate Payload object id 1.");
+  });
+
   it("rejects missing and inherited graph references", () => {
     for (const id of [1, "length", "__proto__"]) {
       expect(() => decodePayloadValue(["$r", id])).toThrow("unknown object id");
     }
+  });
+
+  it("rejects a second definition in a later row", async () => {
+    await expect(
+      decodeRows([
+        model(1, ["$o", 1, {}]),
+        model(0, ["$", "div", null, {}, 1]),
+      ]),
+    ).rejects.toThrow("Duplicate Payload object id 1.");
   });
 
   it("isolates graph-backed props even without a key to strip", async () => {

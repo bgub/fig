@@ -26,6 +26,7 @@ import {
 import {
   decodePayloadDataEntries,
   decodePayloadValue,
+  encodeJsonPayloadRow,
   encodePayloadDataEntries,
   encodePayloadValue,
   jsonPayloadCodec,
@@ -126,9 +127,7 @@ function decodeTestPayloadRows(
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
       for (const row of rows) {
-        controller.enqueue(
-          jsonPayloadCodec.encodeRow(row as unknown as PayloadRow),
-        );
+        controller.enqueue(encodeJsonPayloadRow(row as unknown as PayloadRow));
       }
       controller.close();
     },
@@ -218,6 +217,14 @@ describe("payload rendering", () => {
 
     expect(await renderToPayloadRows(children)).toEqual([
       { id: 0, tag: "model", value: [null, "child"] },
+    ]);
+  });
+
+  it("turns sparse slots before a nested child list into explicit undefined", async () => {
+    const children: FigNode[] = [];
+    children[1] = ["child"];
+    expect(await renderToPayloadRows(children)).toEqual([
+      { id: 0, tag: "model", value: [["$u"], "child"] },
     ]);
   });
 

@@ -18,7 +18,6 @@ import {
   ViewTransition,
 } from "./element.ts";
 import { readPromise } from "./hooks.ts";
-import { resolveHostMix } from "./mixin.ts";
 import {
   createPayloadClientReferenceResolver,
   type PayloadClientReference,
@@ -147,6 +146,7 @@ type DecodeChunk = {
   // be waiting on an asset gate. Truncation and abort reject only chunks
   // whose rows never arrived.
   arrived: boolean;
+  client?: true;
   // Materialized lazily: most rows settle synchronously at arrival and are
   // only ever read through result, so eagerly allocating a promise and
   // its controls per row would be waste.
@@ -298,6 +298,9 @@ class PayloadDecoder {
   private settle(result: PayloadDecodeCompletion): void {
     if (this.done) return;
     this.done = true;
+    // No more rows can reference this graph. Drop partial definitions on
+    // failure as well as completed ones retained by lazy holes.
+    this.objectRefs.clear();
     this.removeAbortListener();
     notifyObserver(this.options.onStreamDone, result);
   }
@@ -349,6 +352,7 @@ class PayloadDecoder {
           retainedAssets,
         );
         chunk.arrived = true;
+        chunk.client = true;
         this.fulfillChunk(chunk, component);
         return;
       }
@@ -500,14 +504,29 @@ class PayloadDecoder {
     switch (model[0]) {
       case "$": {
         const type = model[1];
+        const raw = model[3];
+        const key = model[2] ?? null;
+        // A freshly parsed JSON record cannot be shared or have a custom prototype.
+        if (
+          typeof type === "string" &&
+          model[4] === undefined &&
+          raw !== null &&
+          typeof raw === "object" &&
+          !Array.isArray(raw) &&
+          !Object.hasOwn(raw, "key")
+        ) {
+          return {
+            $$typeof: FigElementSymbol,
+            type,
+            key,
+            props: decodePayloadRecord(raw, this.decodeChild),
+          };
+        }
         const element: DecodingElement = {
           $$typeof: FigElementSymbol,
-          type:
-            typeof type === "string"
-              ? type
-              : (this.decodeSpecialModel(type) as ElementType<any>),
-          key: model[2],
-          props: model[3] ?? {},
+          type: typeof type === "string" ? type : this.decodeElementType(type),
+          key,
+          props: raw ?? {},
         };
         // Register before walking props so a descendant can refer to this element.
         if (model[4] !== undefined) {
@@ -518,51 +537,79 @@ class PayloadDecoder {
         this.decodeElementProps(element, model);
         return element;
       }
-      case "$c": {
-        const chunk = this.chunks.get(model[1]);
-        if (chunk === undefined || chunk.result.status !== "fulfilled") {
-          throw new Error(
-            `Payload model referenced client row ${model[1]} before it arrived.`,
-          );
-        }
-        return chunk.result.value;
-      }
-      case "$activity":
-        return Activity;
-      case "$fragment":
-        return Fragment;
       case "$l":
         // Abort and truncation must also reject holes that were never read.
         this.getChunk(model[1]);
         return createElement(PayloadHole, { decode: this, id: model[1] });
       case "$p":
         return this.chunkPromise(this.getChunk(model[1]));
+      case "$c":
+      case "$activity":
+      case "$fragment":
       case "$suspense":
-        return Suspense;
       case "$view-transition":
-        return ViewTransition;
+        return this.decodeElementType(model);
       default:
         return decodePayloadValueTag(model, this.objectRefs, this.decodeChild);
     }
+  }
+
+  private decodeElementType(
+    type: Exclude<PayloadElementModel[1], string>,
+  ): ElementType<any> {
+    if (Array.isArray(type)) {
+      if (
+        type[0] === "$c" &&
+        type.length === 2 &&
+        Number.isSafeInteger(type[1])
+      ) {
+        const chunk = this.chunks.get(type[1]);
+        if (chunk === undefined || chunk.result.status !== "fulfilled") {
+          throw new Error(
+            `Payload model referenced client row ${type[1]} before it arrived.`,
+          );
+        }
+        if (!chunk.client)
+          throw new Error(
+            "Invalid Payload element type. Expected a client row.",
+          );
+        return chunk.result.value as ElementType<any>;
+      }
+      if (type.length === 1) {
+        switch (type[0]) {
+          case "$activity":
+            return Activity;
+          case "$fragment":
+            return Fragment;
+          case "$suspense":
+            return Suspense;
+          case "$view-transition":
+            return ViewTransition;
+        }
+      }
+    }
+    throw new Error("Invalid Payload element type.");
   }
 
   private decodeElementProps(
     element: DecodingElement,
     model: PayloadElementModel,
   ): void {
-    const raw = element.props;
+    const raw = model[3];
+    const decoded = this.decodeModel(raw ?? null) ?? {};
+    const prototype = Object.getPrototypeOf(decoded);
+    if (prototype !== Object.prototype && prototype !== null) {
+      throw new Error(
+        "Invalid Payload element props. Expected a plain object.",
+      );
+    }
     // Only graph definitions and references can share props. Delivery gates
     // belong to individual elements, so give each one its own props identity.
-    let props: Props = Array.isArray(raw)
-      ? { ...(this.decodeModel(raw) as Props) }
-      : decodePayloadRecord(raw, this.decodeChild);
+    let props: Props = Array.isArray(raw) ? { ...decoded } : decoded;
     if (Object.hasOwn(props, "key")) {
       const { key, ...rest } = props;
       if (element.key === null && key !== undefined) element.key = key;
       props = rest;
-    }
-    if ("mix" in props && typeof element.type === "string") {
-      props = resolveHostMix(element.type, props);
     }
     element.props = props;
     const type = model[1];

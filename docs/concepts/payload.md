@@ -53,7 +53,7 @@ text/x-fig-payload; codec=json2; charset=utf-8
 
 The media type stays `text/x-fig-payload`. The `codec` parameter identifies the private wire encoding. Fig DOM rejects a response that declares a different codec, including the previous `json` format, and cancels the body before decoding. A missing header or codec parameter skips this check. The low-level `decodePayloadStream` API receives only bytes and cannot check the header.
 
-Within a model, an element is `["$", type, key, props]` with a fifth graph id only when the element needs reference identity. Props are ordinary JSON objects. For example, `["$", "span", null, {"children":"Row 42"}]` represents `<span>Row 42</span>`. Built-in types use named tuples such as `["$fragment"]`. A client type points to its row with `["$c", id]`.
+Within a model, an element is `["$", type, key, props]` with a fifth graph id only when the element needs reference identity. Props are ordinary JSON objects. For example, `["$", "span", null, {"children":"Row 42"}]` represents `<span>Row 42</span>`. Built-in types use named tuples such as `["$fragment"]`. A client type points to its row with `["$c", id]`. Only host strings, built-in type tuples, and client references are valid element types. A missing key defaults to `null`. Omitted or null props default to an empty record, and other props must decode to a plain object.
 
 Only a string starting with `$` in the first slot of a model array introduces a tag. A child list starting with such a string travels as `["$e", list]` after rendering and flattening. The lists inside container tuples already have a known role and need no escape. Strings elsewhere and object keys such as `$fig` and `__proto__` are ordinary data.
 
@@ -90,7 +90,7 @@ Data arrays preserve holes (`["$h"]`), explicit `undefined` (`["$u"]`), and `nul
 
 Functions, class instances, other non-plain objects, and non-global symbols are rejected.
 
-Object identity is request-wide. The first occurrence defines an object and later occurrences reference it, so shared and cyclic graphs survive decoding. Definitions always precede their references in a valid stream.
+Object identity is request-wide. The first occurrence defines an object and later occurrences reference it, so shared and cyclic graphs survive decoding. Definitions always precede their references in a valid stream. A failed or suspended render attempt discards its unpublished definitions. A duplicate definition or an unknown reference fails decoding immediately. After a parse or decode failure, the decoder ignores all later rows, including data and asset rows buffered in the same chunk.
 
 Promises have one wire shape but two meanings. A promise in a prop resolves through value serialization. A promise in child position resolves through node rendering: elements render, portals disappear, nested promises may outline again, and invalid children become error rows.
 

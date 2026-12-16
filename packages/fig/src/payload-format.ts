@@ -157,13 +157,10 @@ export interface PayloadCodec {
   readonly contentType: string;
   /**
    * Creates a streaming row decoder. The decoder calls `onRow` for each
-   * complete semantic row. If `onRow` throws, the decoder must propagate that
-   * error; when it can already see more complete sibling rows in the same
-   * input chunk, it should process those siblings before rethrowing so
-   * notifications already implied by earlier rows are not lost.
+   * complete semantic row. A parse or callback failure ends ingestion
+   * immediately, including any subsequent rows in the same chunk.
    */
   createDecoder(onRow: (row: PayloadRow) => void): PayloadRowDecoder;
-  encodeRow(row: PayloadRow): Uint8Array;
 }
 
 export interface PayloadRowDecoder {
@@ -171,7 +168,12 @@ export interface PayloadRowDecoder {
   flush(): void;
 }
 
-const textEncoder = new TextEncoder();
+let textEncoder: TextEncoder | undefined;
+
+export function encodeJsonPayloadRow(row: PayloadRow): Uint8Array {
+  textEncoder ??= new TextEncoder();
+  return textEncoder.encode(`${JSON.stringify(row)}\n`);
+}
 
 /**
  * Readable development-oriented codec: one JSON payload row per newline.
@@ -179,12 +181,7 @@ const textEncoder = new TextEncoder();
 export const jsonPayloadCodec: PayloadCodec = {
   id: "json2",
   contentType: "text/x-fig-payload; codec=json2; charset=utf-8",
-  createDecoder(onRow) {
-    return createJsonPayloadDecoder(onRow);
-  },
-  encodeRow(row) {
-    return textEncoder.encode(`${JSON.stringify(row)}\n`);
-  },
+  createDecoder: createJsonPayloadDecoder,
 };
 
 function createJsonPayloadDecoder(
@@ -196,7 +193,6 @@ function createJsonPayloadDecoder(
 
   function processBufferedLines(): void {
     let lineStart = 0;
-    let firstError: unknown;
 
     for (;;) {
       const newlineIndex = buffer.indexOf("\n", searchStart);
@@ -204,20 +200,11 @@ function createJsonPayloadDecoder(
         searchStart = buffer.length;
         break;
       }
-      try {
-        processPayloadLine(buffer.slice(lineStart, newlineIndex), onRow);
-      } catch (error) {
-        firstError ??= error;
-      }
+      processPayloadLine(buffer.slice(lineStart, newlineIndex), onRow);
       lineStart = newlineIndex + 1;
       searchStart = lineStart;
     }
 
-    if (firstError !== undefined) {
-      buffer = "";
-      searchStart = 0;
-      throw firstError;
-    }
     if (lineStart > 0) {
       buffer = buffer.slice(lineStart);
       searchStart -= lineStart;
@@ -306,13 +293,17 @@ export interface PayloadGraphEncodeContext {
 // Definitions precede references, including back edges in a cyclic graph.
 // Stream rows share one table; each standalone value or data batch gets its own.
 export class PayloadDecodeRefs {
-  private readonly values: unknown[] = [undefined];
+  private values: unknown[] = [undefined];
+
+  clear(): void {
+    this.values = [];
+  }
 
   define<T>(id: number, value: T, fill: (value: T) => void): T {
     if (!Number.isSafeInteger(id) || id < 1)
       throw new Error("Invalid Payload object id.");
     if (Object.hasOwn(this.values, id) && this.values[id] !== undefined)
-      return this.values[id] as T;
+      throw new Error(`Duplicate Payload object id ${id}.`);
     this.values[id] = value;
     try {
       fill(value);
@@ -483,14 +474,14 @@ export function serializePayloadPlainObject(
   graph: PayloadGraphEncodeContext,
   encodeChild: (value: unknown) => PayloadModel,
 ): PayloadModel {
-  const id = definePayloadGraphElement(graph, value);
-  if (typeof id !== "number") return id;
   const prototype = Object.getPrototypeOf(value);
   if (prototype !== Object.prototype && prototype !== null) {
     throw new Error(
       `Cannot serialize ${prototype.constructor?.name ?? "object"} into the payload.`,
     );
   }
+  const id = definePayloadGraphElement(graph, value);
+  if (typeof id !== "number") return id;
   const record = value as Record<string, unknown>;
   const encoded: Record<string, PayloadModel> = {};
   const keys = Object.keys(record);
@@ -529,7 +520,7 @@ function createValueDecoder(): (model: PayloadModel) => unknown {
 export function isPayloadSpecialModel(
   model: PayloadModel[],
 ): model is PayloadElementModel | PayloadSpecialModel {
-  return typeof model[0] === "string" && model[0].startsWith("$");
+  return typeof model[0] === "string" && model[0].charCodeAt(0) === 36;
 }
 
 export function decodePayloadValueTag(

@@ -25,6 +25,7 @@ import {
   definePayloadGraphElement,
   definePayloadProperty,
   describeInvalidChild,
+  encodeJsonPayloadRow,
   encodePayloadDataEntries,
   encodePayloadValueWithGraph,
   isActivity,
@@ -305,6 +306,7 @@ function performWork(request: PayloadRequest): void {
 }
 
 function retryTask(request: PayloadRequest, task: Task): void {
+  const graphCheckpoint = checkpointPayloadGraph(request.graph);
   const frame: RenderFrame = {
     // Tasks already capture a context snapshot when outlined. Provider
     // mutation is balanced, so retries can use that snapshot directly.
@@ -334,6 +336,8 @@ function retryTask(request: PayloadRequest, task: Task): void {
     emitRow(request, { id: task.id, tag: "model", value });
     finishTask(request);
   } catch (error) {
+    // No model row was published for this attempt, so its ids cannot be referenced.
+    rollbackPayloadGraph(request.graph, graphCheckpoint);
     if (isThenable(error)) {
       // The retry re-discovers nothing already deduped by request.assets, so
       // this attempt's assets must ship now; the task still settles into id.
@@ -480,6 +484,8 @@ function serializeNodeOrLazy(
   frame: RenderFrame,
   preserveElementIdentity = false,
 ): PayloadModel {
+  if (typeof node === "string" || node === null || typeof node === "boolean")
+    return node;
   const graphCheckpoint = checkpointPayloadGraph(frame.request.graph);
   const assetCheckpoint = frame.pendingAssets.length;
   try {
@@ -599,9 +605,16 @@ function serializeHostElement(
     frame.request.assets.append(preload, frame.pendingAssets);
   }
 
-  const previousImagePreloadsSuppressed = frame.imagePreloadsSuppressed;
-  frame.imagePreloadsSuppressed =
-    previousImagePreloadsSuppressed || suppressesImagePreloads(type);
+  if (frame.imagePreloadsSuppressed || !suppressesImagePreloads(type)) {
+    return serializeElementModel(
+      element,
+      type,
+      frame,
+      preserveIdentity,
+      "children",
+    );
+  }
+  frame.imagePreloadsSuppressed = true;
   try {
     return serializeElementModel(
       element,
@@ -611,7 +624,7 @@ function serializeHostElement(
       "children",
     );
   } finally {
-    frame.imagePreloadsSuppressed = previousImagePreloadsSuppressed;
+    frame.imagePreloadsSuppressed = false;
   }
 }
 
@@ -729,6 +742,14 @@ function serializeProps(
     // Component `mix` props still serialize (and fail loudly on functions).
     if (hostElement && name === "mix") continue;
     const child = props[name];
+    if (
+      typeof child === "string" ||
+      child === null ||
+      typeof child === "boolean"
+    ) {
+      definePayloadProperty(value, name, child);
+      continue;
+    }
     const isTreeProp =
       treeProps !== null &&
       (name === "children" ||
@@ -753,19 +774,27 @@ function serializeTreeArray(
   value: FigNode[],
   frame: RenderFrame,
 ): PayloadModel[] {
-  // Array.map preserves sparse root slots, which encode as null on the wire.
-  // Once nested arrays are flattened, iteration intentionally makes holes
-  // explicit undefined children, matching the existing flattening semantics.
-  let serialized: PayloadModel[];
-  if (value.some(Array.isArray)) {
-    serialized = [];
+  // Flat lists keep holes as null on the wire. Flattening turns them into
+  // explicit undefined children, including holes before the first nested list.
+  const serialized: PayloadModel[] = [];
+  const length = value.length;
+  let nested = false;
+  for (let i = 0; i < length; i++) {
+    if (Array.isArray(value[i])) {
+      nested = true;
+      break;
+    }
+  }
+  if (nested) {
     appendTreeArray(value, frame, serialized);
   } else {
-    serialized = value.map((child) => serializeNodeOrLazy(child, frame));
+    for (let i = 0; i < length; i++) {
+      serialized[i] = i in value ? serializeNodeOrLazy(value[i], frame) : null;
+    }
   }
   // Escape after flattening and rendering: a component can produce slot zero.
   const first = serialized[0];
-  return typeof first === "string" && first.startsWith("$")
+  return typeof first === "string" && first.charCodeAt(0) === 36
     ? ["$e", serialized]
     : serialized;
 }
@@ -959,7 +988,7 @@ function emitClientReference(
 }
 
 function emitRow(request: PayloadRequest, row: PayloadRow): void {
-  request.queuedRows.push(jsonPayloadCodec.encodeRow(row));
+  request.queuedRows.push(encodeJsonPayloadRow(row));
   flushRows(request);
 }
 
