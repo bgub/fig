@@ -1,3 +1,44 @@
+## @bgub/fig-reconciler@2.3.0
+
+### Improve runtime performance and shrink TanStack adapter bundles
+
+- **`@bgub/fig-tanstack-router`**: Structure server-only branches (`ServerLink`, `ServerTransitioner`, server route-asset caching, scroll-restoration script injection, and server error rendering) so browser production bundles tree-shake them cleanly while keeping full `@tanstack/store` reactivity interop, trimming `Fig TanStack Router Start surface` brotli size. Bail out unchanged `<Link>` components on navigation via `useReadableStore` target equality, memoize `<Link>` event mixins, omit undefined optional anchor attributes, avoid per-render prop cloning and `delete`-induced dictionary transitions in `route-assets`, and cut redundant hooks/closures in `useMatchValue`, `Match`, and `Transitioner`.
+- **`@bgub/fig-tanstack-start`**: Optimize `injectPayloadDocument` with native `Uint8Array.prototype.indexOf` marker scanning, single-copy marker injection, a single cancellable pull waiter (avoiding `Promise.race` reaction accumulation), and zero-collector fast-path stream completion.
+- **`@bgub/fig-tanstack-db`**: Avoid array allocations in `sameData` structural comparisons, avoid `Promise.all`/`.map` overhead for single-source live queries, and eliminate rest-argument slicing in `liveQuery`.
+- **`@bgub/fig`**, **`@bgub/fig-reconciler`**, **`@bgub/fig-dom`**, **`@bgub/fig-server`**: Avoid `delete props.key` slow-mode transitions in `createElement` via spec-identical object rest, remove `Object.entries` tuple allocations and redundant unshared element prop cloning during Payload decoding, fast-path plain `useState` hook cloning and hidden-state/commit tracking in `fig-reconciler`, eliminate key-array allocations in `fig-dom` prop updates, and optimize HTML escaping, attribute serialization, and style/tag/attribute caching in `fig-server`.
+
+### Fix shared portal targets and headless widget updates
+
+- Nested portals can share a target such as `document.body`. Events follow each child's logical ancestors once in each phase.
+- Menubar triggers can read the bar and menu from separate context providers without causing a render loop.
+- Controlled Number Field edits snap and clamp before blur validation even when input and blur occur in the same task.
+
+### Reduce reconciler bundle size and commit overhead
+
+Reuse render bookkeeping across commits, skip coordination work on ordinary
+renders, and prune deletion walks for host subtrees without portals or asset
+resources.
+
+### Optimize reconciler and element creation runtime performance
+
+- Replace linked-list hook storage in `@bgub/fig-reconciler` with copy-on-write hook arrays, track dirty hooks and Suspense retries in a single queue journal on `RenderAttempt`, and gate live-hook commit/teardown walks with `LiveHookStaticFlag`.
+- Add zero-allocation empty and single-child reconciliation paths, avoid redundant `reconcileCurrentChildren` calls on text-content host leaves, reuse unchanged `TextTag` props, and prune `lazilyPropagateParentContextChanges` when `contextMask === 0`.
+- Thread `root` through commit mutation walks, gate portal scans with `PortalStaticFlag`, fold transient flag clearing into preassembled host subtree commitment, move `dataDependenciesDirty` into `DataDependencyFlag`, and skip unused data-dependency bookkeeping when a renderer has no data reads.
+- Optimize `createElement`, `jsx`, brand checks, and `collectArrayChildren` in `@bgub/fig` to avoid rest-array allocations, repeated brand checks, and redundant `mix` lookups.
+
+### Simplify reconciler, data-store, and hydration internals
+
+- Simplify Suspense capture, commit-phase flag gating, hydration scope ownership, lane selection, and root-scoped hidden-boundary tracking in `@bgub/fig-reconciler`, and thread the active root directly through render and hook paths for O(1) root lookup on deep trees.
+- Preserve already-hydrated root DOM when recovering from an Activity hydration mismatch, reactivate selective hydration listeners before bindings run on Activity reveal, and track and merge colliding suspended data holds per lane without leaking across parked transition commits.
+- Centralize data-resource settlement transitions and single-pass subscription diffs in `@bgub/fig`, allow data-store handle methods to be destructured safely, harden reentrant `equals` and aborted dependent-lookup edge cases, and unify transition settlement observation.
+- Support selective hydration listener reactivation in `@bgub/fig-dom`.
+
+### Add `useOptimistic`
+
+- Use `useOptimistic(value)` to show a temporary value during a transition or action. Its setter accepts a value or an updater, just like `useState`.
+- Fig replays optimistic updates over new values, keeps them visible during preserved Suspense retries, and removes them when the owning transition commits or is cancelled.
+- HTML rendering returns the supplied value. Payload rendering rejects the hook in development. DevTools reports the displayed value and Fig Refresh recognizes the hook.
+
 ## @bgub/fig-reconciler@2.2.3
 
 ### Trim defensive guards and simplify package internals

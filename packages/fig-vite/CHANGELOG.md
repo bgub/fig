@@ -1,3 +1,11 @@
+## @bgub/fig-vite@2.0.3
+
+### Add `useOptimistic`
+
+- Use `useOptimistic(value)` to show a temporary value during a transition or action. Its setter accepts a value or an updater, just like `useState`.
+- Fig replays optimistic updates over new values, keeps them visible during preserved Suspense retries, and removes them when the owning transition commits or is cancelled.
+- HTML rendering returns the supplied value. Payload rendering rejects the hook in development. DevTools reports the displayed value and Fig Refresh recognizes the hook.
+
 ## @bgub/fig-vite@2.0.2
 
 ### Trim defensive guards and simplify package internals

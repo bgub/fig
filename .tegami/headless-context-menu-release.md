@@ -1,7 +1,8 @@
 ---
 packages:
   "@bgub/fig-headless":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@bgub/fig-headless)
 ---
 
 ## Keep context menus open after right-click
