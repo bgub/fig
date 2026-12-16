@@ -3555,24 +3555,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       currentFirstChild === null &&
       parent.tag !== PortalTag;
 
-    if (
-      typeof children === "string" &&
-      (currentFirstChild === null ||
-        (currentFirstChild.tag === TextTag &&
-          currentFirstChild.slot === 0 &&
-          currentFirstChild.sibling === null))
-    ) {
-      const next =
-        currentFirstChild === null
-          ? fiberFrom(children)
-          : reuseChild(currentFirstChild, children)!;
-      if (forcePlacement || (currentFirstChild === null && !isHydratingNewTree))
-        next.flags |= PlacementFlag;
-      next.return = parent;
-      parent.child = next;
-      return;
-    }
-
     // A key getter can synchronously flush a different renderer. Keep the
     // single child local and reuse slots only within this renderer.
     const slots = childSlots;
