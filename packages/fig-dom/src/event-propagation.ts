@@ -3,19 +3,18 @@ export interface PropagationState {
   stopped: boolean;
 }
 
+const UNCHANGED: PropertyDescriptor = {};
+
 export function withCurrentTarget<T>(
   event: Event,
   currentTarget: Element,
   callback: (event: Event) => T,
 ): T {
-  const restore = patchProperty(event, "currentTarget", {
-    value: currentTarget,
-  });
-
+  const previous = patch(event, "currentTarget", { value: currentTarget });
   try {
     return callback(event);
   } finally {
-    restore();
+    restore(event, "currentTarget", previous);
   }
 }
 
@@ -31,19 +30,22 @@ export function withPropagationState<T>(
     immediateStopped: false,
     stopped: !replay && event.cancelBubble === true,
   };
+  const nativeStop = event.stopPropagation.bind(event);
+  const nativeImmediate = event.stopImmediatePropagation.bind(event);
 
-  const restoreStop = patchEventMethod(event, "stopPropagation", () => {
-    state.stopped = true;
-  });
-  const restoreImmediate = patchEventMethod(
-    event,
-    "stopImmediatePropagation",
-    () => {
+  const prevStop = patch(event, "stopPropagation", {
+    value() {
       state.stopped = true;
-      state.immediateStopped = true;
+      nativeStop();
     },
-  );
-  const restoreCancelBubble = patchProperty(event, "cancelBubble", {
+  });
+  const prevImmediate = patch(event, "stopImmediatePropagation", {
+    value() {
+      state.stopped = state.immediateStopped = true;
+      nativeImmediate();
+    },
+  });
+  const prevCancel = patch(event, "cancelBubble", {
     get: () => state.stopped,
     set(value: unknown) {
       // Per spec, assigning false does nothing.
@@ -54,49 +56,35 @@ export function withPropagationState<T>(
   try {
     return callback(state);
   } finally {
-    restoreCancelBubble();
-    restoreImmediate();
-    restoreStop();
+    restore(event, "cancelBubble", prevCancel);
+    restore(event, "stopImmediatePropagation", prevImmediate);
+    restore(event, "stopPropagation", prevStop);
     // Reflect the logical stop through the restored native method. Some DOM
     // implementations expose cancelBubble as read-only.
     if (state.stopped) event.stopPropagation();
   }
 }
 
-function patchEventMethod(
-  event: Event,
-  name: "stopImmediatePropagation" | "stopPropagation",
-  onCall: () => void,
-): () => void {
-  const native = event[name];
-
-  return patchProperty(event, name, {
-    value() {
-      onCall();
-      native.call(event);
-    },
-  });
-}
-
-function patchProperty(
+function patch(
   target: object,
   name: PropertyKey,
   descriptor: PropertyDescriptor,
-): () => void {
+): PropertyDescriptor | undefined {
   const previous = Object.getOwnPropertyDescriptor(target, name);
-  const changed = Reflect.defineProperty(target, name, {
+  return Reflect.defineProperty(target, name, {
     configurable: true,
     ...descriptor,
-  });
-  if (!changed) return noop;
-
-  return previous === undefined
-    ? () => {
-        Reflect.deleteProperty(target, name);
-      }
-    : () => {
-        Reflect.defineProperty(target, name, previous);
-      };
+  })
+    ? previous
+    : UNCHANGED;
 }
 
-function noop(): void {}
+function restore(
+  target: object,
+  name: PropertyKey,
+  previous: PropertyDescriptor | undefined,
+): void {
+  if (previous === UNCHANGED) return;
+  if (previous === undefined) Reflect.deleteProperty(target, name);
+  else Reflect.defineProperty(target, name, previous);
+}

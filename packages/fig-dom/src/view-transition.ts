@@ -237,18 +237,23 @@ function hideCanceledSnapshots(
   // their pseudo-element names. The commit lifecycle owns that cleanup.
   const hideAnimations: Animation[] = [];
 
-  const hideGroup = (name: string): void => {
+  const hide = (
+    keyframes: PropertyIndexedKeyframes,
+    pseudoElement: string,
+  ): void => {
     hideAnimations.push(
-      element.animate(
-        { opacity: [0, 0], pointerEvents: ["none", "none"] },
-        {
-          duration: 0,
-          fill: "forwards",
-          pseudoElement: `::view-transition-group(${name})`,
-        },
-      ),
+      element.animate(keyframes, {
+        duration: 0,
+        fill: "forwards",
+        pseudoElement,
+      }),
     );
   };
+  const hideGroup = (name: string): void =>
+    hide(
+      { opacity: [0, 0], pointerEvents: ["none", "none"] },
+      `::view-transition-group(${name})`,
+    );
 
   try {
     for (const name of result.canceledNames) {
@@ -256,16 +261,7 @@ function hideCanceledSnapshots(
     }
     if (result.cancelRootSnapshot) {
       hideGroup("root");
-      hideAnimations.push(
-        element.animate(
-          { height: [0, 0], width: [0, 0] },
-          {
-            duration: 0,
-            fill: "forwards",
-            pseudoElement: "::view-transition",
-          },
-        ),
-      );
+      hide({ height: [0, 0], width: [0, 0] }, "::view-transition");
     }
   } catch {
     // Pseudo-element animation is best-effort: without it the canceled

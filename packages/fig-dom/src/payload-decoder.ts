@@ -32,12 +32,13 @@ export async function decodePayloadResponse(
   options: PayloadDecoderOptions = {},
 ): Promise<AwaitedFigNode> {
   const { signal } = context;
+  const cancel = () => response.body?.cancel().catch(noop);
   if (signal.aborted) {
-    await response.body?.cancel().catch(noop);
-    throw abortReason(signal);
+    await cancel();
+    throw signal.reason ?? new Error("Payload request aborted.");
   }
   if (!response.ok) {
-    await response.body?.cancel().catch(noop);
+    await cancel();
     throw new Error(`Payload request failed with status ${response.status}.`);
   }
   const body = response.body;
@@ -50,7 +51,7 @@ export async function decodePayloadResponse(
       response.headers.get("content-type"),
     );
   } catch (error) {
-    await body.cancel().catch(noop);
+    await cancel();
     throw error;
   }
 
@@ -62,21 +63,19 @@ export async function decodePayloadResponse(
     // Post-root failures surface through the rejected holes they strand;
     // observing the stream end keeps a failure that no longer has a pending
     // slot from being silently discarded in development.
-    onStreamDone: (result) => {
-      if (__DEV__ && result.status === "failed") {
-        console.error(
-          "Payload decode failed after its root value published:",
-          result.error,
-        );
-      }
-    },
+    onStreamDone: __DEV__
+      ? (result) => {
+          if (result.status === "failed") {
+            console.error(
+              "Payload decode failed after its root value published:",
+              result.error,
+            );
+          }
+        }
+      : undefined,
     prepareAssets: options.prepareAssets ?? insertAssetResources,
     retainAssets: options.retainAssets,
     resolveClientReference: options.resolveClientReference,
     signal,
   });
-}
-
-function abortReason(signal: AbortSignal): unknown {
-  return signal.reason ?? new Error("Payload request aborted.");
 }

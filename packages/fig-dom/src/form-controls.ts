@@ -1,4 +1,5 @@
 import type { Props } from "@bgub/fig";
+import { setAttribute } from "./props.ts";
 import { elementName, isElementNode, isEmptyPropValue } from "./tree.ts";
 
 export interface HostUpdateOptions {
@@ -30,22 +31,53 @@ export function updateFormControl(
 ): void {
   if (type === "select" && isValueProp(name)) return;
   if (type === "option" && name === "value") {
-    setAttribute(element, "value", formValue(value));
+    setAttribute(element, "value", value);
     return;
   }
 
   // Defaults live-write only on the instance's first client render. A
   // default that appears later must not clobber user-edited state.
   const initial = options.initial === true && options.hydrating !== true;
+  const target = element as Element & {
+    checked: boolean;
+    defaultChecked: boolean;
+    defaultValue: string;
+    value: string;
+  };
 
   if (name === "value") {
-    if (!isEmptyPropValue(value)) setFormValue(element, value);
+    if (!isEmptyPropValue(value)) {
+      const next = String(value);
+      if ("value" in target) {
+        if (target.value !== next) target.value = next;
+      } else {
+        setAttribute(element, "value", next);
+      }
+    }
   } else if (name === "defaultValue") {
-    setDefaultValue(element, value, type, initial && props.value === undefined);
-  } else if (name === "checked") {
-    if (value !== undefined) setLiveChecked(element, value);
-  } else if (name === "defaultChecked") {
-    setDefaultChecked(element, value, initial && props.checked === undefined);
+    const attributeValue = isEmptyPropValue(value) ? null : String(value);
+    const next = attributeValue ?? "";
+    if ("defaultValue" in target) target.defaultValue = next;
+    if (type === "textarea") element.textContent = next;
+    else setAttribute(element, "value", attributeValue);
+    if (
+      initial &&
+      props.value === undefined &&
+      "value" in target &&
+      target.value !== next
+    ) {
+      target.value = next;
+    }
+  } else if (name === "checked" || name === "defaultChecked") {
+    if (name === "checked" && value === undefined) return;
+    const checked = value === true;
+    if (name === "defaultChecked") {
+      if ("defaultChecked" in target) target.defaultChecked = checked;
+      setAttribute(element, "checked", checked);
+      if (!initial || props.checked !== undefined) return;
+    }
+    if ("checked" in target) target.checked = checked;
+    else setAttribute(element, "checked", checked);
   }
 }
 
@@ -87,13 +119,11 @@ export function updateParentSelect(
   applyDefault = false,
 ): void {
   const select = closestParentSelect(element);
-  if (select === null) return;
-
-  const state = selectStates.get(select);
-  if (state === undefined) return;
+  const state = select === null ? undefined : selectStates.get(select);
   if (
-    !state.controlled &&
-    (!applyDefault || !state.applyDefaultToInsertedOptions)
+    state === undefined ||
+    (!state.controlled &&
+      (!applyDefault || !state.applyDefaultToInsertedOptions))
   ) {
     return;
   }
@@ -132,127 +162,46 @@ export function optionMatchesInheritedSelectValue(option: Element): boolean {
   );
 }
 
-function setDefaultValue(
-  element: Element,
-  value: unknown,
-  type: string,
-  live: boolean,
-): void {
-  const attributeValue = formValue(value);
-  const next = attributeValue ?? "";
-  if ("defaultValue" in element) {
-    (element as Element & { defaultValue: string }).defaultValue = next;
-  }
-  if (type === "textarea") element.textContent = next;
-  else setAttribute(element, "value", attributeValue);
-  if (live && "value" in element) setLiveValue(element, next);
-}
-
-function setFormValue(element: Element, value: unknown): void {
-  const next = String(value);
-  if ("value" in element) setLiveValue(element, next);
-  else setAttribute(element, "value", next);
-}
-
-function setLiveValue(element: Element, value: string): void {
-  const target = element as Element & { value: string };
-  if (target.value !== value) target.value = value;
-}
-
-function setDefaultChecked(
-  element: Element,
-  value: unknown,
-  live: boolean,
-): void {
-  const checked = value === true;
-
-  if ("defaultChecked" in element) {
-    (element as Element & { defaultChecked: boolean }).defaultChecked = checked;
-  }
-  setAttribute(element, "checked", checked);
-  if (live) setLiveChecked(element, value);
-}
-
-function setLiveChecked(element: Element, value: unknown): void {
-  const checked = value === true;
-  if ("checked" in element) {
-    (element as Element & { checked: boolean }).checked = checked;
-  } else {
-    setAttribute(element, "checked", checked);
-  }
-}
-
-function formValue(value: unknown): string | null {
-  return isEmptyPropValue(value) ? null : String(value);
-}
-
 function applySelectValue(
   element: Element,
   values: string | ReadonlySet<string>,
 ): void {
   if (elementName(element) === "option") {
-    setOptionSelected(element, values);
+    (element as Element & { selected: boolean }).selected = optionMatchesValue(
+      element,
+      values,
+    );
     return;
   }
 
-  visitDescendantOptions(element, (option) => {
-    setOptionSelected(option, values);
-  });
-}
-
-function setOptionSelected(
-  option: Element,
-  values: string | ReadonlySet<string>,
-): void {
-  (option as Element & { selected: boolean }).selected = optionMatchesValue(
-    option,
-    values,
-  );
+  for (
+    let child = element.firstChild;
+    child !== null;
+    child = child.nextSibling
+  ) {
+    if (isElementNode(child)) applySelectValue(child, values);
+  }
 }
 
 function optionMatchesValue(
   option: Element,
   values: string | ReadonlySet<string>,
 ): boolean {
-  const explicitValue = option.getAttribute("value");
   const value =
-    explicitValue ?? (option.textContent ?? "").replace(/\s+/g, " ").trim();
+    option.getAttribute("value") ??
+    (option.textContent ?? "").replace(/\s+/g, " ").trim();
   return typeof values === "string" ? value === values : values.has(value);
 }
 
 function closestParentSelect(element: Element): Element | null {
-  let parent = element.parentNode;
-  while (parent !== null) {
-    if (isElementNode(parent) && elementName(parent) === "select")
+  for (let parent = element.parentNode; parent; parent = parent.parentNode) {
+    if (isElementNode(parent) && elementName(parent) === "select") {
       return parent;
-    parent = parent.parentNode;
+    }
   }
   return null;
 }
 
-function visitDescendantOptions(
-  element: Element,
-  visitor: (option: Element) => void,
-): void {
-  for (let child = element.firstChild; child !== null;) {
-    const next = child.nextSibling;
-    if (isElementNode(child)) {
-      if (elementName(child) === "option") visitor(child);
-      else visitDescendantOptions(child, visitor);
-    }
-    child = next;
-  }
-}
-
 function isValueProp(name: string): boolean {
   return name === "value" || name === "defaultValue";
-}
-
-function setAttribute(
-  element: Element,
-  name: string,
-  value: string | boolean | null,
-): void {
-  if (isEmptyPropValue(value)) element.removeAttribute(name);
-  else element.setAttribute(name, String(value));
 }

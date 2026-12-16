@@ -23,33 +23,43 @@ export interface NativeEventDescriptor<E extends Event = Event> {
 
 const NativeEventDescriptorsSymbol = Symbol.for("fig.native-event-descriptors");
 
-const eventMixin = createMixin(
-  (
-    context: MixinContext,
-    type: string,
-    callback: EventCallback,
-    options?: EventOptions,
-  ) => {
-    markClientOnlyHostBehavior(context, "on()");
-    const props = context.props as EventDescriptorProps;
-    let descriptors = props[NativeEventDescriptorsSymbol];
-    if (descriptors === undefined) {
-      descriptors = [];
-      // Non-enumerable: a spread copy of resolved host props must not share
-      // this array — the copied `mix` re-resolves into a fresh one.
-      Object.defineProperty(props, NativeEventDescriptorsSymbol, {
-        configurable: true,
-        value: descriptors,
+let eventMixin:
+  | ((
+      type: string,
+      callback: EventCallback,
+      options?: EventOptions,
+    ) => MixinDescriptor)
+  | null = null;
+
+function getEventMixin() {
+  return (eventMixin ??= createMixin(
+    (
+      context: MixinContext,
+      type: string,
+      callback: EventCallback,
+      options?: EventOptions,
+    ) => {
+      markClientOnlyHostBehavior(context, "on()");
+      const props = context.props as EventDescriptorProps;
+      let descriptors = props[NativeEventDescriptorsSymbol];
+      if (descriptors === undefined) {
+        descriptors = [];
+        // Non-enumerable: a spread copy of resolved host props must not share
+        // this array — the copied `mix` re-resolves into a fresh one.
+        Object.defineProperty(props, NativeEventDescriptorsSymbol, {
+          configurable: true,
+          value: descriptors,
+        });
+      }
+      descriptors.push({
+        callback,
+        options,
+        slot: mixinSlot(context),
+        type,
       });
-    }
-    descriptors.push({
-      callback,
-      options,
-      slot: mixinSlot(context),
-      type,
-    });
-  },
-);
+    },
+  ));
+}
 
 interface EventDescriptorProps {
   [NativeEventDescriptorsSymbol]?: NativeEventDescriptor[];
@@ -77,7 +87,7 @@ export function on(
   callback: EventCallback,
   options?: EventOptions,
 ): MixinDescriptor {
-  return eventMixin(type, callback, options);
+  return getEventMixin()(type, callback, options);
 }
 
 const emptyEventDescriptors: readonly never[] = [];
