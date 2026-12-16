@@ -150,7 +150,7 @@ export type PayloadDataHydrationEntry = Omit<FigDataHydrationEntry, "value"> & {
 
 export interface PayloadCodec {
   /**
-   * Opaque implementation id, e.g. "json" or "binary". Fig checks this id at
+   * Opaque implementation id, e.g. "json2" or "binary". Fig checks this id at
    * transport boundaries; the encoded byte layout is not a public contract.
    */
   readonly id: string;
@@ -177,8 +177,8 @@ const textEncoder = new TextEncoder();
  * Readable development-oriented codec: one JSON payload row per newline.
  */
 export const jsonPayloadCodec: PayloadCodec = {
-  id: "json",
-  contentType: "text/x-fig-payload; codec=json; charset=utf-8",
+  id: "json2",
+  contentType: "text/x-fig-payload; codec=json2; charset=utf-8",
   createDecoder(onRow) {
     return createJsonPayloadDecoder(onRow);
   },

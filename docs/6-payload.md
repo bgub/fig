@@ -51,7 +51,7 @@ const { stream, allReady, contentType } = renderToPayloadStream(
 
 ## What's on the wire
 
-Payload currently uses newline-delimited JSON rows, identified by `text/x-fig-payload; codec=json; charset=utf-8`. The encoding and row types are internal so applications only need to pass the byte stream between `renderToPayloadStream` and `decodePayloadStream`. For our scenario, three rows look like this (each is one line on the wire; wrapped here for readability):
+Payload currently uses newline-delimited JSON rows, identified by `text/x-fig-payload; codec=json2; charset=utf-8`. When serving Payload over HTTP, forward the `contentType` returned by `renderToPayloadStream` so Fig DOM can reject incompatible responses before decoding. For our scenario, three rows look like this (each is one line on the wire; wrapped here for readability):
 
 ```
 {"id":1,"tag":"client","value":{"id":"src/like-button.tsx#LikeButton","exportName":"LikeButton"}}
@@ -86,7 +86,7 @@ Some things are deliberately absent from the row model: server actions and tempo
 
 ## Serialization fidelity
 
-Payload data is not just `JSON.stringify` with crossed fingers. The shared value codec round-trips JSON scalars/arrays, plain objects (including a user-authored `$fig` key), shared references and cyclic graphs, `undefined`, `Date`, `Map`, `Set`, `BigInt`, non-finite numbers, `-0`, and global `Symbol.for` symbols. It rejects functions, class instances/non-plain objects, and non-global symbols.
+The shared value codec round-trips JSON scalars, arrays, plain objects, shared references and cyclic graphs, `undefined`, `Date`, `Map`, `Set`, `BigInt`, non-finite numbers, `-0`, and global `Symbol.for` symbols. In data arrays, it preserves the distinction between an empty slot, an explicit `undefined`, and `null`. It rejects functions, class instances and other non-plain objects, and non-global symbols.
 
 Payload-rendered values can additionally contain Fig elements, client references, and promises. The payload renderer encodes those as tagged tuples; ordinary data then goes through the shared value codec. The TanStack Start adapter uses the same helpers for document-data hydration, so data values don't silently degrade to JSON.
 

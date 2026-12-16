@@ -1158,7 +1158,7 @@ describe("Payload value tuples", () => {
 describe("payload codec negotiation", () => {
   it("extracts codec ids from content types", () => {
     expect(payloadCodecIdFromContentType(jsonPayloadCodec.contentType)).toBe(
-      "json",
+      "json2",
     );
     expect(payloadCodecIdFromContentType("text/x-fig-payload")).toBe(null);
     expect(
@@ -1166,7 +1166,21 @@ describe("payload codec negotiation", () => {
     ).toBe("binary");
   });
 
+  it("rejects the previous JSON codec before decoding", () => {
+    expect(() =>
+      assertPayloadCodecMatches(
+        jsonPayloadCodec,
+        "text/x-fig-payload; codec=json; charset=utf-8",
+      ),
+    ).toThrow(
+      'Payload codec mismatch: producer used "json" but this client expects "json2".',
+    );
+  });
+
   it("asserts codec matches, passing missing headers through", () => {
+    expect(() =>
+      assertPayloadCodecMatches(jsonPayloadCodec, jsonPayloadCodec.contentType),
+    ).not.toThrow();
     expect(() =>
       assertPayloadCodecMatches(jsonPayloadCodec, null),
     ).not.toThrow();

@@ -45,13 +45,13 @@ Rows, codecs, and graph encoding remain internal.
 
 ## Wire Format
 
-The current codec is newline-delimited JSON with:
+Payload uses newline-delimited JSON. The server returns this `Content-Type` header for the compact tuple format.
 
 ```text
-text/x-fig-payload; codec=json; charset=utf-8
+text/x-fig-payload; codec=json2; charset=utf-8
 ```
 
-This MIME type is fixed at the HTTP boundary, but the row shapes and byte encoding are not public APIs. Fig may replace them without changing application code.
+The media type stays `text/x-fig-payload`. The `codec` parameter identifies the private wire encoding. Fig DOM rejects a response that declares a different codec, including the previous `json` format, and cancels the body before decoding. A missing header or codec parameter skips this check. The low-level `decodePayloadStream` API receives only bytes and cannot check the header.
 
 Within a model, an element is `["$", type, key, props]` with a fifth graph id only when the element needs reference identity. Props are ordinary JSON objects. For example, `["$", "span", null, {"children":"Row 42"}]` represents `<span>Row 42</span>`. Built-in types use named tuples such as `["$fragment"]`. A client type points to its row with `["$c", id]`.
 
@@ -59,7 +59,7 @@ Only a string starting with `$` in the first slot of a model array introduces a 
 
 The stream decoder consumes freshly parsed arrays and objects in place. It registers graph definitions before walking their contents so back references can resolve. An element receiving a shared props record gets its own shallow copy for delivery gates.
 
-Deploy matching producers and consumers together. The codec id does not distinguish revisions of this private encoding.
+Deploy matching producers and consumers together and invalidate cached Payload responses when the encoding changes.
 
 Payload `useId` values use the `fig-pl-` prefix. The semantic row kinds are:
 
