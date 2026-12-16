@@ -86,7 +86,19 @@ for (const { path: route, markdownPath: path } of pages) {
     checkDiscovery(markdown);
     assert.ok(html.includes('href="/guides/one-route-migration"'));
     const prompt = html.match(/<p id="prompt-text">([^<]+)<\/p>/)?.[1];
-    assert.ok(prompt && markdown.includes(prompt));
+    assert.ok(prompt);
+    assert.equal(
+      prompt,
+      markdown.split("## Prompt for your coding agent\n\n")[1]?.split("\n")[0],
+    );
+    assert.match(
+      prompt,
+      /If the current project is a web app, offer to migrate it/,
+    );
+    assert.match(
+      prompt,
+      /Wait for my answer before editing files or installing packages/,
+    );
     for (const id of ["agent", "install", "configure", "render", "try"])
       assert.ok(html.includes(`id="${id}"`));
   }

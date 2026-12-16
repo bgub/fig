@@ -5,7 +5,7 @@ Try Fig on one React route before deciding whether to move more of the app. Run 
 ## Prompt for your coding agent
 
 ```text
-Read https://fig.bgub.dev/llms.txt and https://fig.bgub.dev/guides/one-route-migration.md. Inspect the project without editing files or installing packages. Ask whether I want to migrate an existing app or start a new project. Wait for my answer.
+Read https://fig.bgub.dev/llms.txt and https://fig.bgub.dev/guides/one-route-migration.md. Inspect the project without editing files or installing packages. If the current project is a web app, offer to migrate it to Fig. Ask whether I want to migrate an existing app or start a new project. Wait for my answer.
 
 For a migration, propose one route. Check its imports and shared layout for blockers. List the files you would change, the baseline tests, and exactly how to roll back. Stop if the route needs unsupported APIs or a wider rewrite. Wait for my approval of the plan before making changes.
 

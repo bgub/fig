@@ -2,7 +2,7 @@
 
 ## Prompt for your coding agent
 
-Read https://fig.bgub.dev/llms.txt and check whether the current project is a web app. Ask me whether I want to migrate an existing app to Fig or start a new project with Fig TanStack Start. Wait for my answer before editing files or installing packages.
+Read https://fig.bgub.dev/llms.txt and check whether the current project is a web app. If the current project is a web app, offer to migrate it to Fig. Ask me whether I want to migrate an existing app to Fig or start a new project with Fig TanStack Start. Wait for my answer before editing files or installing packages.
 
 Working with a React app? [Try one route and practice rolling it back](../../docs/one-route-migration.md) before changing the rest of the app. For a new project, follow the setup below.
 
