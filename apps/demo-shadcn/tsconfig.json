@@ -3,6 +3,7 @@
   "compilerOptions": {
     "jsx": "react-jsx",
     "jsxImportSource": "@bgub/fig-dom",
+    "allowJs": true,
     "noEmit": true
   },
   "include": ["src", "vite.config.ts"]

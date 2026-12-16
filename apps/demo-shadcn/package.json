@@ -3,9 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "vite build",
+    "build": "pnpm build:registry && vite build",
+    "build:registry": "node scripts/build-registry.mjs",
     "dev": "portless",
-    "dev:app": "vite",
+    "dev:app": "pnpm build:registry && vite",
     "preview": "vite preview",
     "test": "vitest run --config ../../vite.config.ts src"
   },
