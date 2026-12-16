@@ -85,7 +85,7 @@ describe("decodePayloadResponse", () => {
     ).rejects.toThrow("Payload response did not include a body.");
   });
 
-  it("rejects codec mismatches and cancels the body", async () => {
+  it("rejects the previous JSON codec and cancels the body before decoding", async () => {
     let cancelled = false;
     const body = new ReadableStream<Uint8Array>({
       cancel() {
@@ -96,12 +96,14 @@ describe("decodePayloadResponse", () => {
       decodePayloadResponse(
         new Response(body, {
           headers: {
-            "content-type": "text/x-fig-payload; codec=binary",
+            "content-type": "text/x-fig-payload; codec=json; charset=utf-8",
           },
         }),
         loaderContext(),
       ),
-    ).rejects.toThrow('Payload codec mismatch: producer used "binary"');
+    ).rejects.toThrow(
+      'Payload codec mismatch: producer used "json" but this client expects "json2".',
+    );
     expect(cancelled).toBe(true);
   });
 

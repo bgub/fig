@@ -5,7 +5,8 @@ export function imagePreloadFromHostProps(
   props: Props,
   suppressed: boolean,
 ): PreloadResource | null {
-  if (suppressed || type.toLowerCase() !== "img") return null;
+  if (suppressed || type.length !== 3 || type.toLowerCase() !== "img")
+    return null;
   if (props.loading === "lazy" || props.fetchpriority === "low") return null;
 
   const src = stringProp(props.src);
@@ -34,6 +35,7 @@ export function imagePreloadFromHostProps(
 }
 
 export function suppressesImagePreloads(type: string): boolean {
+  if (type.length !== 7 && type.length !== 8) return false;
   const normalizedType = type.toLowerCase();
   return normalizedType === "picture" || normalizedType === "noscript";
 }

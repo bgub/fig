@@ -1,5 +1,5 @@
 import { createDataStore, dataResource } from "@bgub/fig";
-import { jsonPayloadCodec } from "@bgub/fig/internal";
+import { encodeJsonPayloadRow, jsonPayloadCodec } from "@bgub/fig/internal";
 import { expect, it } from "vitest";
 import { createPayloadComponent } from "./payload-component.ts";
 import { deferred } from "./test-utils.ts";
@@ -45,7 +45,7 @@ it("stops a Payload data batch when an abort listener retires its generation", a
   try {
     const pending = store.refreshData(Page, props);
     controller.enqueue(
-      jsonPayloadCodec.encodeRow({ tag: "model", id: 0, value: "old page" }),
+      encodeJsonPayloadRow({ tag: "model", id: 0, value: "old page" }),
     );
     await expect(pending).resolves.toEqual({
       status: "fulfilled",
@@ -53,7 +53,7 @@ it("stops a Payload data batch when an abort listener retires its generation", a
     });
     await store.refreshData(child);
     controller.enqueue(
-      jsonPayloadCodec.encodeRow({
+      encodeJsonPayloadRow({
         tag: "data",
         value: [
           { key: ["accepted"], value: "before retirement" },

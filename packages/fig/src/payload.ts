@@ -18,7 +18,6 @@ import {
   ViewTransition,
 } from "./element.ts";
 import { readPromise } from "./hooks.ts";
-import { resolveHostMix } from "./mixin.ts";
 import {
   createPayloadClientReferenceResolver,
   type PayloadClientReference,
@@ -27,13 +26,14 @@ import {
   type ResolveClientReference,
 } from "./payload-client-reference.ts";
 import {
+  decodePayloadArray,
   decodePayloadDataEntries,
   decodePayloadRecord,
   decodePayloadValueTag,
   errorFromPayloadValue,
   isPayloadSpecialModel,
   jsonPayloadCodec,
-  type PayloadDecodeRefs,
+  PayloadDecodeRefs,
   type PayloadElementModel,
   type PayloadModel,
   type PayloadRow,
@@ -146,6 +146,7 @@ type DecodeChunk = {
   // be waiting on an asset gate. Truncation and abort reject only chunks
   // whose rows never arrived.
   arrived: boolean;
+  client?: true;
   // Materialized lazily: most rows settle synchronously at arrival and are
   // only ever read through result, so eagerly allocating a promise and
   // its controls per row would be waste.
@@ -191,7 +192,7 @@ class PayloadDecoder {
   readonly value: Promise<AwaitedFigNode>;
 
   private readonly chunks = new Map<number, DecodeChunk>();
-  private readonly objectRefs = new Map<number, unknown>();
+  private readonly objectRefs = new PayloadDecodeRefs();
   // Asset gates registered for a row id (assets rows carry `for`); consumed
   // when that row arrives.
   private readonly rowGates = new Map<number, Array<PromiseLike<void>>>();
@@ -204,20 +205,8 @@ class PayloadDecoder {
   private gateRelease: Promise<void> | null = null;
   private releaseGates: (() => void) | null = null;
   private removeAbortListener: () => void = noop;
-  // One closure and one refs adapter reused across every decoded model, so
-  // the per-node decode loop allocates only the decoded values themselves.
   private readonly decodeChild = (model: PayloadModel): unknown =>
     this.decodeModel(model);
-  private readonly valueRefs: PayloadDecodeRefs = {
-    define: (id, create, fill) => this.defineObjectRef(id, create, fill),
-    read: (id) => {
-      const existing = this.objectRefs.get(id);
-      if (existing === undefined) {
-        throw new Error(`Payload referenced unknown object id ${id}.`);
-      }
-      return existing;
-    },
-  };
 
   constructor(
     stream: ReadableStream<Uint8Array>,
@@ -309,6 +298,9 @@ class PayloadDecoder {
   private settle(result: PayloadDecodeCompletion): void {
     if (this.done) return;
     this.done = true;
+    // No more rows can reference this graph. Drop partial definitions on
+    // failure as well as completed ones retained by lazy holes.
+    this.objectRefs.clear();
     this.removeAbortListener();
     notifyObserver(this.options.onStreamDone, result);
   }
@@ -360,6 +352,7 @@ class PayloadDecoder {
           retainedAssets,
         );
         chunk.arrived = true;
+        chunk.client = true;
         this.fulfillChunk(chunk, component);
         return;
       }
@@ -497,143 +490,131 @@ class PayloadDecoder {
   }
 
   private decodeModel(model: PayloadModel): unknown {
-    if (model === null) return null;
-    if (Array.isArray(model)) return model.map(this.decodeChild);
-    if (typeof model !== "object") return model;
-
-    if (isPayloadSpecialModel(model)) return this.decodeSpecialModel(model);
-
-    return decodePayloadRecord(model, this.decodeChild);
+    if (model === null || typeof model !== "object") return model;
+    if (!Array.isArray(model))
+      return decodePayloadRecord(model, this.decodeChild);
+    return isPayloadSpecialModel(model)
+      ? this.decodeSpecialModel(model)
+      : decodePayloadArray(model, this.decodeChild);
   }
 
   private decodeSpecialModel(
     model: PayloadElementModel | PayloadSpecialModel,
   ): unknown {
-    switch (model.$fig) {
-      case "element": {
-        if (model.id !== undefined) {
-          return this.defineObjectRef(
-            model.id,
-            (): DecodingElement => ({
-              $$typeof: FigElementSymbol,
-              key: model.key,
-              props: {},
-              type: Fragment,
-            }),
-            (element) => {
-              element.type = this.decodeElementType(model.type);
-              const props = this.decodeModel(model.props) as Props;
-              element.props = props;
-              this.attachElementDelivery(model.type, props);
-            },
+    switch (model[0]) {
+      case "$": {
+        const type = model[1];
+        const raw = model[3];
+        const key = model[2] ?? null;
+        // A freshly parsed JSON record cannot be shared or have a custom prototype.
+        if (
+          typeof type === "string" &&
+          model[4] === undefined &&
+          raw !== null &&
+          typeof raw === "object" &&
+          !Array.isArray(raw) &&
+          !Object.hasOwn(raw, "key")
+        ) {
+          return {
+            $$typeof: FigElementSymbol,
+            type,
+            key,
+            props: decodePayloadRecord(raw, this.decodeChild),
+          };
+        }
+        const element: DecodingElement = {
+          $$typeof: FigElementSymbol,
+          type: typeof type === "string" ? type : this.decodeElementType(type),
+          key,
+          props: raw ?? {},
+        };
+        // Register before walking props so a descendant can refer to this element.
+        if (model[4] !== undefined) {
+          return this.objectRefs.define(model[4], element, (value) =>
+            this.decodeElementProps(value, model),
           );
         }
-        const type = this.decodeElementType(model.type);
-        const decodedProps = this.decodeModel(model.props) as
-          | (Props & { key?: Key | null })
-          | null
-          | undefined;
-        // Only shared/referenced prop objects need cloning so delivery gates
-        // key each element's own props object; ordinary `$fig: "object"`
-        // records without an `id` are already freshly owned by this element.
-        const isShared =
-          model.props !== null &&
-          typeof model.props === "object" &&
-          "$fig" in model.props &&
-          (model.props.$fig === "ref" ||
-            (model.props.$fig === "object" && model.props.id !== undefined));
-        let key = model.key;
-        let props: Props;
-        if (decodedProps == null) {
-          props = {};
-        } else if (
-          Object.prototype.propertyIsEnumerable.call(decodedProps, "key")
-        ) {
-          const { key: propsKey, ...rest } = decodedProps;
-          if (key === null && propsKey !== undefined) key = propsKey;
-          props = rest;
-        } else {
-          props = isShared ? { ...decodedProps } : decodedProps;
-        }
-        if ("mix" in props && typeof type === "string") {
-          props = resolveHostMix(type, props);
-        }
-        const element = {
-          $$typeof: FigElementSymbol,
-          type,
-          key,
-          props,
-        };
-        this.attachElementDelivery(model.type, props);
+        this.decodeElementProps(element, model);
         return element;
       }
-      case "client": {
-        const chunk = this.chunks.get(model.id);
-        if (chunk === undefined || chunk.result.status !== "fulfilled") {
-          throw new Error(
-            `Payload model referenced client row ${model.id} before it arrived.`,
-          );
-        }
-        return chunk.result.value;
-      }
-      case "activity":
-        return Activity;
-      case "fragment":
-        return Fragment;
-      case "lazy":
-        // Materialize the hole's chunk now: abort and truncation reject
-        // every unresolved chunk, which must include holes that decoded but
-        // were never read.
-        this.getChunk(model.id);
-        return createElement(PayloadHole, { decode: this, id: model.id });
-      case "promise":
-        // Promise props are handed straight to consumers, so the promise
-        // (and its thenable-registry tracking) materializes here.
-        return this.chunkPromise(this.getChunk(model.id));
-      case "suspense":
-        return Suspense;
-      case "view-transition":
-        return ViewTransition;
+      case "$l":
+        // Abort and truncation must also reject holes that were never read.
+        this.getChunk(model[1]);
+        return createElement(PayloadHole, { decode: this, id: model[1] });
+      case "$p":
+        return this.chunkPromise(this.getChunk(model[1]));
+      case "$c":
+      case "$activity":
+      case "$fragment":
+      case "$suspense":
+      case "$view-transition":
+        return this.decodeElementType(model);
       default:
-        // Every remaining tag is an ordinary value tag; the shared codec
-        // decoder handles it against this decode's request-wide ref store.
-        return decodePayloadValueTag(model, this.valueRefs, this.decodeChild);
+        return decodePayloadValueTag(model, this.objectRefs, this.decodeChild);
     }
   }
 
   private decodeElementType(
-    type: string | PayloadSpecialModel,
+    type: Exclude<PayloadElementModel[1], string>,
   ): ElementType<any> {
-    if (typeof type === "string") return type;
-    return this.decodeSpecialModel(type) as ElementType<any>;
+    if (Array.isArray(type)) {
+      if (
+        type[0] === "$c" &&
+        type.length === 2 &&
+        Number.isSafeInteger(type[1])
+      ) {
+        const chunk = this.chunks.get(type[1]);
+        if (chunk === undefined || chunk.result.status !== "fulfilled") {
+          throw new Error(
+            `Payload model referenced client row ${type[1]} before it arrived.`,
+          );
+        }
+        if (!chunk.client)
+          throw new Error(
+            "Invalid Payload element type. Expected a client row.",
+          );
+        return chunk.result.value as ElementType<any>;
+      }
+      if (type.length === 1) {
+        switch (type[0]) {
+          case "$activity":
+            return Activity;
+          case "$fragment":
+            return Fragment;
+          case "$suspense":
+            return Suspense;
+          case "$view-transition":
+            return ViewTransition;
+        }
+      }
+    }
+    throw new Error("Invalid Payload element type.");
   }
 
-  // A client-referencing element inherits its decode's unsettled row gate;
-  // the reference wrapper reads it per element instance at render.
-  private attachElementDelivery(
-    typeModel: string | PayloadSpecialModel,
-    props: Props,
+  private decodeElementProps(
+    element: DecodingElement,
+    model: PayloadElementModel,
   ): void {
-    if (typeof typeModel === "string" || typeModel.$fig !== "client") return;
-    this.clientReferences.attach(typeModel.id, props);
-  }
-
-  private defineObjectRef<T>(
-    id: number,
-    create: () => T,
-    fill: (value: T) => void,
-  ): T {
-    const existing = this.objectRefs.get(id);
-    if (existing !== undefined) return existing as T;
-
-    const value = create();
-    this.objectRefs.set(id, value);
-    try {
-      fill(value);
-      return value;
-    } catch (error) {
-      this.objectRefs.delete(id);
-      throw error;
+    const raw = model[3];
+    const decoded = this.decodeModel(raw ?? null) ?? {};
+    const prototype = Object.getPrototypeOf(decoded);
+    if (prototype !== Object.prototype && prototype !== null) {
+      throw new Error(
+        "Invalid Payload element props. Expected a plain object.",
+      );
+    }
+    // Only graph definitions and references can share props. Delivery gates
+    // belong to individual elements, so give each one its own props identity.
+    let props: Props = Array.isArray(raw) ? { ...decoded } : decoded;
+    if (Object.hasOwn(props, "key")) {
+      const { key, ...rest } = props;
+      if (element.key === null && key !== undefined) element.key = key;
+      props = rest;
+    }
+    element.props = props;
+    const type = model[1];
+    if (typeof type !== "string" && type[0] === "$c") {
+      this.clientReferences.attach(type[1], props);
     }
   }
 }

@@ -93,6 +93,28 @@ function renderNode(node: FigNode): FigNode {
 }
 
 describe("renderToPayloadStream → decodePayloadStream", () => {
+  it("discards graph definitions from a failed promise prop before encoding its sibling", async () => {
+    const Viewer = clientReference<{
+      first: Promise<unknown>;
+      second: Promise<unknown>;
+    }>({ id: "Viewer" });
+    const shared = { name: "Ada" };
+    const { decode, done } = decodeRender(
+      createElement(Viewer, {
+        first: Promise.resolve({ shared, bad: () => undefined }),
+        second: Promise.resolve(shared),
+      }),
+      {
+        render: { onError: () => ({ message: "invalid prop" }) },
+        resolveClientReference: () => "fig-viewer",
+      },
+    );
+    const { props } = (await decode) as FigElement;
+    await expect(props.first).rejects.toThrow("invalid prop");
+    await expect(props.second).resolves.toEqual({ name: "Ada" });
+    expect(await done).toEqual({ status: "complete" });
+  });
+
   it("round-trips promise-valued children as thenables in the decoded tree", async () => {
     const pending = deferred<string>();
     const child = pending.promise.then((value) =>

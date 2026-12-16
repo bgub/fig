@@ -100,26 +100,16 @@ function documentNode(rows, revision) {
   );
 }
 
-async function streamToText(stream) {
-  const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    text += decoder.decode(value, { stream: true });
-  }
-  return text + decoder.decode();
+// Reuse the renderer's UTF-8 bytes across iterations. Only stream creation
+// and decoding belong in the measured portion of each refresh.
+async function renderToPayloadBytes(node) {
+  const { stream, allReady } = renderToPayloadStream(node);
+  const bytes = await new Response(stream).bytes();
+  await allReady;
+  return bytes;
 }
 
-async function renderToPayloadText(node, options) {
-  const result = renderToPayloadStream(node, options);
-  await result.allReady;
-  return streamToText(result.stream);
-}
-
-function streamFromText(text) {
-  const bytes = new TextEncoder().encode(text);
+function streamFromBytes(bytes) {
   return new ReadableStream({
     start(controller) {
       controller.enqueue(bytes);
@@ -128,17 +118,41 @@ function streamFromText(text) {
   });
 }
 
+// Time the renderer and byte stream alone. Build the tree outside the timer
+// and drain bytes directly so the result excludes UTF-8 decoding.
+async function measureResourceEncodeOnly(_runtime, rows, iterations) {
+  const metrics = createScenarioMetrics();
+  const node = documentNode(rows, 1);
+  const elapsed = await measureAsync(async () => {
+    for (let iteration = 0; iteration < iterations; iteration += 1) {
+      const { stream, allReady } = renderToPayloadStream(node);
+      const reader = stream.getReader();
+      let bytes = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+      }
+      await allReady;
+      if (!bytes) throw new Error("Payload encode produced no bytes.");
+      metrics.payloadNodes += 1;
+    }
+  });
+
+  return { elapsed, metrics, operations: createOperationCounts() };
+}
+
 // Resource model: each refresh re-decodes the whole document into fresh
 // elements and renders the new root over the old — ordinary keyed
 // reconciliation with no identity bailouts.
 async function measureResourceRefresh(runtime, rows, iterations) {
   const metrics = createScenarioMetrics();
-  const texts = [
-    await renderToPayloadText(documentNode(rows, 1)),
-    await renderToPayloadText(documentNode(rows, 2)),
+  const buffers = [
+    await renderToPayloadBytes(documentNode(rows, 1)),
+    await renderToPayloadBytes(documentNode(rows, 2)),
   ];
   const initial = decodePayloadStream(
-    streamFromText(await renderToPayloadText(documentNode(rows, 0))),
+    streamFromBytes(await renderToPayloadBytes(documentNode(rows, 0))),
   );
   const initialValue = await initial;
 
@@ -150,7 +164,9 @@ async function measureResourceRefresh(runtime, rows, iterations) {
 
   const elapsed = await measureAsync(async () => {
     for (let iteration = 0; iteration < iterations; iteration += 1) {
-      const decode = decodePayloadStream(streamFromText(texts[iteration % 2]));
+      const decode = decodePayloadStream(
+        streamFromBytes(buffers[iteration % 2]),
+      );
       const value = await decode;
       flushSync(() => root.render(value));
       metrics.payloadNodes += 1;
@@ -165,14 +181,16 @@ async function measureResourceRefresh(runtime, rows, iterations) {
 // the pure reconciliation cost of fresh-element keyed diffing.
 async function measureResourceDecodeOnly(_runtime, rows, iterations) {
   const metrics = createScenarioMetrics();
-  const texts = [
-    await renderToPayloadText(documentNode(rows, 1)),
-    await renderToPayloadText(documentNode(rows, 2)),
+  const buffers = [
+    await renderToPayloadBytes(documentNode(rows, 1)),
+    await renderToPayloadBytes(documentNode(rows, 2)),
   ];
 
   const elapsed = await measureAsync(async () => {
     for (let iteration = 0; iteration < iterations; iteration += 1) {
-      const decode = decodePayloadStream(streamFromText(texts[iteration % 2]));
+      const decode = decodePayloadStream(
+        streamFromBytes(buffers[iteration % 2]),
+      );
       const value = await decode;
       if (value === null) throw new Error("Payload decode produced no root.");
       metrics.payloadNodes += 1;
@@ -208,6 +226,14 @@ export function payloadScenariosForRows(rows) {
       rows,
       measure: (runtime, iterations) =>
         measurePayloadNestedContainers(runtime, rows, iterations),
+      runtimes: [figOnlyRuntime],
+    },
+    {
+      group: "payload",
+      name: "payload.refresh-resource-encode-only",
+      rows,
+      measure: (runtime, iterations) =>
+        measureResourceEncodeOnly(runtime, rows, iterations),
       runtimes: [figOnlyRuntime],
     },
     {

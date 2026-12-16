@@ -45,13 +45,21 @@ Rows, codecs, and graph encoding remain internal.
 
 ## Wire Format
 
-The current codec is newline-delimited JSON with:
+Payload uses newline-delimited JSON. The server returns this `Content-Type` header for the compact tuple format.
 
 ```text
-text/x-fig-payload; codec=json; charset=utf-8
+text/x-fig-payload; codec=json2; charset=utf-8
 ```
 
-This MIME type is fixed at the HTTP boundary, but the row shapes and byte encoding are not public APIs. Fig may replace them without changing application code.
+The media type stays `text/x-fig-payload`. The `codec` parameter identifies the private wire encoding. Fig DOM rejects a response that declares a different codec, including the previous `json` format, and cancels the body before decoding. A missing header or codec parameter skips this check. The low-level `decodePayloadStream` API receives only bytes and cannot check the header.
+
+Within a model, an element is `["$", type, key, props]` with a fifth graph id only when the element needs reference identity. Props are ordinary JSON objects. For example, `["$", "span", null, {"children":"Row 42"}]` represents `<span>Row 42</span>`. Built-in types use named tuples such as `["$fragment"]`. A client type points to its row with `["$c", id]`. Only host strings, built-in type tuples, and client references are valid element types. A missing key defaults to `null`. Omitted or null props default to an empty record, and other props must decode to a plain object.
+
+Only a string starting with `$` in the first slot of a model array introduces a tag. A child list starting with such a string travels as `["$e", list]` after rendering and flattening. The lists inside container tuples already have a known role and need no escape. Strings elsewhere and object keys such as `$fig` and `__proto__` are ordinary data.
+
+The stream decoder consumes freshly parsed arrays and objects in place. It registers graph definitions before walking their contents so back references can resolve. An element receiving a shared props record gets its own shallow copy for delivery gates.
+
+Deploy matching producers and consumers together and invalidate cached Payload responses when the encoding changes.
 
 Payload `useId` values use the `fig-pl-` prefix. The semantic row kinds are:
 
@@ -78,9 +86,11 @@ Payload is richer than `JSON.stringify`. It supports:
 - shared references and cycles across supported containers; and
 - rendered elements, client references, and promises during Payload rendering.
 
+Data arrays preserve holes (`["$h"]`), explicit `undefined` (`["$u"]`), and `null` separately. Rendered children keep their existing rules. Sparse slots in a flat child list travel as `null`, and flattening nested lists produces explicit `undefined` children.
+
 Functions, class instances, other non-plain objects, and non-global symbols are rejected.
 
-Object identity is request-wide. The first occurrence defines an object and later occurrences reference it, so shared and cyclic graphs survive decoding. Definitions always precede their references in a valid stream.
+Object identity is request-wide. The first occurrence defines an object and later occurrences reference it, so shared and cyclic graphs survive decoding. Definitions always precede their references in a valid stream. A failed or suspended render attempt discards its unpublished definitions. A duplicate definition or an unknown reference fails decoding immediately. After a parse or decode failure, the decoder ignores all later rows, including data and asset rows buffered in the same chunk.
 
 Promises have one wire shape but two meanings. A promise in a prop resolves through value serialization. A promise in child position resolves through node rendering: elements render, portals disappear, nested promises may outline again, and invalid children become error rows.
 

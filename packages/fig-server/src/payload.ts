@@ -23,7 +23,9 @@ import {
   type DataStore,
   type DataStoreEntrySnapshot,
   definePayloadGraphElement,
+  definePayloadProperty,
   describeInvalidChild,
+  encodeJsonPayloadRow,
   encodePayloadDataEntries,
   encodePayloadValueWithGraph,
   isActivity,
@@ -186,7 +188,7 @@ type RenderFrame = {
 const errorStacks = new WeakMap<object, StackFrame>();
 type TreePropMode = "children" | "suspense" | null;
 type OutlineKind = "lazy" | "promise";
-type PayloadOutline = Extract<PayloadSpecialModel, { $fig: OutlineKind }>;
+type PayloadOutline = ["$l" | "$p", number];
 
 /** Renders to payload stream. */
 export function renderToPayloadStream(
@@ -304,6 +306,7 @@ function performWork(request: PayloadRequest): void {
 }
 
 function retryTask(request: PayloadRequest, task: Task): void {
+  const graphCheckpoint = checkpointPayloadGraph(request.graph);
   const frame: RenderFrame = {
     // Tasks already capture a context snapshot when outlined. Provider
     // mutation is balanced, so retries can use that snapshot directly.
@@ -333,6 +336,8 @@ function retryTask(request: PayloadRequest, task: Task): void {
     emitRow(request, { id: task.id, tag: "model", value });
     finishTask(request);
   } catch (error) {
+    // No model row was published for this attempt, so its ids cannot be referenced.
+    rollbackPayloadGraph(request.graph, graphCheckpoint);
     if (isThenable(error)) {
       // The retry re-discovers nothing already deduped by request.assets, so
       // this attempt's assets must ship now; the task still settles into id.
@@ -453,12 +458,12 @@ function serializeNode(node: FigNode, frame: RenderFrame): PayloadModel {
   }
 
   if (node === null || node === undefined || typeof node === "boolean") {
-    return node === undefined ? { $fig: "undefined" } : node;
+    return node === undefined ? ["$u"] : node;
   }
 
-  if (typeof node === "string" || typeof node === "number") {
-    return node;
-  }
+  if (typeof node === "string") return node;
+  if (typeof node === "number")
+    return encodePayloadValueWithGraph(node, frame.request.graph);
 
   if (isPortal(node)) return null;
   if (isValidElement(node)) return serializeElement(node, frame, false);
@@ -479,6 +484,8 @@ function serializeNodeOrLazy(
   frame: RenderFrame,
   preserveElementIdentity = false,
 ): PayloadModel {
+  if (typeof node === "string" || node === null || typeof node === "boolean")
+    return node;
   const graphCheckpoint = checkpointPayloadGraph(frame.request.graph);
   const assetCheckpoint = frame.pendingAssets.length;
   try {
@@ -517,7 +524,7 @@ function serializeElement(
   if (type === Fragment) {
     return serializeElementModel(
       element,
-      { $fig: "fragment" },
+      ["$fragment"],
       frame,
       preserveIdentity,
       "children",
@@ -528,7 +535,7 @@ function serializeElement(
     const clientId = emitClientReference(frame.request, type);
     return serializeElementModel(
       element,
-      { $fig: "client", id: clientId },
+      ["$c", clientId],
       frame,
       preserveIdentity,
     );
@@ -545,7 +552,7 @@ function serializeElement(
   if (isSuspense(type)) {
     return serializeElementModel(
       element,
-      { $fig: "suspense" },
+      ["$suspense"],
       frame,
       preserveIdentity,
       "suspense",
@@ -559,7 +566,7 @@ function serializeElement(
   if (isActivity(type)) {
     return serializeElementModel(
       element,
-      { $fig: "activity" },
+      ["$activity"],
       frame,
       preserveIdentity,
       "children",
@@ -569,7 +576,7 @@ function serializeElement(
   if (isViewTransition(type)) {
     return serializeElementModel(
       element,
-      { $fig: "view-transition" },
+      ["$view-transition"],
       frame,
       preserveIdentity,
       "children",
@@ -598,9 +605,16 @@ function serializeHostElement(
     frame.request.assets.append(preload, frame.pendingAssets);
   }
 
-  const previousImagePreloadsSuppressed = frame.imagePreloadsSuppressed;
-  frame.imagePreloadsSuppressed =
-    previousImagePreloadsSuppressed || suppressesImagePreloads(type);
+  if (frame.imagePreloadsSuppressed || !suppressesImagePreloads(type)) {
+    return serializeElementModel(
+      element,
+      type,
+      frame,
+      preserveIdentity,
+      "children",
+    );
+  }
+  frame.imagePreloadsSuppressed = true;
   try {
     return serializeElementModel(
       element,
@@ -610,34 +624,30 @@ function serializeHostElement(
       "children",
     );
   } finally {
-    frame.imagePreloadsSuppressed = previousImagePreloadsSuppressed;
+    frame.imagePreloadsSuppressed = false;
   }
 }
 
 function serializeElementModel(
   element: FigElement,
-  type: PayloadElementModel["type"],
+  type: PayloadElementModel[1],
   frame: RenderFrame,
   preserveIdentity: boolean,
   treeProps: TreePropMode = null,
-): PayloadModel {
+): PayloadElementModel | ["$r", number] {
   const id = preserveIdentity
     ? definePayloadGraphElement(frame.request.graph, element)
     : undefined;
   if (typeof id === "object") return id;
-  const model: PayloadElementModel = {
-    $fig: "element",
-    key: element.key,
-    props: serializeProps(
-      element.props,
-      frame,
-      treeProps,
-      typeof type === "string",
-    ),
-    type,
-  };
-  if (id !== undefined) model.id = id;
-  return model;
+  const props = serializeProps(
+    element.props,
+    frame,
+    treeProps,
+    typeof type === "string",
+  );
+  return id === undefined
+    ? ["$", type, element.key, props]
+    : ["$", type, element.key, props, id];
 }
 
 function serializeFunctionComponent(
@@ -713,7 +723,7 @@ function serializeProps(
   frame: RenderFrame,
   treeProps: TreePropMode,
   hostElement = false,
-): PayloadModel {
+): Record<string, PayloadModel> {
   const clientOnlyBehavior = hostElement
     ? clientOnlyHostBehavior(props)
     : undefined;
@@ -725,24 +735,34 @@ function serializeProps(
   }
 
   const value: Record<string, PayloadModel> = {};
-  for (const name of Object.keys(props)) {
+  for (const name in props) {
+    if (!Object.hasOwn(props, name)) continue;
     // A host `mix` already resolved into these props at element creation;
     // the marker itself holds descriptors (functions) and stays server-side.
     // Component `mix` props still serialize (and fail loudly on functions).
     if (hostElement && name === "mix") continue;
     const child = props[name];
+    if (
+      typeof child === "string" ||
+      child === null ||
+      typeof child === "boolean"
+    ) {
+      definePayloadProperty(value, name, child);
+      continue;
+    }
     const isTreeProp =
       treeProps !== null &&
       (name === "children" ||
         (treeProps === "suspense" && name === "fallback"));
-    value[name] = isTreeProp
-      ? serializeTreeProp(child, frame)
-      : serializeValue(child, frame);
+    definePayloadProperty(
+      value,
+      name,
+      isTreeProp
+        ? serializeTreeProp(child, frame)
+        : serializeValue(child, frame),
+    );
   }
-  return {
-    $fig: "object",
-    value,
-  };
+  return value;
 }
 
 function serializeTreeProp(value: FigNode, frame: RenderFrame): PayloadModel {
@@ -754,15 +774,29 @@ function serializeTreeArray(
   value: FigNode[],
   frame: RenderFrame,
 ): PayloadModel[] {
-  // Array.map preserves sparse root slots, which encode as null on the wire.
-  // Once nested arrays are flattened, iteration intentionally makes holes
-  // explicit undefined children, matching the existing flattening semantics.
-  if (!value.some(Array.isArray)) {
-    return value.map((child) => serializeNodeOrLazy(child, frame));
-  }
+  // Flat lists keep holes as null on the wire. Flattening turns them into
+  // explicit undefined children, including holes before the first nested list.
   const serialized: PayloadModel[] = [];
-  appendTreeArray(value, frame, serialized);
-  return serialized;
+  const length = value.length;
+  let nested = false;
+  for (let i = 0; i < length; i++) {
+    if (Array.isArray(value[i])) {
+      nested = true;
+      break;
+    }
+  }
+  if (nested) {
+    appendTreeArray(value, frame, serialized);
+  } else {
+    for (let i = 0; i < length; i++) {
+      serialized[i] = i in value ? serializeNodeOrLazy(value[i], frame) : null;
+    }
+  }
+  // Escape after flattening and rendering: a component can produce slot zero.
+  const first = serialized[0];
+  return typeof first === "string" && first.charCodeAt(0) === 36
+    ? ["$e", serialized]
+    : serialized;
 }
 
 // Payload flattens nested child arrays without dropping empty children or
@@ -786,7 +820,7 @@ function serializeValue(value: unknown, frame: RenderFrame): PayloadModel {
   }
 
   if (isClientReference(value)) {
-    return { $fig: "client", id: emitClientReference(frame.request, value) };
+    return ["$c", emitClientReference(frame.request, value)];
   }
 
   if (isValidElement(value)) return serializeNodeOrLazy(value, frame, true);
@@ -838,7 +872,7 @@ function outlineTask(
   const outline = createOutline(request, referenceKind, scopedAssets);
   const task = createTask(
     request,
-    outline.id,
+    outline[1],
     value,
     cloneContextValues(frame.contextValues),
     frame.imagePreloadsSuppressed,
@@ -861,7 +895,7 @@ function outlineError(
   // Assets first so a decoder that drops gates on error rows sees the row
   // order it expects; the assets still preload even though the row failed.
   emitRow(request, {
-    id: outline.id,
+    id: outline[1],
     tag: "error",
     value: errorRowPayload(request, error, frame.stack),
   });
@@ -873,12 +907,12 @@ function createOutline(
   kind: OutlineKind,
   assets: SerializedAssetResource[],
 ): PayloadOutline {
-  const outline: PayloadOutline = {
-    $fig: kind,
-    id: request.nextRowId++,
-  };
+  const outline: PayloadOutline = [
+    kind === "lazy" ? "$l" : "$p",
+    request.nextRowId++,
+  ];
   if (assets.length > 0) {
-    emitRow(request, { for: outline.id, tag: "assets", value: assets });
+    emitRow(request, { for: outline[1], tag: "assets", value: assets });
   }
   return outline;
 }
@@ -954,7 +988,7 @@ function emitClientReference(
 }
 
 function emitRow(request: PayloadRequest, row: PayloadRow): void {
-  request.queuedRows.push(jsonPayloadCodec.encodeRow(row));
+  request.queuedRows.push(encodeJsonPayloadRow(row));
   flushRows(request);
 }
 
