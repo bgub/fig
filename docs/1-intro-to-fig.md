@@ -132,6 +132,10 @@ Use `update` for transition-owned work after `await`. It runs synchronously in t
 
 Transition and action signals also abort on successful completion. Treat `signal.aborted` as “this callback's lifetime has ended”; the returned value or error tells you whether it succeeded. Abort listeners run on success as well as cancellation, and the signal may already be aborted while `isPending` is still true because the scheduled UI has not committed yet. In `useActionState`, return the next state to keep its update in the action's transition lane; a separate setter after `await` has ordinary priority.
 
+### Optimistic state
+
+`useOptimistic(value)` returns `[optimisticValue, setOptimistic]`. Call the setter inside a transition or action to show a temporary value until the run commits or is cancelled. Fig omits React's optional second reducer argument. The setter is a `StateSetter<S>`, so it accepts a value or an updater function just like `useState`.
+
 ### SSR
 
 Fig handles SSR and streaming similarly to React, but there are some implementation differences.

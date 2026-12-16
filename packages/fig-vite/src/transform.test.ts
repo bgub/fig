@@ -62,12 +62,15 @@ export function Counter() {
 export function Counter() {
   const [n, setN] = Fig.useState(0);
   Fig.useMemo(() => n, [n]);
+  Fig.useOptimistic(n);
   return <button>{n}</button>;
 }`;
 
     const out = await transformModule(source, "/app/Counter.tsx");
     expect(out).not.toBeNull();
-    expect(out!.code).toContain('__figSig(Counter, "useState\\nuseMemo")');
+    expect(out!.code).toContain(
+      '__figSig(Counter, "useState\\nuseMemo\\nuseOptimistic")',
+    );
   });
 
   it("force-resets components that call imported custom hooks", async () => {

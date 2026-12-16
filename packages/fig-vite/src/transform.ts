@@ -310,6 +310,7 @@ function isBuiltinFigHookName(name: string): boolean {
     name === "useId" ||
     name === "useDeferredValue" ||
     name === "useMemo" ||
+    name === "useOptimistic" ||
     name === "useReactive" ||
     name === "useStableEvent" ||
     name === "useState" ||

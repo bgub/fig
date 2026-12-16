@@ -99,12 +99,15 @@ createRoot(container).render(<App />);
   includes a streamed payload hole that rejects after its owning entry has
   already fulfilled.
 - `transition(callback)` and `useTransition()` mark updates that may preserve
-  already-revealed Suspense content while new work is pending. Updates scheduled
-  inside the callback run at transition priority, including updates after an
-  `await` while an async transition callback is still pending. If the callback
-  returns a promise, `useTransition()` keeps `isPending` true until it settles.
+  already-revealed Suspense content while new work is pending. After an
+  `await`, use the callback's `update(() => ...)` handle to schedule work in
+  the same transition. `useTransition()` keeps `isPending` true until the
+  callback settles and its updates commit.
   Server rendering runs transition callbacks immediately and never exposes
   pending state.
+- `useOptimistic(value)` returns `[optimisticValue, setOptimistic]`. Pass a value
+  or updater to the setter inside a transition or action to show a temporary
+  value until the run commits or is cancelled.
 - `useActionState(action, initialState)` matches React's argument order while
   staying client-side in Fig today. Actions receive the previous state first,
   then the runner's arguments, then an `AbortSignal` Fig appends — declare the
