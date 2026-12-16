@@ -262,9 +262,21 @@ importers:
       '@bgub/fig-headless':
         specifier: workspace:*
         version: link:../../packages/fig-headless
-      '@bgub/fig-refresh':
+      '@bgub/fig-tanstack-router':
         specifier: workspace:*
-        version: link:../../packages/fig-refresh
+        version: link:../../packages/fig-tanstack-router
+      '@bgub/fig-tanstack-start':
+        specifier: workspace:*
+        version: link:../../packages/fig-tanstack-start
+      '@tanstack/history':
+        specifier: 'catalog:'
+        version: 1.162.5
+      '@tanstack/router-core':
+        specifier: 'catalog:'
+        version: 1.172.0
+      '@tanstack/store':
+        specifier: 'catalog:'
+        version: 0.11.3
       clsx:
         specifier: 'catalog:'
         version: 2.1.1
@@ -272,15 +284,18 @@ importers:
         specifier: 'catalog:'
         version: 3.7.3
     devDependencies:
-      '@bgub/fig-vite':
+      '@bgub/fig-server':
         specifier: workspace:*
-        version: link:../../packages/fig-vite
+        version: link:../../packages/fig-server
       '@tailwindcss/vite':
         specifier: 4.3.3
         version: 4.3.3(vite@8.2.4(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0))
       '@types/node':
         specifier: catalog:node24
         version: 24.13.3
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
       tailwindcss:
         specifier: 'catalog:'
         version: 4.3.3

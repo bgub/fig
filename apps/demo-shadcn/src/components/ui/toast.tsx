@@ -41,8 +41,10 @@ export interface ToastStore {
   dismissAll: () => void;
 }
 
+const EMPTY_TOASTS: readonly ToastItem[] = [];
+
 export function createToastStore(): ToastStore {
-  let items: readonly ToastItem[] = [];
+  let items = EMPTY_TOASTS;
   let seq = 0;
   const listeners = new Set<() => void>();
 
@@ -77,7 +79,7 @@ export function createToastStore(): ToastStore {
 
   const dismissAll = (): void => {
     if (items.length === 0) return;
-    items = [];
+    items = EMPTY_TOASTS;
     emit();
   };
 
@@ -175,7 +177,12 @@ export function Toaster({
   position = "bottom-right",
   class: className,
 }: ToasterProps): FigNode {
-  const items = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  // Never render notifications from the shared store into another request.
+  const items = useSyncExternalStore(
+    store.subscribe,
+    store.getSnapshot,
+    () => EMPTY_TOASTS,
+  );
   const region = useToastRegion<string>({
     label,
     onDismiss: (id) => store.dismiss(id),
