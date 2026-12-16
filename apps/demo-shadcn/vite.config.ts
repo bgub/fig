@@ -1,5 +1,5 @@
+import { tanstackStart } from "@bgub/fig-tanstack-start/plugin/vite";
 import tailwindcss from "@tailwindcss/vite";
-import { fig } from "@bgub/fig-vite";
 import { defineConfig } from "vite";
 import { figSourceResolveAliases } from "../../scripts/lib/fig-source-aliases.ts";
 
@@ -10,10 +10,10 @@ export default defineConfig(({ command }) => {
   return {
     server: { host: "127.0.0.1", port },
     preview: { host: "127.0.0.1", port },
-    resolve: useSource ? { alias: figSourceResolveAliases() } : undefined,
-    plugins: [
-      ...fig({ include: /\/apps\/demo-shadcn\/src\/.*\.[jt]sx?$/ }),
-      tailwindcss(),
-    ],
+    resolve: {
+      alias: useSource ? figSourceResolveAliases() : undefined,
+      dedupe: ["@bgub/fig", "@bgub/fig-dom", "@tanstack/router-core"],
+    },
+    plugins: [tanstackStart(), tailwindcss()],
   };
 });
