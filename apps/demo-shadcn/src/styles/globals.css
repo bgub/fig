@@ -1,0 +1,433 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+    Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  --font-mono:
+    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono",
+    "Courier New", monospace;
+}
+
+:root {
+  color-scheme: light;
+  --radius: 0.625rem;
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-foreground: oklch(0.985 0 0);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --chart-1: oklch(0.646 0.222 41.116);
+  --chart-2: oklch(0.6 0.118 184.704);
+  --chart-3: oklch(0.398 0.07 227.392);
+  --chart-4: oklch(0.828 0.189 84.429);
+  --chart-5: oklch(0.769 0.188 70.08);
+  --sidebar: oklch(0.985 0 0);
+  --sidebar-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.205 0 0);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.97 0 0);
+  --sidebar-accent-foreground: oklch(0.205 0 0);
+  --sidebar-border: oklch(0.922 0 0);
+  --sidebar-ring: oklch(0.708 0 0);
+}
+
+.dark {
+  color-scheme: dark;
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.269 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --destructive-foreground: oklch(0.985 0 0);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+  --chart-1: oklch(0.488 0.243 264.376);
+  --chart-2: oklch(0.696 0.17 162.48);
+  --chart-3: oklch(0.769 0.188 70.08);
+  --chart-4: oklch(0.627 0.265 303.9);
+  --chart-5: oklch(0.645 0.246 16.439);
+  --sidebar: oklch(0.205 0 0);
+  --sidebar-foreground: oklch(0.985 0 0);
+  --sidebar-primary: oklch(0.488 0.243 264.376);
+  --sidebar-primary-foreground: oklch(0.985 0 0);
+  --sidebar-accent: oklch(0.269 0 0);
+  --sidebar-accent-foreground: oklch(0.985 0 0);
+  --sidebar-border: oklch(1 0 0 / 10%);
+  --sidebar-ring: oklch(0.556 0 0);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+
+  html {
+    scrollbar-gutter: stable;
+  }
+
+  html:has(dialog[open]) {
+    overflow: clip;
+  }
+
+  body {
+    @apply bg-background text-foreground font-sans;
+  }
+
+  /* Default icon size; utilities (parent `[&_svg]` rules, `size-*`) win. */
+  .fig-icon {
+    width: 1rem;
+    height: 1rem;
+  }
+}
+
+/*
+ * Base resets for native <dialog> and [popover] surfaces. They live in the
+ * components layer so Tailwind utilities (e.g. Sheet's `sm:max-w-sm`) always
+ * win over them; unlayered rules would beat every utility.
+ */
+@layer components {
+  /* Native <dialog> animations (Dialog, AlertDialog, CommandDialog) */
+  dialog.fig-dialog {
+    margin: auto;
+    opacity: 0;
+    transform: scale(0.96);
+    transition:
+      opacity 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      transform 150ms cubic-bezier(0.16, 1, 0.3, 1),
+      overlay 150ms allow-discrete,
+      display 150ms allow-discrete;
+  }
+
+  dialog.fig-dialog[open] {
+    opacity: 1;
+    transform: scale(1);
+  }
+
+  @starting-style {
+    dialog.fig-dialog[open] {
+      opacity: 0;
+      transform: scale(0.96);
+    }
+  }
+
+  dialog.fig-dialog::backdrop,
+  dialog.fig-sheet::backdrop {
+    background: rgb(0 0 0 / 0);
+    backdrop-filter: blur(0);
+    transition:
+      background-color 150ms ease-out,
+      backdrop-filter 150ms ease-out,
+      overlay 150ms allow-discrete,
+      display 150ms allow-discrete;
+  }
+
+  dialog.fig-dialog[open]::backdrop,
+  dialog.fig-sheet[open]::backdrop {
+    /* Vega overlay: a light scrim with a subtle blur. */
+    background: rgb(0 0 0 / 0.1);
+    backdrop-filter: blur(4px);
+  }
+
+  .dark dialog.fig-dialog[open]::backdrop,
+  .dark dialog.fig-sheet[open]::backdrop {
+    /* Keep dark mode crisp: a 10% scrim is invisible on a near-black page. */
+    background: rgb(0 0 0 / 0.5);
+  }
+
+  @starting-style {
+    dialog.fig-dialog[open]::backdrop,
+    dialog.fig-sheet[open]::backdrop {
+      background: rgb(0 0 0 / 0);
+      backdrop-filter: blur(0);
+    }
+  }
+
+  /* Native <dialog> Sheet slide-over animations */
+  dialog.fig-sheet {
+    margin: 0;
+    max-width: none;
+    max-height: none;
+    opacity: 0;
+    transition:
+      opacity 220ms cubic-bezier(0.16, 1, 0.3, 1),
+      transform 240ms cubic-bezier(0.16, 1, 0.3, 1),
+      overlay 240ms allow-discrete,
+      display 240ms allow-discrete;
+  }
+
+  dialog.fig-sheet[data-side="right"] {
+    inset: 0 0 0 auto;
+    height: 100dvh;
+    transform: translateX(100%);
+  }
+
+  dialog.fig-sheet[data-side="left"] {
+    inset: 0 auto 0 0;
+    height: 100dvh;
+    transform: translateX(-100%);
+  }
+
+  dialog.fig-sheet[data-side="top"] {
+    inset: 0 0 auto 0;
+    width: 100%;
+    transform: translateY(-100%);
+  }
+
+  dialog.fig-sheet[data-side="bottom"] {
+    inset: auto 0 0 0;
+    width: 100%;
+    transform: translateY(100%);
+  }
+
+  dialog.fig-sheet[open] {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+
+  @starting-style {
+    dialog.fig-sheet[open][data-side="right"] {
+      opacity: 0;
+      transform: translateX(100%);
+    }
+    dialog.fig-sheet[open][data-side="left"] {
+      opacity: 0;
+      transform: translateX(-100%);
+    }
+    dialog.fig-sheet[open][data-side="top"] {
+      opacity: 0;
+      transform: translateY(-100%);
+    }
+    dialog.fig-sheet[open][data-side="bottom"] {
+      opacity: 0;
+      transform: translateY(100%);
+    }
+  }
+
+  /* Native [popover] surfaces positioned by usePopupPosition or ContextMenu */
+  .fig-popup {
+    margin: 0;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    color: inherit;
+    overflow: visible;
+  }
+
+  .fig-popup[data-anchor-hidden] {
+    visibility: hidden;
+  }
+}
+
+.fig-popup-surface {
+  transform-origin: var(--transform-origin, top left);
+  animation: fig-popup-in 120ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes fig-popup-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* Accordion smooth disclosure */
+.fig-accordion-panel {
+  animation: fig-accordion-down 160ms ease-out;
+}
+
+@keyframes fig-accordion-down {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Toast entrance */
+.fig-toast-item {
+  animation: fig-toast-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes fig-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* Number input hide default browser spinners so our stepper buttons shine */
+input.fig-number-input::-webkit-inner-spin-button,
+input.fig-number-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input.fig-number-input {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+/* Custom range input styling for shadcn Slider */
+input.fig-slider-input {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input.fig-slider-input:disabled {
+  cursor: not-allowed;
+}
+
+input.fig-slider-input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 9999px;
+  background: var(--background);
+  border: 1px solid var(--primary);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.15);
+  transition:
+    box-shadow 150ms ease,
+    transform 150ms ease;
+}
+
+input.fig-slider-input:not(:disabled)::-webkit-slider-thumb:hover {
+  box-shadow: 0 0 0 4px color-mix(in oklab, var(--ring) 50%, transparent);
+}
+
+input.fig-slider-input:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px color-mix(in oklab, var(--ring) 50%, transparent);
+}
+
+input.fig-slider-input::-moz-range-thumb {
+  width: 1rem;
+  height: 1rem;
+  border-radius: 9999px;
+  background: var(--background);
+  border: 1px solid var(--primary);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.15);
+  transition:
+    box-shadow 150ms ease,
+    transform 150ms ease;
+}
+
+input.fig-slider-input:not(:disabled)::-moz-range-thumb:hover,
+input.fig-slider-input:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 4px color-mix(in oklab, var(--ring) 50%, transparent);
+}
+
+/* Caret blink for InputOTP */
+@keyframes fig-caret-blink {
+  0%,
+  70%,
+  100% {
+    opacity: 1;
+  }
+  20%,
+  50% {
+    opacity: 0;
+  }
+}
+
+.animate-caret-blink {
+  animation: fig-caret-blink 1.25s ease-out infinite;
+}
+
+/* Subtle custom scrollbars for ScrollArea */
+.fig-scroll-area {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) transparent;
+}
+
+.fig-scroll-area::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.fig-scroll-area::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.fig-scroll-area::-webkit-scrollbar-thumb {
+  background-color: var(--border);
+  border-radius: 9999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}

@@ -1,0 +1,31 @@
+{
+  "name": "@bgub/fig-shadcn",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "dev": "portless",
+    "dev:app": "vite",
+    "preview": "vite preview",
+    "test": "vitest run --config ../../vite.config.ts src"
+  },
+  "portless": {
+    "name": "fig-shadcn",
+    "script": "dev:app"
+  },
+  "dependencies": {
+    "@bgub/fig": "workspace:*",
+    "@bgub/fig-dom": "workspace:*",
+    "@bgub/fig-headless": "workspace:*",
+    "@bgub/fig-refresh": "workspace:*",
+    "clsx": "catalog:",
+    "tailwind-merge": "catalog:"
+  },
+  "devDependencies": {
+    "@bgub/fig-vite": "workspace:*",
+    "@tailwindcss/vite": "4.3.3",
+    "@types/node": "catalog:node24",
+    "tailwindcss": "catalog:",
+    "vite": "catalog:"
+  }
+}
