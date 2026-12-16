@@ -25,7 +25,7 @@ assert.deepEqual(
 );
 
 const external = [
-  "https://github.com/bgub/fig/blob/main/skills/fig/SKILL.md",
+  "https://raw.githubusercontent.com/bgub/fig/main/skills/fig/SKILL.md",
   "https://fig-cn.bgub.dev",
 ];
 function checkDiscovery(text) {
@@ -84,6 +84,11 @@ for (const { path: route, markdownPath: path } of pages) {
   }
   if (path === "/getting-started.md") {
     checkDiscovery(markdown);
+    assert.ok(
+      html.includes(
+        'href="https://github.com/bgub/fig/blob/main/skills/fig/SKILL.md"',
+      ),
+    );
     assert.ok(html.includes('href="/guides/one-route-migration"'));
     const prompt = html.match(/<p id="prompt-text">([^<]+)<\/p>/)?.[1];
     assert.ok(prompt);

@@ -6,7 +6,9 @@ import Slugger from "github-slugger";
 
 const read = (file) => readFileSync(file, "utf8");
 const site = "https://fig.bgub.dev";
-const skill = "https://github.com/bgub/fig/blob/main/skills/fig/SKILL.md";
+const skillPath = "skills/fig/SKILL.md";
+const skill = "https://github.com/bgub/fig/blob/main/" + skillPath;
+const rawSkill = "https://raw.githubusercontent.com/bgub/fig/main/" + skillPath;
 const root = resolve(import.meta.dirname, "../..");
 const guides = [
   "1-intro-to-fig",
@@ -179,11 +181,11 @@ export function generate() {
         const href = child.attrGet("href");
         const repo = "https://github.com/bgub/fig/blob/main/";
         const [path, hash] = href.split("#");
-        if (
-          path === skill ||
-          (path.startsWith("https://") && !path.startsWith(repo))
-        )
+        if (path === skill) {
+          markdown = markdown.replaceAll(`](${skill})`, `](${rawSkill})`);
           continue;
+        }
+        if (path.startsWith("https://") && !path.startsWith(repo)) continue;
         const target = path.startsWith(repo)
           ? resolve(root, path.slice(repo.length))
           : path
@@ -280,7 +282,7 @@ function agentIndex(pages) {
     "",
     "- [What is Fig?]({{origin}}/index.md) — Familiar components, native events, effect lifetimes, data, payload, and asset resources.",
     "- [Getting started]({{origin}}/getting-started.md) — Copy the agent prompt or follow the complete Vite, TypeScript, router, and first route setup.",
-    `- [Fig agent skill](${skill}) — Install with \`npx skills add bgub/fig\` for React differences, bind lifetimes, and route loaders.`,
+    `- [Fig agent skill](${rawSkill}) — Install with \`npx skills add bgub/fig\` for React differences, bind lifetimes, and route loaders.`,
     "- [fig-cn](https://fig-cn.bgub.dev) — Install styled Fig components built on Fig Headless.",
   ];
   const groups = new Map();
