@@ -42,6 +42,9 @@ catalogs:
     '@tanstack/store':
       specifier: 0.11.3
       version: 0.11.3
+    clsx:
+      specifier: ^2.1.1
+      version: 2.1.1
     playwright-core:
       specifier: 1.62.1
       version: 1.62.1
@@ -54,6 +57,9 @@ catalogs:
     react-dom:
       specifier: ^19.2.8
       version: 19.2.8
+    tailwind-merge:
+      specifier: ^3.7.3
+      version: 3.7.3
     tailwindcss:
       specifier: ^4.3.3
       version: 4.3.3
@@ -244,6 +250,43 @@ importers:
       '@types/node':
         specifier: catalog:node24
         version: 24.13.3
+
+  apps/demo-shadcn:
+    dependencies:
+      '@bgub/fig':
+        specifier: workspace:*
+        version: link:../../packages/fig
+      '@bgub/fig-dom':
+        specifier: workspace:*
+        version: link:../../packages/fig-dom
+      '@bgub/fig-headless':
+        specifier: workspace:*
+        version: link:../../packages/fig-headless
+      '@bgub/fig-refresh':
+        specifier: workspace:*
+        version: link:../../packages/fig-refresh
+      clsx:
+        specifier: 'catalog:'
+        version: 2.1.1
+      tailwind-merge:
+        specifier: 'catalog:'
+        version: 3.7.3
+    devDependencies:
+      '@bgub/fig-vite':
+        specifier: workspace:*
+        version: link:../../packages/fig-vite
+      '@tailwindcss/vite':
+        specifier: 4.3.3
+        version: 4.3.3(vite@8.2.4(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0))
+      '@types/node':
+        specifier: catalog:node24
+        version: 24.13.3
+      tailwindcss:
+        specifier: 'catalog:'
+        version: 4.3.3
+      vite:
+        specifier: 'catalog:'
+        version: 8.2.4(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0)
 
   apps/demo-ssr:
     dependencies:
@@ -2774,6 +2817,9 @@ packages:
   svg-element-attributes@2.2.0:
     resolution: {integrity: sha512-t/7bOuynnY9XNkGAiMFq7nNsSqzoBQj4PZ1luVaSE1l2iZqAb1HctffddeQcKbXgYtBcHuzp6oauj5FWwo/mOw==}
 
+  tailwind-merge@3.7.3:
+    resolution: {integrity: sha512-mso1nJGehpi+6B8vjy21KqSBRiH07O2gTohSaf7TjbNTYRtT8CHqKJ+6IykDEhfE8e1UpKX7Cx5WjL3QI7jbrQ==}
+
   tailwindcss@4.3.3:
     resolution: {integrity: sha512-gOhV3P7ufE62QDGg1zVaTgCR+EtPv92k2nIhVcVKcLmxT1sUBsQGhnZj175j+MqRt4zLF7ic+sCYjfhxMxj7YQ==}
 
@@ -4823,6 +4869,8 @@ snapshots:
   supports-preserve-symlinks-flag@1.0.0: {}
 
   svg-element-attributes@2.2.0: {}
+
+  tailwind-merge@3.7.3: {}
 
   tailwindcss@4.3.3: {}
 

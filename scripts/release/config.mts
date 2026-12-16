@@ -63,6 +63,7 @@ export function createFigRelease(cwd = process.cwd()) {
       "@bgub/fig-demo-tanstack-start",
       "@bgub/fig-devtools",
       "@bgub/fig-docs",
+      "@bgub/fig-shadcn",
     ],
     npm: {
       client: "pnpm",

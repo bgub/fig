@@ -30,6 +30,8 @@ catalog:
   "@tanstack/db": 1.0.0-rc.1.8
   "@axe-core/playwright": 4.14.1
   playwright-core: 1.62.1
+  clsx: ^2.1.1
+  tailwind-merge: ^3.7.3
 
 catalogs:
   node20:
