@@ -6,14 +6,14 @@ import {
   DocumentLinks,
   Layout,
   gettingStarted,
-  markdownHead,
+  documentHead,
   overview,
 } from "../navigation.tsx";
 import html from "../generated/articles/overview.json";
 
 export const Route = createFileRoute("/")({
   head: () => ({
-    links: markdownHead(overview),
+    links: documentHead(overview),
     meta: [
       { title: "What is Fig? · Fig Docs" },
       {

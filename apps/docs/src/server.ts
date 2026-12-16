@@ -2,6 +2,11 @@ import { createFigStartHandler } from "@bgub/fig-tanstack-start/server";
 import documents from "./generated/agent/documents.json";
 
 const render = createFigStartHandler();
+const types = new Map([
+  ["/llms.txt", "text/plain"],
+  ["/robots.txt", "text/plain"],
+  ["/sitemap.xml", "application/xml"],
+]);
 const files = new Map<string, string>(Object.entries(documents));
 
 export default {
@@ -15,8 +20,10 @@ export default {
       url.protocol = "https:";
     }
     const { pathname, origin } = url;
-    const index = pathname === "/llms.txt";
-    if (!index && !pathname.endsWith(".md")) return render(request);
+    const type = pathname.endsWith(".md")
+      ? "text/markdown"
+      : types.get(pathname);
+    if (!type) return render(request);
     const source = files.get(pathname);
     if (!source) return new Response("Document not found\n", { status: 404 });
     if (request.method !== "GET" && request.method !== "HEAD")
@@ -30,8 +37,7 @@ export default {
         : source.replaceAll("{{origin}}", origin),
       {
         headers: {
-          "Content-Type":
-            (index ? "text/plain" : "text/markdown") + "; charset=utf-8",
+          "Content-Type": type + "; charset=utf-8",
           "X-Content-Type-Options": "nosniff",
         },
       },

@@ -6,7 +6,7 @@ import {
   ArticleBody,
   DocumentLinks,
   Layout,
-  markdownHead,
+  documentHead,
 } from "../navigation.tsx";
 
 function lookup(params: { section: string; slug: string }) {
@@ -25,7 +25,7 @@ export const Route = createFileRoute("/$section/$slug")({
   loader: ({ context, params }) =>
     ensureRouteData(context, content, lookup(params).file),
   head: ({ params }) => ({
-    links: markdownHead(lookup(params)),
+    links: documentHead(lookup(params)),
     meta: [{ title: lookup(params).title + " · Fig Docs" }],
   }),
   component: Article,

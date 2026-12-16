@@ -2,7 +2,11 @@
 
 ## Prompt for your coding agent
 
-Read https://fig.bgub.dev/llms.txt and check whether the current project is a web app. Before making changes, ask me whether I want to migrate an existing app to Fig or start a new project with Fig TanStack Start. If the current project is a web app, offer to migrate it.
+Read https://fig.bgub.dev/llms.txt and check whether the current project is a web app. If the current project is a web app, offer to migrate it to Fig. Ask me whether I want to migrate an existing app to Fig or start a new project with Fig TanStack Start. Wait for my answer before editing files or installing packages.
+
+Working with a React app? [Try one route and practice rolling it back](../../docs/one-route-migration.md) before changing the rest of the app. For a new project, follow the setup below.
+
+The optional [Fig agent skill](https://github.com/bgub/fig/blob/main/skills/fig/SKILL.md) covers React differences, event listeners, and route loaders. Install it with `npx skills add bgub/fig`.
 
 ## Install Fig TanStack Start
 
@@ -11,9 +15,13 @@ Fig is a small TypeScript UI runtime. [Fig TanStack Start](../../packages/fig-ta
 ```bash
 pnpm init
 pnpm add @bgub/fig @bgub/fig-dom @bgub/fig-server
-pnpm add @bgub/fig-tanstack-start @bgub/fig-tanstack-router @tanstack/router-core@{{routerVersion}}
+pnpm add @bgub/fig-tanstack-start @bgub/fig-tanstack-router
+core=$(node -p "require('@bgub/fig-tanstack-router/package.json').dependencies['@tanstack/router-core']")
+pnpm add --save-exact "@tanstack/router-core@$core"
 pnpm add -D vite@8 typescript @types/node@24
 ```
+
+The shell command reads the exact Router Core version used by the installed Fig adapter. Keep these versions aligned so TypeScript and the generated routes share one router registration.
 
 ## Configure Vite and JSX
 
@@ -118,4 +126,4 @@ function Counter() {
 
 Run `pnpm exec vite` and open the URL it prints. Check that the initial HTML contains the counter and that clicking it increments the count. In a second terminal run `pnpm exec tsc --noEmit` and `pnpm exec vite build`.
 
-Explore [generated file routes](../../packages/fig-tanstack-router/README.md#recommended-generated-file-routes), [data resources](../../docs/5-data.md), and [server functions](../../packages/fig-tanstack-start/README.md#server-functions). The [complete demo](../demo-tanstack-start) shows how these fit together. For ready-to-install UI components, browse [`fig-cn`](https://fig-cn.bgub.dev).
+Explore [generated file routes](../../packages/fig-tanstack-router/README.md#recommended-generated-file-routes), [data resources](../../docs/5-data.md), and [server functions](../../packages/fig-tanstack-start/README.md#server-functions). The [complete demo](../demo-tanstack-start) shows how these fit together. For live queries over collections, see [TanStack DB](../../packages/fig-tanstack-db/README.md) (`@bgub/fig-tanstack-db`). For ready-to-install UI components, browse [`fig-cn`](https://fig-cn.bgub.dev).

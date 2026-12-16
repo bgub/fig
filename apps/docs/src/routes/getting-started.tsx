@@ -6,13 +6,13 @@ import {
   DocumentLinks,
   Layout,
   gettingStarted,
-  markdownHead,
+  documentHead,
 } from "../navigation.tsx";
 import start from "../generated/start.json";
 
 export const Route = createFileRoute("/getting-started")({
   head: () => ({
-    links: markdownHead(gettingStarted),
+    links: documentHead(gettingStarted),
     meta: [
       { title: "Getting started · Fig Docs" },
       {

@@ -9,16 +9,57 @@ async function read(path, type) {
   assert.equal(response.headers.get("content-type")?.split(";")[0], type, path);
   return response.text();
 }
+const site = "https://fig.bgub.dev";
+const robots = await read("/robots.txt", "text/plain");
+assert.ok(robots.includes("User-agent: *\nAllow: /"));
+assert.ok(robots.includes(`Sitemap: ${site}/sitemap.xml`));
+const sitemap = await read("/sitemap.xml", "application/xml");
+assert.ok(
+  sitemap.includes(
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+  ),
+);
+assert.deepEqual(
+  [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => match[1]).sort(),
+  pages.map((page) => site + page.path).sort(),
+);
+
+const external = [
+  "https://github.com/bgub/fig/blob/main/skills/fig/SKILL.md",
+  "https://fig-cn.bgub.dev",
+];
+function checkDiscovery(text) {
+  for (const href of [
+    ...external,
+    ...["tanstack-start", "tanstack-router", "tanstack-db"].map(
+      (name) => origin + "/libraries/" + name + ".md",
+    ),
+    origin + "/guides/one-route-migration.md",
+  ])
+    assert.ok(text.includes(`](${href})`), href);
+  assert.ok(text.includes("npx skills add bgub/fig"));
+  assert.ok(text.includes("@bgub/fig-tanstack-db"));
+}
+
 const index = await read("/llms.txt", "text/plain");
 const paths = pages.map((p) => p.markdownPath);
 const listed = [...index.matchAll(/\]\(([^)]+)\)/g)].map((match) => match[1]);
-assert.deepEqual(listed.sort(), paths.map((path) => origin + path).sort());
+checkDiscovery(index);
+assert.deepEqual(
+  listed.sort(),
+  [...external, ...paths.map((path) => origin + path)].sort(),
+);
 const htmlPages = new Map();
 const links = [];
-for (const path of paths) {
-  const html = await read(
-    path === "/index.md" ? "/" : path.slice(0, -3),
-    "text/html",
+for (const { path: route, markdownPath: path } of pages) {
+  const html = await read(route, "text/html");
+  const head = html.split("</head>")[0];
+  assert.deepEqual(
+    [...head.matchAll(/rel="canonical" href="([^"]+)"/g)].map(
+      (match) => match[1],
+    ),
+    [site + route],
+    route,
   );
   assert.ok(
     html.includes(`rel="alternate" type="text/markdown" href="${path}"`),
@@ -28,14 +69,36 @@ for (const path of paths) {
   htmlPages.set(path, html);
   const markdown = await read(path, "text/markdown");
   assert.match(markdown, /^# /, path);
+  if (path === "/guides/one-route-migration.md") {
+    assert.ok(html.includes('id="rollback"'));
+    assert.ok(markdown.includes("/posts/2?note=check-boundary"));
+    assert.doesNotMatch(
+      markdown.replaceAll(origin, ""),
+      /\/Users\/|\/worktrees\/|localhost/i,
+    );
+  }
   if (path === "/index.md") {
     assert.match(markdown, /^# What is Fig\?/);
     assert.ok(markdown.includes(origin + "/getting-started.md"));
     assert.ok(!html.includes('id="prompt-text"'));
   }
   if (path === "/getting-started.md") {
+    checkDiscovery(markdown);
+    assert.ok(html.includes('href="/guides/one-route-migration"'));
     const prompt = html.match(/<p id="prompt-text">([^<]+)<\/p>/)?.[1];
-    assert.ok(prompt && markdown.includes(prompt));
+    assert.ok(prompt);
+    assert.equal(
+      prompt,
+      markdown.split("## Prompt for your coding agent\n\n")[1]?.split("\n")[0],
+    );
+    assert.match(
+      prompt,
+      /If the current project is a web app, offer to migrate it/,
+    );
+    assert.match(
+      prompt,
+      /Wait for my answer before editing files or installing packages/,
+    );
     for (const id of ["agent", "install", "configure", "render", "try"])
       assert.ok(html.includes(`id="${id}"`));
   }
@@ -56,6 +119,7 @@ for (const url of links) {
 }
 for (const path of [
   "/README.md",
+  "/guides/missing",
   "/plans/open-questions.md",
   "/libraries/devtools.md",
   "/guides/missing.md",
@@ -66,5 +130,5 @@ for (const path of [
   assert.equal(response.status, 404, path);
 }
 console.log(
-  `${origin}: ${paths.length} HTML/Markdown pairs, ${listed.length} index entries, ${links.length} internal links and 404 checks passed`,
+  `${origin}: ${paths.length} HTML/Markdown pairs, ${listed.length} index entries, ${links.length} internal links, crawler metadata and 404 checks passed`,
 );

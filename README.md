@@ -10,7 +10,7 @@ It also adds simple and intuitive primitives for data (streaming and revalidatio
 
 Fig would not exist without React. I have enormous respect for the React team and their work; Fig deliberately builds on their ideas, often keeps their syntax, and explores what a clean-slate implementation can do differently. Fig also takes inspiration from Remix 3.
 
-Fig is a stable pre-1.0 project. The DOM renderer, streaming SSR, hydration, data resources, payload protocol, and custom-renderer API are implemented and tested. The ecosystem is still small, minor releases may change APIs before 1.0, and Fig is not a drop-in replacement for React libraries.
+Fig’s runtime, tooling, and adapters for TanStack Router and Start have stable 2.x releases. The Fig adapter for TanStack DB is on 0.x and Fig Headless is in alpha. If you rely on React libraries, [try migrating one route](./docs/one-route-migration.md) to check compatibility.
 
 ## Why Fig?
 
@@ -59,6 +59,8 @@ function ProfileRoute() {
   return <ProfilePage id={id} />;
 }
 ```
+
+TanStack’s file-route generator uses `@tanstack/solid-router` as a compatibility alias. The [Fig Start plugin and TypeScript `paths`](./packages/fig-tanstack-start/README.md) resolve it to `@bgub/fig-tanstack-router`. You don’t need to install Solid or its router.
 
 The function passed to `serverPayload` runs on the server and stays out of the browser bundle. `Isomorphic` marks the part that should also render and hydrate on the client; `FollowButton` itself is still an ordinary component. Refreshing the tree uses the ordinary data-resource API.
 
@@ -235,14 +237,18 @@ npx skills add bgub/fig
 
 ## Packages
 
-- [@bgub/fig](./packages/fig/README.md): core elements, host mixins, hooks, context, Suspense, data resources, error boundaries, and transitions.
-- [@bgub/fig-dom](./packages/fig-dom/README.md): browser rendering, hydration, delegated events, `bind`, portals, native DOM props, and payload loading.
-- [@bgub/fig-server](./packages/fig-server/README.md): streaming server rendering, Suspense streaming, asset delivery, server errors, and payload rendering.
-- [@bgub/fig-reconciler](./packages/fig-reconciler/README.md): renderer internals for custom host configs, including the cooperative task scheduler.
-- [@bgub/fig-refresh](./packages/fig-refresh/README.md): renderer-agnostic component-family tracking for hot refresh.
-- [@bgub/fig-vite](./packages/fig-vite/README.md): Vite plugins for Fast Refresh and server data-resource transforms.
-- [@bgub/fig-tanstack-router](./packages/fig-tanstack-router/README.md): TanStack Router code routes, Fig components and hooks, native links, and the private reactive-store bridge.
-- [@bgub/fig-tanstack-start](./packages/fig-tanstack-start/README.md): TanStack Start server/client rendering with one Fig-owned route-data store.
+| Package                                                               | Purpose                                                                                                     | Release    |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ---------- |
+| [@bgub/fig](./packages/fig/README.md)                                 | Core elements, host mixins, hooks, context, Suspense, data resources, error boundaries, and transitions.    | Stable 2.x |
+| [@bgub/fig-dom](./packages/fig-dom/README.md)                         | Browser rendering, hydration, delegated events, `bind`, portals, native DOM props, and payload loading.     | Stable 2.x |
+| [@bgub/fig-server](./packages/fig-server/README.md)                   | Streaming server rendering, Suspense streaming, asset delivery, server errors, and payload rendering.       | Stable 2.x |
+| [@bgub/fig-reconciler](./packages/fig-reconciler/README.md)           | Renderer internals for custom host configs, including the cooperative task scheduler.                       | Stable 2.x |
+| [@bgub/fig-refresh](./packages/fig-refresh/README.md)                 | Renderer-agnostic component-family tracking for hot refresh.                                                | Stable 2.x |
+| [@bgub/fig-vite](./packages/fig-vite/README.md)                       | Vite plugins for Fast Refresh and server data-resource transforms.                                          | Stable 2.x |
+| [@bgub/fig-tanstack-router](./packages/fig-tanstack-router/README.md) | TanStack Router code routes, Fig components and hooks, native links, and the private reactive-store bridge. | Stable 2.x |
+| [@bgub/fig-tanstack-start](./packages/fig-tanstack-start/README.md)   | TanStack Start server/client rendering with one Fig-owned route-data store.                                 | Stable 2.x |
+| [@bgub/fig-tanstack-db](./packages/fig-tanstack-db/README.md)         | TanStack DB collections and live queries backed by Fig data resources.                                      | 0.x        |
+| [@bgub/fig-headless](./packages/fig-headless/README.md)               | Accessible, unstyled widgets and hooks for building custom UI.                                              | Alpha      |
 
 DevTools remains a private workspace preview while its public contract matures.
 
@@ -281,7 +287,9 @@ Use a demo package's `dev:app` script to run the underlying server without Portl
 
 ## Releases
 
-Fig uses [Tegami](https://tegami.fuma-nama.dev/) to release nine public packages. Runtime, tooling, and TanStack adapter groups publish stable versions under npm's `latest` tag. Fig Headless releases independently under `alpha`, beginning at `0.1.0-alpha.0` with Fig 2.0 peers. The five source-distributed packages publish to npm and JSR; the Vite package, two TanStack adapters, and Headless publish to npm only. Contributor tooling requires Node.js 24.
+Fig uses [Tegami](https://tegami.fuma-nama.dev/) to release ten public packages. The runtime, tooling, and Router/Start groups each synchronize versions and publish under npm’s `latest` tag. TanStack DB publishes independently under `latest` and Fig Headless under `alpha`.
+
+The four runtime packages and `@bgub/fig-refresh` also publish to JSR. `@bgub/fig-vite`, all three TanStack adapters, and Headless publish to npm only. Contributor tooling requires Node.js 24.
 
 Add a changelog for a publishable change with `pnpm tegami`, or create an explicit `.tegami/<description>.md` file:
 
