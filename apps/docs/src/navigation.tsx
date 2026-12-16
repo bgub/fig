@@ -111,6 +111,14 @@ function dismissMenu(el: HTMLDetailsElement, signal: AbortSignal): undefined {
   );
 }
 
+function FigCnLink({ class: className }: { class?: string }) {
+  return (
+    <a class={className} href="https://fig-cn.bgub.dev">
+      fig-cn <span aria-hidden="true">↗</span>
+    </a>
+  );
+}
+
 function Libraries({ library }: { library: string }) {
   return (
     <details class="libraries" bind={dismissMenu}>
@@ -142,6 +150,7 @@ function Libraries({ library }: { library: string }) {
             </PageLink>
           </div>
         ))}
+        <FigCnLink />
       </nav>
     </details>
   );
@@ -303,7 +312,8 @@ export function Header() {
             <span>Search docs</span>
             <kbd>/</kbd>
           </button>
-          <a class="github" href="https://github.com/bgub/fig">
+          <FigCnLink class="bar-link" />
+          <a class="bar-link" href="https://github.com/bgub/fig">
             GitHub <span aria-hidden="true">↗</span>
           </a>
         </div>

@@ -118,4 +118,4 @@ function Counter() {
 
 Run `pnpm exec vite` and open the URL it prints. Check that the initial HTML contains the counter and that clicking it increments the count. In a second terminal run `pnpm exec tsc --noEmit` and `pnpm exec vite build`.
 
-Explore [generated file routes](../../packages/fig-tanstack-router/README.md#recommended-generated-file-routes), [data resources](../../docs/5-data.md), and [server functions](../../packages/fig-tanstack-start/README.md#server-functions). The [complete demo](../demo-tanstack-start) shows how these fit together.
+Explore [generated file routes](../../packages/fig-tanstack-router/README.md#recommended-generated-file-routes), [data resources](../../docs/5-data.md), and [server functions](../../packages/fig-tanstack-start/README.md#server-functions). The [complete demo](../demo-tanstack-start) shows how these fit together. For ready-to-install UI components, browse [`fig-cn`](https://fig-cn.bgub.dev).
