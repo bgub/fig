@@ -10,7 +10,7 @@ Status: stable
 </Activity>
 ```
 
-Switching away preserves the Settings state, but its effects and subscriptions stop until the tab becomes visible again.
+Switching away preserves the Settings state, but its effects and subscriptions stop until the tab becomes visible again. Fig also clears [optimistic updates](./hooks.md#optimistic-state) in the hidden subtree, even when their transition continues elsewhere.
 
 ## Hiding A Tree
 

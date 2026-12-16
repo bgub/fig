@@ -24,6 +24,7 @@ import {
   useId,
   useDeferredValue,
   useMemo,
+  useOptimistic,
   useReactive,
   useStableEvent,
   useState,
@@ -371,6 +372,27 @@ describe("@bgub/fig-server", () => {
 
     await expect(renderToHtml(createElement(App, null))).resolves.toBe(
       "<span>Server</span>",
+    );
+  });
+
+  it("renders passthrough optimistic values on the server and rejects updates", async () => {
+    function App() {
+      const [value] = useOptimistic("Server");
+      return createElement("span", null, value);
+    }
+
+    await expect(renderToHtml(createElement(App, null))).resolves.toBe(
+      "<span>Server</span>",
+    );
+
+    function Updating() {
+      const [value, setOptimistic] = useOptimistic("Server");
+      setOptimistic("Next");
+      return createElement("span", null, value);
+    }
+
+    await expect(renderToHtml(createElement(Updating, null))).rejects.toThrow(
+      "State updates are not allowed during server render.",
     );
   });
 

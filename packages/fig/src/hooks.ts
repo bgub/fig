@@ -45,6 +45,7 @@ export type BrowserRenderReason = string | (() => unknown);
 /** Describes render dispatcher. */
 export interface RenderDispatcher {
   useState<S>(initialState: S | (() => S)): [S, StateSetter<S>];
+  useOptimistic<S>(value: S): [S, StateSetter<S>];
   useActionState<S, Args extends unknown[]>(
     action: ActionStateAction<S, Args>,
     initialState: S,
@@ -97,6 +98,16 @@ let currentDispatcher: RenderDispatcher | null = null;
 /** Returns state. */
 export function useState<S>(initialState: S | (() => S)): [S, StateSetter<S>] {
   return resolveDispatcher().useState(initialState);
+}
+
+/**
+ * Shows a temporary value during a transition or action. Call the setter
+ * inside that scope to replace the value or apply an updater. Fig replays
+ * pending updates over the latest `value` until the transition commits
+ * or is cancelled.
+ */
+export function useOptimistic<S>(value: S): [S, StateSetter<S>] {
+  return resolveDispatcher().useOptimistic(value);
 }
 
 /**

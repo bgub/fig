@@ -121,6 +121,30 @@ Actions are last-run-wins. Saved runners invoked after unmount or while hidden r
 
 Prefer returning the next action state rather than scheduling it through a separate setter. The returned value retains its transition lane even when unrelated async transitions are pending. The action signal retires on settlement, while `isPending` can remain true until that value commits (for example, if rendering it suspends). Actions receive no `update` handle; use `useTransition` when a workflow needs explicit ownership of several post-`await` setters.
 
+## Optimistic State
+
+`useOptimistic(value)` returns `[optimisticValue, setOptimistic]`. With no pending updates, `optimisticValue` is `value`. The setter accepts a replacement or a pure updater function, just like `useState`. Fig schedules the change at sync priority and replays pending updates in order over the latest `value` on every render.
+
+Call the setter in the synchronous part of a `transition()`, `useTransition()`, or `useActionState()` callback. After `await`, use the transition's `update(() => setOptimistic(...))` handle. Actions have no such handle.
+
+```tsx
+const [committed, submit, isPending] = useActionState(
+  async (_prev, formData: FormData, signal) => {
+    const name = String(formData.get("name") ?? "");
+    setOptimistic({ name });
+    return await saveName({ data: formData, signal });
+  },
+  initialState,
+);
+const [state, setOptimistic] = useOptimistic(committed);
+```
+
+Each transition owns its updates independently. If a transition suspends under a revealed Suspense boundary, the optimistic value remains visible until the final value commits. That commit removes the transition's updates and rebases any remaining updates on the new value.
+
+A failed, superseded, or unchanged run reverts its optimistic updates. Hiding an Activity clears optimistic updates in its subtree, even those from an outside transition. Saved setters ignore updates while hidden or after unmount.
+
+Outside a transition or action, calling the setter throws in development and does nothing in production. HTML rendering returns `value` unchanged and rejects updates. Payload rendering rejects `useOptimistic` in development alongside other client-only hooks.
+
 ## Other Hooks
 
 - `useMemo` and `useCallback` preserve values and callback identities.

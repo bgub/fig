@@ -24,6 +24,7 @@ export type FigDevtoolsFiberKind =
 /** Describes Fig DevTools hook kind. */
 export type FigDevtoolsHookKind =
   | "state"
+  | "optimistic"
   | "action-state"
   | "id"
   | "deferred-value"

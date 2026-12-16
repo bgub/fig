@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   claimNextRetryLane,
   createLaneMap,
+  currentTransitionScope,
   DefaultLane,
   DeferredLane,
   getEntangledLanes,
@@ -110,16 +111,26 @@ describe("lanes", () => {
   });
 
   it("tracks scoped transition priority", () => {
-    runWithTransition(() => {
+    runWithTransition((signal) => {
       const lane = requestUpdateLane();
+      const outer = currentTransitionScope;
       expect(includesSomeLane(TransitionLanes, lane)).toBe(true);
+      expect(outer?.signal).toBe(signal);
 
-      runWithTransition(() => {
+      runWithTransition((innerSignal) => {
         expect(requestUpdateLane()).toBe(lane);
+        expect(currentTransitionScope?.signal).toBe(innerSignal);
+        expect(currentTransitionScope).not.toBe(outer);
       });
+      expect(currentTransitionScope).toBe(outer);
+      runWithPriority(SyncLane, () => {
+        expect(currentTransitionScope).toBeNull();
+      });
+      expect(currentTransitionScope).toBe(outer);
     });
 
     expect(requestUpdateLane()).toBe(DefaultLane);
+    expect(currentTransitionScope).toBeNull();
   });
 
   it("batches retry lanes together while keeping deferred lane distinct", () => {

@@ -86,7 +86,22 @@ export interface LaneRoot {
 const syncLaneExpirationMs = 250;
 const transitionLaneExpirationMs = 5_000;
 
+export interface ActiveTransitionScope {
+  lane: Lane;
+  signal: AbortSignal;
+  // Cancellation has no final value to wait for on the transition lane.
+  cancelled: boolean;
+}
+
+export function createTransitionScope(
+  lane: Lane,
+  controller: AbortController,
+): ActiveTransitionScope {
+  return { lane, signal: controller.signal, cancelled: false };
+}
+
 let currentUpdateLane: Lane = DefaultLane;
+export let currentTransitionScope: ActiveTransitionScope | null = null;
 
 interface TransitionOptionsHooks {
   retain?(
@@ -351,14 +366,23 @@ export function requestUpdateLane(): Lane {
   return currentUpdateLane;
 }
 
-export function runWithPriority<T>(lane: Lane, callback: () => T): T {
+export function runWithPriority<T>(
+  lane: Lane,
+  callback: () => T,
+  scope: ActiveTransitionScope | null = lane === currentUpdateLane
+    ? currentTransitionScope
+    : null,
+): T {
   const previousLane = currentUpdateLane;
+  const previousScope = currentTransitionScope;
   currentUpdateLane = lane;
+  currentTransitionScope = scope;
 
   try {
     return callback();
   } finally {
     currentUpdateLane = previousLane;
+    currentTransitionScope = previousScope;
   }
 }
 
@@ -378,6 +402,7 @@ export function runWithTransitionLane<T>(
   options?: TransitionOptions,
   controller = new AbortController(),
   onSettle?: TransitionSettlement,
+  scope = createTransitionScope(lane, controller),
 ): T {
   if (!controller.signal.aborted) {
     const release = transitionOptionsHooks.retain?.(lane, options);
@@ -387,7 +412,7 @@ export function runWithTransitionLane<T>(
   }
   return runTransitionScope(
     callback,
-    (run) => runWithPriority(lane, run),
+    (run) => runWithPriority(lane, run, scope),
     controller,
     onSettle,
   );

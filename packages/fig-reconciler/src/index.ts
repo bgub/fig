@@ -137,6 +137,7 @@ import {
   IdHook,
   isEffectHook,
   MemoHook,
+  OptimisticHook,
   ReactiveEffect,
   StableEventHook,
   StateHook,
@@ -155,9 +156,12 @@ import {
   hostTextContent,
 } from "./host-content.ts";
 import {
+  type ActiveTransitionScope,
   claimNextRetryLane,
   claimNextTransitionLane,
   createLaneMap,
+  createTransitionScope,
+  currentTransitionScope,
   DefaultHydrationLane,
   DefaultLane,
   DeferredLane,
@@ -641,8 +645,22 @@ interface MemoState<T> {
 // and clear its ownership, which retires the run — retired settlements are
 // fully inert (no pending decrement, rejections swallowed).
 interface RunInstance {
+  scope?: ActiveTransitionScope;
   controller: AbortController | null;
   live: boolean;
+}
+
+interface OptimisticQueue<S> {
+  dispatch: StateSetter<S>;
+  entries: { action: StateUpdate<S>; scope: ActiveTransitionScope }[];
+  // Only a committed, visible owner can acquire abort listeners.
+  listeners: Map<ActiveTransitionScope, () => void> | null;
+}
+
+interface OptimisticHookNode<S = unknown> extends Hook<S> {
+  kind: typeof OptimisticHook;
+  queue: OptimisticQueue<S>;
+  retired: Set<ActiveTransitionScope> | null;
 }
 
 interface PendingRunState {
@@ -1060,6 +1078,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   // phase constant, need wrappers.
   const dispatcher: RenderDispatcher = {
     useState: updateStateHook,
+    useOptimistic: updateOptimisticHook,
     useActionState: updateActionStateHook,
     useId: updateIdHook,
     useDeferredValue: updateDeferredValueHook,
@@ -2757,6 +2776,89 @@ export function createRenderer<Container, Instance, TextInstance>(
     };
   }
 
+  function updateOptimisticHook<S>(value: S): [S, StateSetter<S>] {
+    const oldHook = readOldHook(OptimisticHook) as OptimisticHookNode<S> | null;
+    const fiber = renderingFiber!;
+    const root = renderingRoot!;
+    // Even an idle, reused hook owns listeners after its setter runs.
+    record(root.attempt, fiber, LiveHookStaticFlag);
+    const queue = oldHook?.queue ?? createOptimisticQueue<S>(fiber);
+
+    // Retire only on the candidate. A suspended or abandoned attempt must
+    // leave the shared entries available to intervening urgent renders.
+    let retired: Set<ActiveTransitionScope> | null = null;
+    for (const { scope, action } of queue.entries) {
+      if (scope.signal.aborted) {
+        if (
+          scope.cancelled ||
+          includesSomeLane(root.renderLanes, scope.lane) ||
+          !includesSomeLane(root.pendingLanes | root.suspendedLanes, scope.lane)
+        ) {
+          (retired ??= new Set()).add(scope);
+          continue;
+        }
+        fiber.lanes |= scope.lane;
+      }
+      value = applyStateUpdate(value, action);
+    }
+
+    if (
+      oldHook !== null &&
+      retired === null &&
+      Object.is(oldHook.memoizedState, value)
+    ) {
+      keepOldHook(oldHook);
+    } else {
+      const hook: OptimisticHookNode<S> = {
+        kind: OptimisticHook,
+        memoizedState: value,
+        queue,
+        retired,
+      };
+      writeHook(hook);
+    }
+    return [value, queue.dispatch];
+  }
+
+  function createOptimisticQueue<S>(fiber: F): OptimisticQueue<S> {
+    const queue: OptimisticQueue<S> = {
+      entries: [],
+      listeners: null,
+      dispatch(action) {
+        if (renderingFiber !== null) {
+          throw new Error(
+            "State updates are not allowed while rendering a component.",
+          );
+        }
+        checkUpdatePhase();
+        const scope = currentTransitionScope;
+        if (scope === null) {
+          if (__DEV__) {
+            throw new Error(
+              "Optimistic state updates must occur inside a transition or action.",
+            );
+          }
+          return;
+        }
+        const { listeners } = queue;
+        if (listeners === null || scope.signal.aborted) return;
+
+        queue.entries.push({ scope, action });
+        if (!listeners.has(scope)) {
+          const onAbort = () => {
+            listeners.delete(scope);
+            const lane = scope.cancelled ? DefaultLane : scope.lane;
+            scheduleFiber(fiber, hiddenSubtreeLane(fiber, lane));
+          };
+          listeners.set(scope, onAbort);
+          scope.signal.addEventListener("abort", onAbort, { once: true });
+        }
+        scheduleFiber(fiber, hiddenSubtreeLane(fiber, SyncLane));
+      },
+    };
+    return queue;
+  }
+
   function updateActionStateHook<S, Args extends unknown[]>(
     action: ActionStateAction<S, Args>,
     initialState: S,
@@ -2962,12 +3064,15 @@ export function createRenderer<Container, Instance, TextInstance>(
   ): void {
     const lane = claimNextTransitionLane();
     const controller = new AbortController();
+    const scope = createTransitionScope(lane, controller);
     const store = rootOfOrNull(fiber)?.dataStore;
     const live = instance.live && store !== undefined;
     if (live) {
       const previous = instance.controller;
       // Publish ownership and its pending slot before abort listeners can
       // start a newer run. A reentrant start must supersede this invocation.
+      if (instance.scope) instance.scope.cancelled = true;
+      instance.scope = scope;
       instance.controller = controller;
       if (previous !== null)
         schedulePendingDelta(fiber, queue, -1, DefaultLane);
@@ -2982,13 +3087,14 @@ export function createRenderer<Container, Instance, TextInstance>(
     ): void => {
       if (instance.controller !== controller) return;
       instance.controller = null;
+      instance.scope = undefined;
       settled(lane, value, failed, asynchronous);
     };
 
     // A stale starter still receives its callback, but its explicit update
     // handle has no authority after the owner unmounts.
     const invoke = () =>
-      runWithTransitionLane(lane, run, options, controller, settle);
+      runWithTransitionLane(lane, run, options, controller, settle, scope);
     if (store === undefined) invoke();
     else store.run(invoke);
   }
@@ -3179,10 +3285,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         }
         replay.push(update);
       } else {
-        state =
-          typeof update.action === "function"
-            ? (update.action as (previousState: S) => S)(state)
-            : update.action;
+        state = applyStateUpdate(state, update.action);
         if (replay !== null)
           replay.push({ action: update.action, lane: NoLane });
       }
@@ -3192,18 +3295,21 @@ export function createRenderer<Container, Instance, TextInstance>(
     hook.baseQueue = replay;
   }
 
+  function checkUpdatePhase(): void {
+    if (__DEV__ && currentCommitEffectPhase === BeforeLayoutEffect) {
+      throw new Error(
+        "State updates are not allowed from useBeforeLayout effects.",
+      );
+    }
+  }
+
   function scheduleHookUpdate<S>(
     fiber: F,
     queue: HookQueue<S>,
     action: StateUpdate<S>,
     lane: Lane,
   ): void {
-    if (__DEV__ && currentCommitEffectPhase === BeforeLayoutEffect) {
-      throw new Error(
-        "State updates are not allowed from useBeforeLayout effects.",
-      );
-    }
-
+    checkUpdatePhase();
     lane = hiddenSubtreeLane(fiber, lane);
     (queue.pending ??= []).push({ action, lane });
     if (includesSomeLane(TransitionLanes, lane)) {
@@ -5886,6 +5992,17 @@ export function createRenderer<Container, Instance, TextInstance>(
             hook as ActionHook<unknown, unknown[]>
           ).action;
           state.instance.value = state.value;
+        } else if (hook.kind === OptimisticHook) {
+          const optimistic = hook as OptimisticHookNode;
+          const { queue, retired } = optimistic;
+          hidden ??= isCommittedHidden(owner);
+          if (!hidden) queue.listeners ??= new Map();
+          if (retired !== null) {
+            queue.entries = queue.entries.filter(
+              ({ scope }) => !retired.has(scope),
+            );
+            optimistic.retired = null;
+          }
         }
         const instance = liveHookInstance(hook);
         if (instance !== null) {
@@ -6382,6 +6499,16 @@ export function createRenderer<Container, Instance, TextInstance>(
       for (const hook of owner.memoizedState) {
         const instance = liveHookInstance(hook);
         if (instance !== null) instance.live = false;
+        if (hook.kind === OptimisticHook) {
+          const queue = (hook as OptimisticHookNode).queue;
+          if (queue.listeners !== null) {
+            for (const [scope, listener] of queue.listeners) {
+              scope.signal.removeEventListener("abort", listener);
+            }
+            queue.listeners = null;
+            queue.entries.length = 0;
+          }
+        }
       }
     }
     return (owner.subtreeFlags & LiveHookStaticFlag) !== 0;
@@ -6486,6 +6613,10 @@ function retireRun(instance: RunInstance): boolean {
   const controller = instance.controller;
   if (controller === null) return false;
   instance.controller = null;
+  if (instance.scope) {
+    instance.scope.cancelled = true;
+    instance.scope = undefined;
+  }
   controller.abort();
   return true;
 }
@@ -6506,6 +6637,12 @@ function createActionState<S, Args extends unknown[]>(
     pending: 0,
     value,
   };
+}
+
+function applyStateUpdate<S>(state: S, action: StateUpdate<S>): S {
+  return typeof action === "function"
+    ? (action as (previous: S) => S)(state)
+    : action;
 }
 
 function resolveInitialState<S>(initialState: S | (() => S)): S {
