@@ -412,9 +412,11 @@ it("holds a syncing collection back until its rows are ready", async () => {
   const html = await new Response(result.stream).text();
   expect(onError).not.toHaveBeenCalled();
   expectAfterReveal(html, '["syncing-items-query"]', '"syncing-items"]');
-  expect(html.slice(html.lastIndexOf('"syncing-items"]'))).toContain(
-    '"value":{"id":"a"}',
-  );
+  const batch = [...html.matchAll(/\.d\("",(\[.*?\])\)\}/g)].at(-1);
+  expect(batch).toBeDefined();
+  expect(decodePayloadDataEntries(JSON.parse(batch![1]))).toMatchObject([
+    { key: collectionKey, value: { rows: [{ key: "a", value: { id: "a" } }] } },
+  ]);
 });
 
 describe("collection rows that follow the reveal", () => {

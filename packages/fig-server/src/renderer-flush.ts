@@ -502,9 +502,15 @@ function writeDataRows(
   rows: ReadonlyArray<PayloadDataHydrationEntry | StreamedDataMarker>,
 ): void {
   if (rows.length === 0) return;
+  // In a JavaScript literal "__proto__" sets the prototype. Preserve JSON's
+  // own-property semantics for batches that contain that key.
+  const json = escapeScriptJson(rows);
+  const data = json.includes('"__proto__":')
+    ? `JSON.parse(${escapeScriptJson(json)})`
+    : json;
   writeScript(
     request,
-    `${RUNTIME_REF}.d(${jsString(request.identifierPrefix)},${escapeScriptJson(rows)})`,
+    `${RUNTIME_REF}.d(${jsString(request.identifierPrefix)},${data})`,
   );
 }
 

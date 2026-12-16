@@ -63,7 +63,6 @@ type TestPayloadModel =
   | boolean
   | number
   | string
-  | TestPayloadElementModel
   | TestPayloadModel[]
   | { [key: string]: unknown };
 
@@ -77,47 +76,22 @@ type TestPayloadRow =
   | { id: number; tag: "error"; value: { digest?: string; message?: string } }
   | { id: number; tag: "model"; value: TestPayloadModel };
 
-interface TestPayloadElementModel {
-  $fig: "element";
-  id?: number;
-  key: string | number | null;
-  props: TestPayloadModel;
-  type: TestPayloadModel;
-}
+type TestPayloadElementModel = [
+  "$",
+  TestPayloadModel,
+  null,
+  Record<string, TestPayloadModel>,
+  ...([] | [number]),
+];
 
 function graphElement(
-  _id: number,
   type: TestPayloadModel,
   props: Record<string, TestPayloadModel>,
+  id?: number,
 ): TestPayloadElementModel {
-  return {
-    $fig: "element",
-    key: null,
-    props: { $fig: "object", value: props },
-    type,
-  };
-}
-
-function graphElementWithId(
-  id: number,
-  type: TestPayloadModel,
-  props: Record<string, TestPayloadModel>,
-): TestPayloadElementModel {
-  return {
-    ...graphElement(id, type, props),
-    id,
-  };
-}
-
-function graphProps(model: TestPayloadElementModel): Record<string, unknown> {
-  const props = model.props as {
-    $fig?: string;
-    value?: Record<string, unknown>;
-  };
-  if (props.$fig !== "object" || props.value === undefined) {
-    throw new Error("Expected graph object props.");
-  }
-  return props.value;
+  return id === undefined
+    ? ["$", type, null, props]
+    : ["$", type, null, props, id];
 }
 
 async function renderToPayloadText(
@@ -247,6 +221,70 @@ describe("payload rendering", () => {
     ]);
   });
 
+  it.each(["$", "$$", "$u", "$19.99", "$e", "$h"])(
+    "escapes only the leading tag-like child %s after rendering and flattening",
+    async (text) => {
+      const rows = await renderToPayloadRows([
+        [createElement(() => text, null)],
+        "$u",
+        createElement("span", { title: "$" }, "$$"),
+      ]);
+      expect(rows[0].value).toEqual([
+        "$e",
+        [text, "$u", ["$", "span", null, { title: "$", children: "$$" }]],
+      ]);
+      const { decode } = decodeTestPayloadRows(rows);
+      expect(await decode).toEqual([
+        text,
+        "$u",
+        createElement("span", { title: "$" }, "$$"),
+      ]);
+    },
+  );
+
+  it("preserves own __proto__ and $fig props and shared element back edges", async () => {
+    const Viewer = clientReference({ id: "Viewer" });
+    const nested = { $fig: "element", ["__proto__"]: undefined };
+    const back: { element?: FigElement } = {};
+    const child = createElement("span", { back });
+    back.element = child;
+    const node = createElement(Viewer, {
+      $fig: "element",
+      ["__proto__"]: nested,
+      nested,
+      child,
+      alias: child,
+    });
+    const { stream } = renderToPayloadStream(node);
+    const { props } = (await decodePayloadStream(stream, {
+      resolveClientReference: () => "fig-viewer",
+    })) as FigElement;
+    expect(props.$fig).toBe("element");
+    expect(Object.getPrototypeOf(props)).toBe(Object.prototype);
+    expect(Object.getOwnPropertyDescriptor(props, "__proto__")?.value).toBe(
+      props.nested,
+    );
+    expect(Object.getPrototypeOf(props.nested)).toBe(Object.prototype);
+    expect(Object.getOwnPropertyDescriptor(props.nested, "__proto__")).toEqual({
+      value: undefined,
+      writable: true,
+      enumerable: true,
+      configurable: true,
+    });
+    expect(props.child).toBe(props.alias);
+    expect(props.child.props.back.element).toBe(props.child);
+  });
+
+  it("preserves special numbers in tree positions", async () => {
+    const { stream } = renderToPayloadStream([NaN, Infinity, -Infinity, -0]);
+    expect(await decodePayloadStream(stream)).toEqual([
+      NaN,
+      Infinity,
+      -Infinity,
+      -0,
+    ]);
+  });
+
   it("serializes client references with normal JSX props", async () => {
     const LikeButton = clientReference<{
       initialCount: number;
@@ -271,14 +309,10 @@ describe("payload rendering", () => {
       {
         id: 0,
         tag: "model",
-        value: graphElement(
-          1,
-          { $fig: "client", id: 1 },
-          {
-            initialCount: 12,
-            tone: "primary",
-          },
-        ),
+        value: graphElement(["$c", 1], {
+          initialCount: 12,
+          tone: "primary",
+        }),
       },
     ]);
   });
@@ -296,7 +330,7 @@ describe("payload rendering", () => {
       {
         id: 0,
         tag: "model",
-        value: graphElement(0, "button", {
+        value: graphElement("button", {
           "aria-label": "Save",
           "data-host": "button",
         }),
@@ -806,12 +840,12 @@ describe("payload rendering", () => {
       value: TestPayloadElementModel;
     };
 
-    const props = graphProps(root.value);
+    const props = root.value[3];
     expect(props.header).toEqual(
-      graphElement(3, "h2", { children: "Server header" }),
+      graphElement("h2", { children: "Server header" }),
     );
     expect(props.children).toEqual(
-      graphElementWithId(1, "p", { children: "Server child" }),
+      graphElement("p", { children: "Server child" }, 1),
     );
   });
 
@@ -835,14 +869,14 @@ describe("payload rendering", () => {
       {
         id: 0,
         tag: "model",
-        value: graphElement(1, "div", {
-          children: ["Before ", { $fig: "lazy", id: 1 }],
+        value: graphElement("div", {
+          children: ["Before ", ["$l", 1]],
         }),
       },
       {
         id: 1,
         tag: "model",
-        value: graphElement(4, "span", { children: "Ready" }),
+        value: graphElement("span", { children: "Ready" }),
       },
     ]);
   });
@@ -867,12 +901,12 @@ describe("payload rendering", () => {
       {
         id: 0,
         tag: "model",
-        value: graphElement(1, "div", { children: { $fig: "lazy", id: 1 } }),
+        value: graphElement("div", { children: ["$l", 1] }),
       },
       {
         id: 1,
         tag: "model",
-        value: graphElement(3, "span", { children: "Lazy ready" }),
+        value: graphElement("span", { children: "Lazy ready" }),
       },
     ]);
   });
@@ -899,13 +933,9 @@ describe("payload rendering", () => {
       {
         id: 0,
         tag: "model",
-        value: graphElement(
-          1,
-          { $fig: "client", id: 1 },
-          {
-            value: { $fig: "promise", id: 2 },
-          },
-        ),
+        value: graphElement(["$c", 1], {
+          value: ["$p", 2],
+        }),
       },
       { id: 2, tag: "model", value: "Ready" },
     ]);
@@ -927,14 +957,14 @@ describe("payload rendering", () => {
       {
         id: 0,
         tag: "model",
-        value: graphElement(1, "div", {
-          children: ["Before", { $fig: "promise", id: 1 }, "After"],
+        value: graphElement("div", {
+          children: ["Before", ["$p", 1], "After"],
         }),
       },
       {
         id: 1,
         tag: "model",
-        value: graphElement(3, "span", { children: "Ready" }),
+        value: graphElement("span", { children: "Ready" }),
       },
     ]);
   });
@@ -952,8 +982,8 @@ describe("payload rendering", () => {
       {
         id: 0,
         tag: "model",
-        value: graphElement(1, "div", {
-          children: { $fig: "promise", id: 1 },
+        value: graphElement("div", {
+          children: ["$p", 1],
         }),
       },
       {
@@ -999,14 +1029,14 @@ describe("payload rendering", () => {
     expect(rows).toContainEqual({
       id: 0,
       tag: "model",
-      value: graphElement(1, "main", {
-        children: { $fig: "promise", id: 1 },
+      value: graphElement("main", {
+        children: ["$p", 1],
       }),
     });
     expect(rows).toContainEqual({
       id: 1,
       tag: "model",
-      value: graphElement(3, "section", { children: "Ready" }),
+      value: graphElement("section", { children: "Ready" }),
     });
   });
 
@@ -1216,7 +1246,7 @@ describe("payload rendering", () => {
       FigElement,
     ];
     const inline = renderNode(inlineChild) as FigElement;
-    // The outlined row serializes a $fig ref back to the object first defined
+    // The outlined row serializes a reference back to the object first defined
     // in the root row; decoding must resolve it to the same instance.
     const outlined = renderNode(lazyChild) as FigElement;
     if (!isValidElement(inline) || !isValidElement(outlined)) {
@@ -1349,7 +1379,7 @@ describe("payload rendering", () => {
     ]);
   });
 
-  it("decodes escaped $fig props with nested payload models", async () => {
+  it("decodes literal $fig props with nested payload models", async () => {
     const Viewer = clientReference<{
       $fig: string;
       child: FigNode;
@@ -1464,14 +1494,10 @@ describe("payload rendering", () => {
     expect(rows[0]).toEqual({
       id: 0,
       tag: "model",
-      value: graphElement(
-        1,
-        { $fig: "suspense" },
-        {
-          children: { $fig: "lazy", id: 1 },
-          fallback: graphElement(3, "em", { children: "Loading" }),
-        },
-      ),
+      value: graphElement(["$suspense"], {
+        children: ["$l", 1],
+        fallback: graphElement("em", { children: "Loading" }),
+      }),
     });
   });
 
@@ -1487,15 +1513,11 @@ describe("payload rendering", () => {
     expect(rows[0]).toEqual({
       id: 0,
       tag: "model",
-      value: graphElement(
-        1,
-        { $fig: "view-transition" },
-        {
-          children: graphElement(2, "section", { children: "Card" }),
-          default: "payload-vt",
-          name: "payload-card",
-        },
-      ),
+      value: graphElement(["$view-transition"], {
+        children: graphElement("section", { children: "Card" }),
+        default: "payload-vt",
+        name: "payload-card",
+      }),
     });
 
     const { decode } = decodeTestPayloadRows(rows);

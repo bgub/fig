@@ -15,6 +15,8 @@ import {
 } from "./internal.ts";
 import {
   assertPayloadCodecMatches,
+  decodePayloadValue,
+  encodePayloadValue,
   encodePayloadDataEntries,
   jsonPayloadCodec,
   payloadCodecIdFromContentType,
@@ -41,16 +43,12 @@ declare const process: {
 
 type TestModel = unknown;
 
-function obj(value: Record<string, TestModel>): TestModel {
-  return { $fig: "object", value };
-}
-
 function element(
   type: TestModel,
   props: Record<string, TestModel> = {},
   key: string | null = null,
 ): TestModel {
-  return { $fig: "element", key, props: obj(props), type };
+  return ["$", type, key, props];
 }
 
 function model(id: number, value: TestModel): PayloadRow {
@@ -212,13 +210,10 @@ describe("decodePayloadStream", () => {
     const decode = decodeRows([
       model(
         0,
-        element(
-          { $fig: "suspense" },
-          {
-            children: element({ $fig: "fragment" }, { children: "inner" }),
-            fallback: "loading",
-          },
-        ),
+        element(["$suspense"], {
+          children: element(["$fragment"], { children: "inner" }),
+          fallback: "loading",
+        }),
       ),
     ]);
 
@@ -234,11 +229,11 @@ describe("decodePayloadStream", () => {
         model(
           0,
           element("div", {
-            shared: { $fig: "object", id: 7, value: { name: "config" } },
-            hole: { $fig: "lazy", id: 1 },
+            shared: ["$o", 7, { name: "config" }],
+            hole: ["$l", 1],
           }),
         ),
-        model(1, element("span", { again: { $fig: "ref", id: 7 } })),
+        model(1, element("span", { again: ["$r", 7] })),
       ],
       { onStreamDone },
     );
@@ -255,11 +250,7 @@ describe("decodePayloadStream", () => {
       model(
         0,
         element("div", {
-          node: {
-            $fig: "object",
-            id: 3,
-            value: { self: { $fig: "ref", id: 3 } },
-          },
+          node: ["$o", 3, { self: ["$r", 3] }],
         }),
       ),
     ]);
@@ -274,7 +265,7 @@ describe("decodePayloadStream", () => {
     const source = controlledRowStream();
     const decode = decodePayloadStream(source.stream, { onStreamDone });
 
-    source.push(model(0, element("div", { data: { $fig: "promise", id: 1 } })));
+    source.push(model(0, element("div", { data: ["$p", 1] })));
     const root = (await decode) as FigElement;
     const promise = root.props.data as Promise<unknown>;
     const settled = trackSettled(promise);
@@ -292,9 +283,7 @@ describe("decodePayloadStream", () => {
     const source = controlledRowStream();
     const decode = decodePayloadStream(source.stream, { onStreamDone });
 
-    source.push(
-      model(0, element("div", { children: { $fig: "lazy", id: 1 } })),
-    );
+    source.push(model(0, element("div", { children: ["$l", 1] })));
     const root = (await decode) as FigElement;
     const hole = root.props.children as FigElement;
 
@@ -350,7 +339,7 @@ describe("decodePayloadStream", () => {
     const holeErrors: unknown[] = [];
     const decode = decodeRows(
       [
-        model(0, element("div", { children: { $fig: "lazy", id: 1 } })),
+        model(0, element("div", { children: ["$l", 1] })),
         { id: 1, tag: "error", value: { digest: "hole-digest" } },
       ],
       { onHoleError: (error) => holeErrors.push(error), onStreamDone },
@@ -375,7 +364,7 @@ describe("decodePayloadStream", () => {
     const source = controlledRowStream();
     const decode = decodePayloadStream(source.stream, { onStreamDone });
 
-    source.push(model(0, element("div", { data: { $fig: "promise", id: 1 } })));
+    source.push(model(0, element("div", { data: ["$p", 1] })));
     const root = (await decode) as FigElement;
     source.close();
 
@@ -391,7 +380,7 @@ describe("decodePayloadStream", () => {
     const decode = decodePayloadStream(source.stream, { onStreamDone });
     const failure = new Error("connection reset");
 
-    source.push(model(0, element("div", { data: { $fig: "promise", id: 1 } })));
+    source.push(model(0, element("div", { data: ["$p", 1] })));
     const root = (await decode) as FigElement;
     source.fail(failure);
 
@@ -414,7 +403,7 @@ describe("decodePayloadStream", () => {
       signal: controller.signal,
     });
 
-    source.push(model(0, element("div", { data: { $fig: "promise", id: 1 } })));
+    source.push(model(0, element("div", { data: ["$p", 1] })));
     const root = (await decode) as FigElement;
 
     controller.abort("navigated away");
@@ -581,7 +570,7 @@ describe("decodePayloadStream", () => {
   it("retains late assets on their outlined hole instead of the root", async () => {
     const root = (await decodeRows(
       [
-        model(0, element("main", { children: { $fig: "lazy", id: 1 } })),
+        model(0, element("main", { children: ["$l", 1] })),
         {
           for: 1,
           tag: "assets",
@@ -670,7 +659,7 @@ describe("decodePayloadStream", () => {
     // Async resolution overlaps the rest of the stream.
     expect(loads).toEqual(["src/Widget.tsx#Widget"]);
 
-    source.push(model(0, element({ $fig: "client", id: 1 }, { label: "hi" })));
+    source.push(model(0, element(["$c", 1], { label: "hi" })));
     source.close();
 
     const root = (await decode) as FigElement;
@@ -689,7 +678,7 @@ describe("decodePayloadStream", () => {
           tag: "client",
           value: { id: "src/Widget.tsx#Widget", exportName: "Widget" },
         },
-        model(0, element({ $fig: "client", id: 1 }, { label: "solid" })),
+        model(0, element(["$c", 1], { label: "solid" })),
       ],
       {
         resolveClientReference: () => (props: { label: string }) =>
@@ -714,7 +703,7 @@ describe("decodePayloadStream", () => {
             id: "src/Widget.tsx#Widget",
           },
         },
-        model(0, element({ $fig: "client", id: 1 }, { label: "solid" })),
+        model(0, element(["$c", 1], { label: "solid" })),
       ],
       {
         resolveClientReference: () => (props: { label: string }) =>
@@ -741,7 +730,7 @@ describe("decodePayloadStream", () => {
         tag: "client",
         value: { id: "src/Widget.tsx#Widget", exportName: "Widget" },
       },
-      model(0, element({ $fig: "client", id: 1 }, { label: "solid" })),
+      model(0, element(["$c", 1], { label: "solid" })),
     ];
 
     // Re-decoding the same reference (a payload refresh) must produce the
@@ -775,7 +764,7 @@ describe("decodePayloadStream", () => {
           assets: [{ href: "/widget.css", kind: "stylesheet" }],
         },
       },
-      model(0, element({ $fig: "client", id: 1 }, { label: "solid" })),
+      model(0, element(["$c", 1], { label: "solid" })),
     ];
     const options: PayloadDecodeOptions = {
       prepareAssets: () => Promise.resolve(),
@@ -819,7 +808,7 @@ describe("decodePayloadStream", () => {
             : {}),
         },
       },
-      model(0, element({ $fig: "client", id: 1 }, {})),
+      model(0, element(["$c", 1], {})),
     ];
 
     const ungated = (await decodeRows(rowsWith(false), {
@@ -842,7 +831,7 @@ describe("decodePayloadStream", () => {
     });
     const rows: PayloadRow[] = [
       { id: 1, tag: "client", value: { id: "src/Widget.tsx#Widget" } },
-      model(0, element({ $fig: "client", id: 1 }, { label: "async" })),
+      model(0, element(["$c", 1], { label: "async" })),
     ];
     const options: PayloadDecodeOptions = {
       resolveClientReference: resolver,
@@ -880,7 +869,7 @@ describe("decodePayloadStream", () => {
           assets: [{ href: "/widget.css", kind: "stylesheet" }],
         },
       },
-      model(0, element({ $fig: "client", id: 1 }, {})),
+      model(0, element(["$c", 1], {})),
     ];
     // The creating decode's gate holds the island's first reveal.
     const first = (await decodeRows(rows, {
@@ -928,13 +917,7 @@ describe("decodePayloadStream", () => {
             assets: [{ href: "/widget.css", kind: "stylesheet" }],
           },
         },
-        model(0, {
-          $fig: "element",
-          id: 7,
-          key: null,
-          props: obj({}),
-          type: { $fig: "client", id: 1 },
-        }),
+        model(0, ["$", ["$c", 1], null, {}, 7]),
       ],
       {
         prepareAssets: () => gate,
@@ -981,7 +964,7 @@ describe("decodePayloadStream", () => {
           tag: "client",
           value: { id: "src/Widget.tsx#Widget", exportName: "Widget" },
         },
-        model(0, element({ $fig: "client", id: 1 }, {})),
+        model(0, element(["$c", 1], {})),
       ],
       {
         onStreamDone,
@@ -1000,7 +983,7 @@ describe("decodePayloadStream", () => {
   it("renders a throwing component for unconfigured client references", async () => {
     const decode = decodeRows([
       { id: 1, tag: "client", value: { id: "src/Widget.tsx#Widget" } },
-      model(0, element({ $fig: "client", id: 1 }, {})),
+      model(0, element(["$c", 1], {})),
     ]);
 
     const root = (await decode) as FigElement;
@@ -1028,7 +1011,7 @@ describe("decodePayloadStream", () => {
         model(
           0,
           element("div", {
-            children: element({ $fig: "client", id: 1 }, { label: "x" }),
+            children: element(["$c", 1], { label: "x" }),
           }),
         ),
       ],
@@ -1054,10 +1037,9 @@ describe("decodePayloadStream", () => {
 
   it("treats a model referencing an unarrived client row as a protocol failure", async () => {
     const { done, onStreamDone } = streamDone();
-    const decode = decodeRows(
-      [model(0, element({ $fig: "client", id: 9 }, {}))],
-      { onStreamDone },
-    );
+    const decode = decodeRows([model(0, element(["$c", 9], {}))], {
+      onStreamDone,
+    });
 
     await expect(decode).rejects.toThrow(
       "Payload model referenced client row 9 before it arrived.",
@@ -1098,25 +1080,11 @@ describe("decodePayloadStream", () => {
     expect(explicitKey.props).toEqual({ id: "b" });
     expect("key" in explicitKey.props).toBe(false);
 
-    // Shared prop records referenced via $fig: "ref" must remain isolated across elements.
+    // Shared prop records must remain isolated across elements.
     const shared = (await decodeRows([
       model(0, [
-        {
-          $fig: "element",
-          key: "first",
-          props: {
-            $fig: "object",
-            id: 1,
-            value: { id: "shared", key: "wire" },
-          },
-          type: "div",
-        },
-        {
-          $fig: "element",
-          key: "second",
-          props: { $fig: "ref", id: 1 },
-          type: "span",
-        },
+        ["$", "div", "first", ["$o", 1, { id: "shared", key: "wire" }]],
+        ["$", "span", "second", ["$r", 1]],
       ]),
     ])) as [FigElement, FigElement];
     expect(shared[0].props).toEqual({ id: "shared" });
@@ -1125,11 +1093,65 @@ describe("decodePayloadStream", () => {
 
     // Hand-authored wire element models with null props decode as {}.
     const nullProps = (await decodeRows([
-      model(0, { $fig: "element", key: null, props: null, type: "div" }),
+      model(0, ["$", "div", null, null]),
     ])) as FigElement;
     expect(nullProps.type).toBe("div");
     expect(nullProps.key).toBeNull();
     expect(nullProps.props).toEqual({});
+  });
+});
+
+describe("Payload value tuples", () => {
+  it("keeps tag-like lists, sparse slots, and cycles distinct through JSON", () => {
+    const list: unknown[] = ["$u", undefined, null];
+    list.length = 5;
+    list[4] = list;
+    const value = {
+      $fig: "element",
+      list,
+      alias: list,
+      tags: [["$"], ["$$"], ["$h"], ["$r", 1]],
+    };
+    const decoded = decodePayloadValue(
+      JSON.parse(JSON.stringify(encodePayloadValue(value))),
+    ) as typeof value;
+    expect(decoded.$fig).toBe("element");
+    expect(decoded.tags).toEqual(value.tags);
+    expect(decoded.alias).toBe(decoded.list);
+    expect(decoded.list[0]).toBe("$u");
+    expect(Object.hasOwn(decoded.list, 1)).toBe(true);
+    expect(decoded.list[1]).toBeUndefined();
+    expect(decoded.list[2]).toBeNull();
+    expect(3 in decoded.list).toBe(false);
+    expect(decoded.list[4]).toBe(decoded.list);
+  });
+
+  it("decodes nested specials in an own __proto__ without changing the prototype", () => {
+    const raw = JSON.parse('{"__proto__":{"a":["$b","42"]},"$fig":"element"}');
+    const decoded = decodePayloadValue(raw);
+    expect(decoded).toBe(raw);
+    expect(Object.getPrototypeOf(raw)).toBe(Object.prototype);
+    expect(Object.getOwnPropertyDescriptor(raw, "__proto__")?.value).toEqual({
+      a: 42n,
+    });
+    expect(raw.$fig).toBe("element");
+  });
+
+  it("rejects missing and inherited graph references", () => {
+    for (const id of [1, "length", "__proto__"]) {
+      expect(() => decodePayloadValue(["$r", id])).toThrow("unknown object id");
+    }
+  });
+
+  it("isolates graph-backed props even without a key to strip", async () => {
+    const [first, second] = (await decodeRows([
+      model(0, [
+        ["$", "div", null, ["$o", 1, { nested: ["$o", 2, {}] }], 3],
+        ["$", "span", null, ["$r", 1]],
+      ]),
+    ])) as FigElement[];
+    expect(first.props).not.toBe(second.props);
+    expect(first.props.nested).toBe(second.props.nested);
   });
 });
 

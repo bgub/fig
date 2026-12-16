@@ -53,6 +53,14 @@ text/x-fig-payload; codec=json; charset=utf-8
 
 This MIME type is fixed at the HTTP boundary, but the row shapes and byte encoding are not public APIs. Fig may replace them without changing application code.
 
+Within a model, an element is `["$", type, key, props]` with a fifth graph id only when the element needs reference identity. Props are ordinary JSON objects. For example, `["$", "span", null, {"children":"Row 42"}]` represents `<span>Row 42</span>`. Built-in types use named tuples such as `["$fragment"]`. A client type points to its row with `["$c", id]`.
+
+Only a string starting with `$` in the first slot of a model array introduces a tag. A child list starting with such a string travels as `["$e", list]` after rendering and flattening. The lists inside container tuples already have a known role and need no escape. Strings elsewhere and object keys such as `$fig` and `__proto__` are ordinary data.
+
+The stream decoder consumes freshly parsed arrays and objects in place. It registers graph definitions before walking their contents so back references can resolve. An element receiving a shared props record gets its own shallow copy for delivery gates.
+
+Deploy matching producers and consumers together. The codec id does not distinguish revisions of this private encoding.
+
 Payload `useId` values use the `fig-pl-` prefix. The semantic row kinds are:
 
 - `model` — a serialized tree chunk. Row `0` is the root.
@@ -77,6 +85,8 @@ Payload is richer than `JSON.stringify`. It supports:
 - global symbols created with `Symbol.for`;
 - shared references and cycles across supported containers; and
 - rendered elements, client references, and promises during Payload rendering.
+
+Data arrays preserve holes (`["$h"]`), explicit `undefined` (`["$u"]`), and `null` separately. Rendered children keep their existing rules. Sparse slots in a flat child list travel as `null`, and flattening nested lists produces explicit `undefined` children.
 
 Functions, class instances, other non-plain objects, and non-global symbols are rejected.
 

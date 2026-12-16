@@ -70,6 +70,29 @@ describe("@bgub/fig-server streamed data", () => {
     expect(result.takeData()).toEqual([]);
   });
 
+  it("preserves own __proto__ keys in executable data operations", async () => {
+    const late = deferred<{ ["__proto__"]: bigint }>();
+    const resource = dataResource({
+      key: () => ["proto"],
+      load: () => late.promise,
+    });
+    function Read(): FigNode {
+      readData(resource);
+      return "done";
+    }
+    const result = render([createElement(Read, null)]);
+    await result.shellReady;
+    late.resolve({ ["__proto__"]: 42n });
+    const html = await readStream(result.stream);
+    const argument = html.match(/\.d\("",JSON\.parse\((.*?)\)\)/)?.[1];
+    expect(argument).toBeDefined();
+    const [entry] = decodePayloadDataEntries(JSON.parse(JSON.parse(argument!)));
+    expect(Object.getPrototypeOf(entry.value)).toBe(Object.prototype);
+    expect(
+      Object.getOwnPropertyDescriptor(entry.value, "__proto__")?.value,
+    ).toBe(42n);
+  });
+
   it("delivers a key once across boundaries and takeData", async () => {
     const shared = deferredResource("streamed-shared");
     const result = render([

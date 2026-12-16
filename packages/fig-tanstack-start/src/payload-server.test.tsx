@@ -31,6 +31,20 @@ import { startStreamGlobal } from "./document-stream.ts";
 import { startDataDocumentScript, startDataScriptId } from "./transport.ts";
 
 describe("TanStack Start server payload resources", () => {
+  it("preserves tuple-like data and shared objects across the document snapshot", () => {
+    const shared = { $fig: "element", ["__proto__"]: 12n };
+    const html = startDataDocumentScript([
+      { key: ["one"], value: ["$u", shared] },
+      { key: ["two"], value: shared },
+    ]);
+    const [one, two] = documentData(html);
+    expect(one.value).toEqual(["$u", shared]);
+    expect((one.value as unknown[])[1]).toBe(two.value);
+    expect(Object.getOwnPropertyDescriptor(two.value, "__proto__")?.value).toBe(
+      12n,
+    );
+  });
+
   it("registers initial payloads instead of serializing element values", async () => {
     const resource = compiledPayloadComponent<{ id: string }>({
       key: ["payload-profile"],

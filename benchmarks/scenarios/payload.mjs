@@ -128,6 +128,30 @@ function streamFromText(text) {
   });
 }
 
+// Time the renderer and byte stream alone. Build the tree outside the timer
+// and drain bytes directly so the result excludes UTF-8 decoding.
+async function measureResourceEncodeOnly(_runtime, rows, iterations) {
+  const metrics = createScenarioMetrics();
+  const node = documentNode(rows, 1);
+  const elapsed = await measureAsync(async () => {
+    for (let iteration = 0; iteration < iterations; iteration += 1) {
+      const { stream, allReady } = renderToPayloadStream(node);
+      const reader = stream.getReader();
+      let bytes = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+      }
+      await allReady;
+      if (!bytes) throw new Error("Payload encode produced no bytes.");
+      metrics.payloadNodes += 1;
+    }
+  });
+
+  return { elapsed, metrics, operations: createOperationCounts() };
+}
+
 // Resource model: each refresh re-decodes the whole document into fresh
 // elements and renders the new root over the old — ordinary keyed
 // reconciliation with no identity bailouts.
@@ -208,6 +232,14 @@ export function payloadScenariosForRows(rows) {
       rows,
       measure: (runtime, iterations) =>
         measurePayloadNestedContainers(runtime, rows, iterations),
+      runtimes: [figOnlyRuntime],
+    },
+    {
+      group: "payload",
+      name: "payload.refresh-resource-encode-only",
+      rows,
+      measure: (runtime, iterations) =>
+        measureResourceEncodeOnly(runtime, rows, iterations),
       runtimes: [figOnlyRuntime],
     },
     {

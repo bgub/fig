@@ -56,19 +56,19 @@ Payload currently uses newline-delimited JSON rows, identified by `text/x-fig-pa
 ```
 {"id":1,"tag":"client","value":{"id":"src/like-button.tsx#LikeButton","exportName":"LikeButton"}}
 
-{"id":0,"tag":"model","value":{"$fig":"element","key":null,"props":{"$fig":"object","value":{"children":[
-  {"$fig":"element","key":null,"props":{"$fig":"object","value":{"children":"Ada Lovelace"}},"type":"h1"},
-  {"$fig":"element","key":null,"props":{"$fig":"object","value":{"userId":"42"}},"type":{"$fig":"client","id":1}}
-]}},"type":"main"}}
+{"tag":"data","value":[{"key":["user","42"],"value":["$o",1,{"name":"Ada Lovelace"}]}]}
 
-{"tag":"data","value":[{"key":["user","42"],"value":{"$fig":"object","id":1,"value":{"name":"Ada Lovelace"}}}]}
+{"id":0,"tag":"model","value":["$","main",null,{"children":[
+  ["$","h1",null,{"children":"Ada Lovelace"}],
+  ["$",["$c",1],null,{"userId":"42"}]
+]}]}
 ```
 
 Reading them in order:
 
 - The `client` row declares the reference. `LikeButton` never rendered on the server; it exists on the wire only as this row.
-- The `model` row is the tree. Id 0 is the root. Elements are `$fig`-tagged nodes: host elements keep their tag name and props, and the `LikeButton` position holds `{"$fig":"client","id":1}` — a pointer at row 1.
-- The `data` row is doc 5's SSR handoff riding the same response: the fulfilled `["user","42"]` entry, ready to hydrate into the client store. This is why payload navigation never needs a second data request.
+- The `data` row carries the fulfilled `["user","42"]` entry for the client store. The `$o` tuple assigns its value a graph id so other entries can refer to the same object.
+- The `model` row contains the tree. Id 0 is the root. Each element carries its type, key, and props. The `LikeButton` element uses `["$c",1]` as its type to point to client row 1.
 
 The full row vocabulary:
 
@@ -88,11 +88,11 @@ Some things are deliberately absent from the row model: server actions and tempo
 
 Payload data is not just `JSON.stringify` with crossed fingers. The shared value codec round-trips JSON scalars/arrays, plain objects (including a user-authored `$fig` key), shared references and cyclic graphs, `undefined`, `Date`, `Map`, `Set`, `BigInt`, non-finite numbers, `-0`, and global `Symbol.for` symbols. It rejects functions, class instances/non-plain objects, and non-global symbols.
 
-Payload-rendered values can additionally contain Fig elements, client references, and promises. The payload renderer turns those into `$fig` row references first; ordinary data then goes through the shared value codec. The TanStack Start adapter uses the same helpers for document-data hydration, so data values don't silently degrade to JSON.
+Payload-rendered values can additionally contain Fig elements, client references, and promises. The payload renderer encodes those as tagged tuples; ordinary data then goes through the shared value codec. The TanStack Start adapter uses the same helpers for document-data hydration, so data values don't silently degrade to JSON.
 
 ## Suspense holes fill by row id
 
-Suppose `userResource` isn't loaded when `ProfilePage` renders. Same trick as everywhere else (doc 4): the read throws, and the payload renderer outlines the not-ready subtree — the model ships with `{"$fig":"lazy","id":2}` in that position and rendering moves on. When the load settles, row 2 arrives with the missing chunk and the hole fills. Suspense boundaries serialize as their own `$fig` nodes, so the client knows where fallbacks belong while holes are outstanding. `allReady` resolves once every outstanding row has been written — the same contract as doc 4's HTML entry points.
+Suppose `userResource` isn't loaded when `ProfilePage` renders. Same trick as everywhere else (doc 4): the read throws, and the payload renderer outlines the not-ready subtree — the model ships with `["$l",2]` in that position and rendering moves on. When the load settles, row 2 arrives with the missing chunk and the hole fills. Suspense boundaries serialize as elements with the type `["$suspense"]`, so the client knows where fallbacks belong while holes are outstanding. `allReady` resolves once every outstanding row has been written — the same contract as doc 4's HTML entry points.
 
 ## The client side: a serialized tree is a component
 

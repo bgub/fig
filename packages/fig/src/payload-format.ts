@@ -103,55 +103,45 @@ export type PayloadModel =
   | number
   | string
   | PayloadModel[]
-  | { [key: string]: PayloadModel }
-  | PayloadElementModel
-  | PayloadSpecialModel;
+  | { [key: string]: PayloadModel };
 
-/** Describes payload element model. */
-export type PayloadElementModel = {
-  $fig: "element";
-  id?: number;
-  key: Key | null;
-  props: PayloadModel;
-  type: string | PayloadSpecialModel;
-};
+// Only model arrays reserve their first slot. The lists inside container
+// tuples are structural, so their first item is always ordinary user data.
+export type PayloadElementModel = [
+  "$",
+  type:
+    | string
+    | ["$c", number]
+    | ["$fragment"]
+    | ["$activity"]
+    | ["$suspense"]
+    | ["$view-transition"],
+  key: Key | null,
+  props:
+    | Record<string, PayloadModel>
+    | PayloadObjectModel
+    | PayloadReferenceModel
+    | null,
+  ...identity: [] | [id: number],
+];
 
-/** Describes payload special model. */
 export type PayloadSpecialModel =
-  | { $fig: "activity" }
-  | { $fig: "array"; id: number; value: PayloadModel[] }
-  | { $fig: "bigint"; value: string }
-  | { $fig: "client"; id: number }
-  | { $fig: "date"; value: string }
-  | { $fig: "fragment" }
-  | { $fig: "lazy"; id: number }
-  | { $fig: "map"; entries: Array<[PayloadModel, PayloadModel]>; id: number }
-  | { $fig: "number"; value: "Infinity" | "-Infinity" | "-0" | "NaN" }
-  | { $fig: "object"; id?: number; value: Record<string, PayloadModel> }
-  | { $fig: "promise"; id: number }
-  | { $fig: "ref"; id: number }
-  | { $fig: "set"; id: number; values: PayloadModel[] }
-  | { $fig: "symbol"; key: string }
-  | { $fig: "suspense" }
-  | { $fig: "undefined" }
-  | { $fig: "view-transition" };
+  | ["$l" | "$p", number]
+  | Exclude<PayloadElementModel[1], string>
+  | PayloadValueSpecialModel;
 
-export type PayloadValueSpecialModel = Extract<
-  PayloadSpecialModel,
-  {
-    $fig:
-      | "array"
-      | "bigint"
-      | "date"
-      | "map"
-      | "number"
-      | "object"
-      | "ref"
-      | "set"
-      | "symbol"
-      | "undefined";
-  }
->;
+type PayloadObjectModel = ["$o", number, Record<string, PayloadModel>];
+type PayloadReferenceModel = ["$r", number];
+
+type PayloadValueSpecialModel =
+  | ["$u"]
+  | ["$n", "Infinity" | "-Infinity" | "-0" | "NaN"]
+  | ["$b" | "$d" | "$s", string]
+  | PayloadReferenceModel
+  | PayloadObjectModel
+  | ["$a" | "$t", number, PayloadModel[]]
+  | ["$m", number, Array<[PayloadModel, PayloadModel]>]
+  | ["$e", PayloadModel[]];
 
 /** Describes payload data hydration entry. */
 export type PayloadDataHydrationEntry = Omit<FigDataHydrationEntry, "value"> & {
@@ -313,32 +303,36 @@ export interface PayloadGraphEncodeContext {
   sortKeys?: boolean;
 }
 
-interface PayloadGraphDecodeContext {
-  decodeChild: (model: PayloadModel) => unknown;
-  refs: PayloadDecodeRefs;
-}
+// Definitions precede references, including back edges in a cyclic graph.
+// Stream rows share one table; each standalone value or data batch gets its own.
+export class PayloadDecodeRefs {
+  private readonly values: unknown[] = [undefined];
 
-function createPayloadGraphDecodeContext(): PayloadGraphDecodeContext {
-  const refs = new Map<number, unknown>();
-  const context: PayloadGraphDecodeContext = {
-    decodeChild: (model) => decodeModelValue(model, context),
-    refs: {
-      define(id, create, fill) {
-        const value = create();
-        refs.set(id, value);
-        fill(value);
-        return value;
-      },
-      read(id) {
-        const existing = refs.get(id);
-        if (existing === undefined) {
-          throw new Error(`Payload referenced unknown object id ${id}.`);
-        }
-        return existing;
-      },
-    },
-  };
-  return context;
+  define<T>(id: number, value: T, fill: (value: T) => void): T {
+    if (!Number.isSafeInteger(id) || id < 1)
+      throw new Error("Invalid Payload object id.");
+    if (Object.hasOwn(this.values, id) && this.values[id] !== undefined)
+      return this.values[id] as T;
+    this.values[id] = value;
+    try {
+      fill(value);
+      return value;
+    } catch (error) {
+      this.values[id] = undefined;
+      throw error;
+    }
+  }
+
+  read(id: number): unknown {
+    if (
+      !Number.isSafeInteger(id) ||
+      !Object.hasOwn(this.values, id) ||
+      this.values[id] === undefined
+    ) {
+      throw new Error(`Payload referenced unknown object id ${id}.`);
+    }
+    return this.values[id];
+  }
 }
 
 /** Creates payload graph encode context. */
@@ -374,19 +368,19 @@ export function encodePayloadValueWithGraph(
   graph: PayloadGraphEncodeContext,
 ): PayloadModel {
   if (value === null) return null;
-  if (value === undefined) return { $fig: "undefined" };
+  if (value === undefined) return ["$u"];
 
   if (typeof value === "string" || typeof value === "boolean") return value;
   if (typeof value === "number") return encodePayloadNumber(value);
   if (typeof value === "bigint") {
-    return { $fig: "bigint", value: value.toString() };
+    return ["$b", value.toString()];
   }
   if (typeof value === "symbol") {
     const key = Symbol.keyFor(value);
     if (key === undefined) {
       throw new Error("Only global Symbol.for symbols can be serialized.");
     }
-    return { $fig: "symbol", key };
+    return ["$s", key];
   }
   if (typeof value === "function") {
     throw new Error("Functions cannot be serialized into the payload.");
@@ -401,7 +395,7 @@ export function encodePayloadValueWithGraph(
     if (json === null) {
       throw new Error("Invalid Date values cannot be serialized.");
     }
-    return { $fig: "date", value: json };
+    return ["$d", json];
   }
   if (value instanceof Map) {
     return serializePayloadMap(value, graph, ([key, item]) => [
@@ -424,7 +418,7 @@ export function serializePayloadMap(
 ): PayloadModel {
   const id = definePayloadGraphElement(graph, value);
   if (typeof id !== "number") return id;
-  return { $fig: "map", id, entries: Array.from(value, encodeEntry) };
+  return ["$m", id, Array.from(value, encodeEntry)];
 }
 
 /** Serializes payload set. */
@@ -435,7 +429,7 @@ export function serializePayloadSet(
 ): PayloadModel {
   const id = definePayloadGraphElement(graph, value);
   if (typeof id !== "number") return id;
-  return { $fig: "set", id, values: Array.from(value, encodeItem) };
+  return ["$t", id, Array.from(value, encodeItem)];
 }
 
 /** Checkpoint payload graph. */
@@ -459,9 +453,9 @@ export function rollbackPayloadGraph(
 export function definePayloadGraphElement(
   graph: PayloadGraphEncodeContext,
   value: object,
-): number | PayloadSpecialModel {
+): number | PayloadReferenceModel {
   const existing = graph.ids.get(value);
-  if (existing !== undefined) return { $fig: "ref", id: existing };
+  if (existing !== undefined) return ["$r", existing];
   const id = graph.defined.push(value);
   graph.ids.set(value, id);
   return id;
@@ -475,7 +469,12 @@ export function serializePayloadArray<T>(
 ): PayloadModel {
   const id = definePayloadGraphElement(graph, value);
   if (typeof id !== "number") return id;
-  return { $fig: "array", id, value: value.map(encodeChild) };
+  const items: PayloadModel[] = [];
+  const length = value.length;
+  for (let i = 0; i < length; i++) {
+    items[i] = i in value ? encodeChild(value[i]) : ["$h"];
+  }
+  return ["$a", id, items];
 }
 
 /** Serializes payload plain object. */
@@ -497,141 +496,114 @@ export function serializePayloadPlainObject(
   const keys = Object.keys(record);
   if (graph.sortKeys) keys.sort();
   for (const name of keys) {
-    encoded[name] = encodeChild(record[name]);
+    definePayloadProperty(encoded, name, encodeChild(record[name]));
   }
-  return { $fig: "object", id, value: encoded };
+  return ["$o", id, encoded];
 }
 
 function encodePayloadNumber(value: number): number | PayloadSpecialModel {
-  if (Number.isNaN(value)) return { $fig: "number", value: "NaN" };
-  if (value === Infinity) return { $fig: "number", value: "Infinity" };
-  if (value === -Infinity) return { $fig: "number", value: "-Infinity" };
-  if (Object.is(value, -0)) return { $fig: "number", value: "-0" };
+  if (Number.isNaN(value)) return ["$n", "NaN"];
+  if (value === Infinity) return ["$n", "Infinity"];
+  if (value === -Infinity) return ["$n", "-Infinity"];
+  if (Object.is(value, -0)) return ["$n", "-0"];
   return value;
 }
 
-/** Decode values produced by encodePayloadValue. */
+/** Decode a fresh model, consuming its arrays and records in place. */
 export function decodePayloadValue(model: PayloadModel): unknown {
-  return decodeModelValue(model, createPayloadGraphDecodeContext());
+  return createValueDecoder()(model);
 }
 
-function decodeModelValue(
-  model: PayloadModel,
-  graph: PayloadGraphDecodeContext,
-): unknown {
-  if (model === null) return null;
-  if (Array.isArray(model)) return model.map(graph.decodeChild);
-  if (typeof model !== "object") return model;
-
-  if (isPayloadValueSpecialModel(model)) {
-    return decodePayloadValueTag(model, graph.refs, graph.decodeChild);
+function createValueDecoder(): (model: PayloadModel) => unknown {
+  const refs = new PayloadDecodeRefs();
+  function decode(model: PayloadModel): unknown {
+    if (model === null || typeof model !== "object") return model;
+    if (!Array.isArray(model)) return decodePayloadRecord(model, decode);
+    return isPayloadSpecialModel(model)
+      ? decodePayloadValueTag(model, refs, decode)
+      : decodePayloadArray(model, decode);
   }
-
-  return decodePayloadRecord(model, graph.decodeChild);
+  return decode;
 }
 
-export function isPayloadValueSpecialModel(
-  model: object,
-): model is PayloadValueSpecialModel {
-  if (!("$fig" in model)) return false;
-  const tag = model.$fig;
-  return (
-    tag === "bigint" ||
-    tag === "array" ||
-    tag === "date" ||
-    tag === "map" ||
-    tag === "number" ||
-    tag === "object" ||
-    tag === "ref" ||
-    tag === "set" ||
-    tag === "symbol" ||
-    tag === "undefined"
-  );
-}
-
-// The ref-store seam shared by the two decode entry points: the value codec
-// registers into a per-call refs map, while the stream decoder registers into
-// its request-wide chunk-adjacent store (with rollback on failed fills).
-export interface PayloadDecodeRefs {
-  define<T>(id: number, create: () => T, fill: (value: T) => void): T;
-  read(id: number): unknown;
+export function isPayloadSpecialModel(
+  model: PayloadModel[],
+): model is PayloadElementModel | PayloadSpecialModel {
+  return typeof model[0] === "string" && model[0].startsWith("$");
 }
 
 export function decodePayloadValueTag(
-  model: PayloadValueSpecialModel,
+  model: PayloadSpecialModel | PayloadElementModel,
   refs: PayloadDecodeRefs,
   decodeChild: (model: PayloadModel) => unknown,
 ): unknown {
-  switch (model.$fig) {
-    case "array":
-      return refs.define<unknown[]>(
-        model.id,
-        () => [],
-        (value) => {
-          for (const item of model.value) value.push(decodeChild(item));
-        },
+  switch (model[0]) {
+    case "$a":
+      return refs.define(model[1], model[2], (items) =>
+        decodePayloadArray(items, decodeChild),
       );
-    case "bigint":
-      return BigInt(model.value);
-    case "date":
-      return new Date(model.value);
-    case "map":
-      return refs.define(
-        model.id,
-        () => new Map<unknown, unknown>(),
-        (value) => {
-          for (const [key, item] of model.entries) {
-            value.set(decodeChild(key), decodeChild(item));
-          }
-        },
+    case "$b":
+      return BigInt(model[1]);
+    case "$d":
+      return new Date(model[1]);
+    case "$e":
+      return decodePayloadArray(model[1], decodeChild);
+    case "$m":
+      return refs.define(model[1], new Map(), (value) => {
+        for (const [key, item] of model[2]) {
+          value.set(decodeChild(key), decodeChild(item));
+        }
+      });
+    case "$n":
+      return Number(model[1]);
+    case "$o":
+      return refs.define(model[1], model[2], (record) =>
+        decodePayloadRecord(record, decodeChild),
       );
-    case "number":
-      return decodePayloadNumber(model.value);
-    case "object": {
-      if (model.id === undefined) {
-        return decodePayloadRecord(model.value, decodeChild);
-      }
-      return refs.define(
-        model.id,
-        () => ({}),
-        (value) => {
-          const source = model.value;
-          for (const name in source) {
-            if (Object.hasOwn(source, name)) {
-              definePayloadProperty(value, name, decodeChild(source[name]!));
-            }
-          }
-        },
-      );
-    }
-    case "ref":
-      return refs.read(model.id);
-    case "set":
-      return refs.define(
-        model.id,
-        () => new Set<unknown>(),
-        (value) => {
-          for (const item of model.values) value.add(decodeChild(item));
-        },
-      );
-    case "symbol":
-      return Symbol.for(model.key);
-    case "undefined":
+    case "$r":
+      return refs.read(model[1]);
+    case "$t":
+      return refs.define(model[1], new Set(), (value) => {
+        for (const item of model[2]) value.add(decodeChild(item));
+      });
+    case "$s":
+      return Symbol.for(model[1]);
+    case "$u":
       return undefined;
+    default:
+      throw new Error(`Unknown Payload value tag ${model[0]}.`);
   }
+}
+
+export function decodePayloadArray(
+  items: PayloadModel[],
+  decodeChild: (model: PayloadModel) => unknown,
+): unknown[] {
+  const decoded: unknown[] = items;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (Array.isArray(item) && item[0] === "$h") {
+      // Restore the hole without shifting later indices or changing length.
+      Reflect.deleteProperty(decoded, i);
+    } else {
+      decoded[i] = decodeChild(item);
+    }
+  }
+  return decoded;
 }
 
 export function decodePayloadRecord(
   value: Record<string, PayloadModel>,
   decodeChild: (model: PayloadModel) => unknown,
 ): Record<string, unknown> {
-  const decoded: Record<string, unknown> = {};
   for (const name in value) {
-    if (Object.hasOwn(value, name)) {
-      definePayloadProperty(decoded, name, decodeChild(value[name]!));
-    }
+    if (!Object.hasOwn(value, name)) continue;
+    const raw = value[name];
+    if (raw === null || typeof raw !== "object") continue;
+    const decoded = decodeChild(raw);
+    if (decoded !== raw) definePayloadProperty(value, name, decoded);
   }
-  return decoded;
+  return value;
 }
 
 // "__proto__" must go through defineProperty so a hostile payload key defines
@@ -655,21 +627,6 @@ export function definePayloadProperty(
   target[name] = value;
 }
 
-export function decodePayloadNumber(
-  value: "Infinity" | "-Infinity" | "-0" | "NaN",
-): number {
-  switch (value) {
-    case "Infinity":
-      return Infinity;
-    case "-Infinity":
-      return -Infinity;
-    case "-0":
-      return -0;
-    case "NaN":
-      return NaN;
-  }
-}
-
 /** Encodes payload data entries. */
 export function encodePayloadDataEntries(
   entries: readonly FigDataHydrationEntry[],
@@ -685,40 +642,9 @@ export function encodePayloadDataEntries(
 export function decodePayloadDataEntries(
   entries: readonly PayloadDataHydrationEntry[],
 ): FigDataHydrationEntry[] {
-  const graph = createPayloadGraphDecodeContext();
+  const decode = createValueDecoder();
   return entries.map((entry) => ({
     ...entry,
-    value: decodeModelValue(entry.value, graph),
+    value: decode(entry.value),
   }));
-}
-
-/** Checks whether payload special model. */
-export function isPayloadSpecialModel(
-  model: object,
-): model is PayloadElementModel | PayloadSpecialModel {
-  if (!("$fig" in model)) return false;
-
-  switch (model.$fig) {
-    case "activity":
-    case "array":
-    case "bigint":
-    case "client":
-    case "date":
-    case "element":
-    case "fragment":
-    case "lazy":
-    case "map":
-    case "number":
-    case "object":
-    case "promise":
-    case "ref":
-    case "set":
-    case "suspense":
-    case "symbol":
-    case "undefined":
-    case "view-transition":
-      return true;
-    default:
-      return false;
-  }
 }

@@ -1,3 +1,4 @@
+import { normalizeDataResourceKey } from "@bgub/fig/internal";
 import { describe, expect, it } from "vitest";
 import { encodePayloadKey } from "./payload-key.ts";
 
@@ -36,6 +37,30 @@ describe("encodePayloadKey", () => {
 
     expect(() => encodePayloadKey(values)).not.toThrow();
     expect(encodePayloadKey(-0)).not.toEqual(encodePayloadKey(0));
+  });
+
+  it("distinguishes literal tuples, holes, and own __proto__ keys", () => {
+    const key = (value: unknown) =>
+      normalizeDataResourceKey(["page", encodePayloadKey(value)]);
+    const sparse: unknown[] = [];
+    sparse.length = 1;
+    const values = [
+      undefined,
+      ["$u"],
+      ["$"],
+      ["$$"],
+      sparse,
+      [null],
+      [undefined],
+      [["$h"]],
+      {},
+      { ["__proto__"]: undefined },
+    ];
+    expect(new Set(values.map(key)).size).toBe(values.length);
+    const shared = { $fig: "element" };
+    expect(key({ ["__proto__"]: shared, alias: shared })).toBe(
+      key({ alias: shared, ["__proto__"]: shared }),
+    );
   });
 
   it("rejects values Payload cannot serialize", () => {
