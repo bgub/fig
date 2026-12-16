@@ -55,6 +55,9 @@ export const LiveHookStaticFlag = 1 << 20;
 // A fiber that read data resources (or must release previous dependencies on
 // commit). Sparse-indexed, so it never enters subtreeFlags.
 export const DataDependencyFlag = 1 << 21;
+// A declarative Assets owner or hoisted instance needs separate release
+// when an enclosing host node is removed as a unit.
+export const OutOfBandStaticFlag = 1 << 22;
 
 export type Flag = number;
 
@@ -79,7 +82,8 @@ export const StaticFlagsMask =
   SingletonStaticFlag |
   DehydratedStaticFlag |
   PortalStaticFlag |
-  LiveHookStaticFlag;
+  LiveHookStaticFlag |
+  OutOfBandStaticFlag;
 
 export function childSubtreeFlags(node: {
   flags: Flag;

@@ -36,7 +36,10 @@ import type {
   FigDataReads,
   FigDataStore,
 } from "@bgub/fig/internal";
-import type { ReconcilerCommitCoordinator } from "@bgub/fig-reconciler/commit-coordinator";
+import type {
+  ReconcilerCommitContext,
+  ReconcilerCommitCoordinator,
+} from "@bgub/fig-reconciler/commit-coordinator";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   FigDevtoolsCommitInspection,
@@ -664,6 +667,102 @@ describe("reconciler", () => {
       renderer.flushSync(() => root.unmount());
     },
   );
+
+  it("revalidates deferred snapshots and ignores a previous capture's late release", () => {
+    const renderer = createRenderer(host);
+    const container = new TestElement("root");
+    const root = renderer.createRoot(container);
+    const captures: ReconcilerCommitContext<TestElement>[] = [];
+    const after = vi.fn();
+    let value = "old";
+    function Reader() {
+      return useSyncExternalStore(
+        () => () => undefined,
+        () => value,
+      );
+    }
+    renderer.installCommitCoordinator({
+      name: "deferred",
+      commit(context) {
+        captures.push(context);
+        return {
+          interrupt() {
+            throw new Error("unexpected interruption");
+          },
+        };
+      },
+    });
+    renderer.flushSync(() => root.render(createElement(Reader)));
+    value = "new";
+    const [first] = captures;
+    expect(first.runMutation(after)).toEqual({ kind: "stale" });
+    expect(after).not.toHaveBeenCalled();
+    expect(container.textContent).toBe("");
+    first.captureFinished();
+    const second = captures[1];
+    first.captureFinished();
+    expect(() => first.runMutation(after)).toThrow("only once");
+    expect(second.runMutation(after)).toEqual({
+      kind: "committed",
+      value: undefined,
+    });
+    second.captureFinished();
+    expect(after).toHaveBeenCalledOnce();
+    expect(container.textContent).toBe("new");
+  });
+
+  it("keeps a failed mutation terminal and releases its capture", () => {
+    const failure = new Error("failed mutation");
+    const report = vi.fn();
+    const renderer = createRenderer({
+      ...host,
+      insertBefore() {
+        throw failure;
+      },
+    });
+    const root = renderer.createRoot(new TestElement("root"), {
+      onUncaughtError: report,
+    });
+    let deferred!: ReconcilerCommitContext<TestElement>;
+    renderer.installCommitCoordinator({
+      name: "deferred",
+      commit(context) {
+        deferred = context;
+        return { interrupt() {} };
+      },
+    });
+    renderer.flushSync(() => root.render("test"));
+    const after = vi.fn();
+    expect(deferred.runMutation(after)).toEqual({ kind: "failed" });
+    expect(after).not.toHaveBeenCalled();
+    expect(report.mock.calls[0][0]).toBe(failure);
+    deferred.captureFinished();
+    expect(() => deferred.runMutation(after)).toThrow("only once");
+  });
+
+  it("a callback abandoned by its coordinator cannot publish a reused journal", () => {
+    const renderer = createRenderer(host);
+    const container = new TestElement("root");
+    const root = renderer.createRoot(container);
+    let abandoned: ReconcilerCommitContext<TestElement> | undefined;
+    renderer.installCommitCoordinator({
+      name: "abandoned",
+      commit(context) {
+        if (abandoned) return false;
+        abandoned = context;
+        throw new Error("abandon");
+      },
+    });
+    expect(() => renderer.flushSync(() => root.render("old"))).toThrow(
+      "abandon",
+    );
+    renderer.flushSync(() => root.render("new"));
+    const after = vi.fn();
+    expect(abandoned!.runMutation(after)).toEqual({ kind: "stale" });
+    abandoned!.captureFinished();
+    expect(after).not.toHaveBeenCalled();
+    expect(container.textContent).toBe("new");
+  });
 
   it("rejects capture completion before the mutation transaction", () => {
     const renderer = createRenderer(host);
@@ -1653,6 +1752,44 @@ describe("reconciler", () => {
     ]);
     expect(owners[1]).toBe(owners[0]);
     expect(owners[2]).toBe(owners[0]);
+  });
+
+  it("releases portals before nested asset owners under an adopted host subtree", () => {
+    const order: string[] = [];
+    const target = new TestElement("target");
+    const renderer = createRenderer({
+      ...host,
+      resolveHoistedInstance: (type) =>
+        type === "meta" ? new TestElement(type) : null,
+      updateHoistedInstance: (instance) => instance,
+      commitHoistedInstance() {},
+      removeHoistedInstance: () => {
+        order.push("hoisted");
+      },
+      commitAssetResources(_previous, next) {
+        if (next === null) order.push("assets");
+      },
+      removePortalContainer: () => {
+        order.push("portal");
+      },
+    });
+    const root = renderer.createRoot(new TestElement("root"));
+    const nested = createElement(
+      "section",
+      null,
+      assets(title("one")),
+      createElement("meta"),
+      createPortalNode("portal", target),
+    );
+    for (const id of ["a", "b"]) {
+      renderer.flushSync(() =>
+        root.render(createElement("main", { id }, nested)),
+      );
+    }
+    expect(target.textContent).toBe("portal");
+    root.unmount();
+    expect(target.textContent).toBe("");
+    expect(order).toEqual(["portal", "assets", "hoisted"]);
   });
 
   it("gives sibling asset owners distinct stable identities", () => {

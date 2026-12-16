@@ -1,5 +1,4 @@
 import type {
-  DataRefreshResult,
   DataResource,
   DataResourceKey,
   FigDataHydrationEntry,
@@ -48,6 +47,17 @@ export function createRootDataStore(host: FigDataStoreHost): FigDataStore {
     return inner;
   }
 
+  // Public operations can be captured before a resource installs the store.
+  // Resolve it on invocation, keeping the handle stable across installation.
+  function resourceMethod<
+    Key extends "preloadData" | "ensureData" | "invalidateData" | "refreshData",
+  >(key: Key): FigDataStore[Key] {
+    return (<Args extends unknown[], Value>(
+      resource: DataResource<Args, Value>,
+      ...args: Args
+    ) => installStore(resource)[key](resource, ...args)) as FigDataStore[Key];
+  }
+
   const store: FigDataStore = {
     hydrate(entries: readonly FigDataHydrationEntry[]): void {
       if (inner !== null) {
@@ -87,24 +97,10 @@ export function createRootDataStore(host: FigDataStoreHost): FigDataStore {
     ): TValue {
       return installStore(resource).readData(resource, args, reads);
     },
-    preloadData<TArgs extends unknown[], TValue>(
-      resource: DataResource<TArgs, TValue>,
-      ...args: TArgs
-    ): void {
-      installStore(resource).preloadData(resource, ...args);
-    },
-    ensureData<TArgs extends unknown[], TValue>(
-      resource: DataResource<TArgs, TValue>,
-      ...args: TArgs
-    ): Promise<TValue> {
-      return installStore(resource).ensureData(resource, ...args);
-    },
-    invalidateData<TArgs extends unknown[], TValue>(
-      resource: DataResource<TArgs, TValue>,
-      ...args: TArgs
-    ): void {
-      installStore(resource).invalidateData(resource, ...args);
-    },
+    preloadData: resourceMethod("preloadData"),
+    ensureData: resourceMethod("ensureData"),
+    invalidateData: resourceMethod("invalidateData"),
+    refreshData: resourceMethod("refreshData"),
     invalidateDataError(error: unknown): boolean {
       return inner?.invalidateDataError(error) ?? false;
     },
@@ -113,12 +109,6 @@ export function createRootDataStore(host: FigDataStoreHost): FigDataStore {
     },
     invalidateDataPrefix(prefix: DataResourceKey): void {
       inner?.invalidateDataPrefix(prefix);
-    },
-    refreshData<TArgs extends unknown[], TValue>(
-      resource: DataResource<TArgs, TValue>,
-      ...args: TArgs
-    ): Promise<DataRefreshResult<TValue>> {
-      return installStore(resource).refreshData(resource, ...args);
     },
     areDataDependenciesConsistent(reads: FigDataReads): boolean {
       return inner?.areDataDependenciesConsistent(reads) ?? true;

@@ -154,3 +154,30 @@ describe("scheduler", () => {
     }
   });
 });
+
+it("preserves FIFO ties across continuations and callback preemption", async () => {
+  const clock = vi.spyOn(performance, "now").mockReturnValue(100);
+  const calls: string[] = [];
+  try {
+    scheduleCallback(NormalPriority, () => {
+      calls.push("first");
+      scheduleCallback(ImmediatePriority, () => {
+        calls.push("urgent");
+      });
+      return () => {
+        calls.push("resume");
+      };
+    });
+    scheduleCallback(NormalPriority, () => {
+      calls.push("second");
+    });
+    const last = scheduleCallback(LowPriority, () => {
+      calls.push("cancelled");
+    });
+    last.cancel();
+    await waitForHostTurns();
+    expect(calls).toEqual(["first", "urgent", "resume", "second"]);
+  } finally {
+    clock.mockRestore();
+  }
+});
