@@ -40,7 +40,7 @@ type EventAttachment =
       listener: EventListener;
       root: Container | null;
     }
-  | { listenerTarget: Container; root: Container };
+  | { root: Container };
 
 // Snapshot of one handler invocation, extracted before any handler runs: a
 // re-entrant commit inside a handler may detach slots or swap callbacks
@@ -72,13 +72,10 @@ interface QueuedReplayableEvent {
   type: string;
 }
 
-interface PortalOwner {
-  logicalParent: Container | Element;
-  // The logical parent's listener target at registration time: the container
-  // whose delegated keys this portal mirrors (an enclosing portal target, or
-  // the root).
-  parentTarget: Container;
+interface PortalChild {
+  logicalParent: Container;
   root: Container;
+  target: Container;
 }
 
 interface RootOptions {
@@ -86,25 +83,19 @@ interface RootOptions {
   run: RootRun;
 }
 
-// One record per container that participates in event routing — a root, a
-// portal target, or both roles' delegated listener host. Keeping every
-// per-container datum here keeps registration, dispatch, and teardown
-// reading one structure.
 interface ContainerRecord {
   hydrate: HydrationCallback | null;
   hydrationListeners: Array<readonly [string, EventListener]> | null;
   listeners: Map<string, RootListener>;
-  portalOwner: PortalOwner | null;
-  // Portal targets whose logical parent resolves to this container: this
-  // container's delegated listener keys mirror onto them (cascading down
-  // nested portals) so portal-inner events always have a dispatch point for
-  // logical bubbling, even when no portal-inner handler shares the key.
-  portals: Set<Container> | null;
-  // A non-null runner marks this container as a root. Portal-only records
-  // leave it null.
-  run: RootRun | null;
+  // Each root delegates once per physical target, shared by all portal
+  // children there. The root itself holds one permanent reference.
+  targets: Map<Container, number>;
+  run: RootRun;
 }
 
+// A target (often document.body) can contain children of several portals.
+// Only a direct child identifies which logical branch an event came from.
+const portalChildren = new WeakMap<EventTarget, PortalChild>();
 const eventSlots = new WeakMap<Element, EventSlot[]>();
 const containerRecords = new WeakMap<Container, ContainerRecord>();
 // Keyed per (event, root): each root resolves selective hydration against
@@ -219,8 +210,14 @@ export function setEventBatching(nextBatch: Batch): void {
 }
 
 export function registerRoot(container: Container, options: RootOptions): void {
-  const record = containerRecord(container);
-  record.run = options.run;
+  const record: ContainerRecord = {
+    hydrate: null,
+    hydrationListeners: null,
+    listeners: new Map(),
+    targets: new Map([[container, 1]]),
+    run: options.run,
+  };
+  containerRecords.set(container, record);
   if (options.hydrate === undefined) return;
 
   record.hydrate = options.hydrate;
@@ -293,17 +290,10 @@ export function unregisterRoot(container: Container): void {
 
   // Slot teardown normally empties this map before unmount finishes; sweep
   // whatever remains so no delegated listener outlives the root.
-  for (const rootListener of record.listeners.values()) {
-    container.removeEventListener(
-      rootListener.type,
-      rootListener.listener,
-      rootListener.capture,
-    );
+  for (const target of record.targets.keys()) {
+    for (const listener of record.listeners.values())
+      unlisten(target, listener);
   }
-
-  // Portal teardown normally clears these during unmount; sweep stragglers
-  // (nested portals hang off their parent target's record, so recurse).
-  sweepPortals(container);
 
   containerRecords.delete(container);
 
@@ -336,29 +326,6 @@ function clearHydrationListeners(
   record.hydrationListeners = null;
 }
 
-function sweepPortals(target: Container): void {
-  for (const portal of containerRecords.get(target)?.portals ?? []) {
-    sweepPortals(portal);
-    removePortalContainer(portal);
-  }
-}
-
-function containerRecord(container: Container): ContainerRecord {
-  let record = containerRecords.get(container);
-  if (record === undefined) {
-    record = {
-      hydrate: null,
-      hydrationListeners: null,
-      listeners: new Map(),
-      portalOwner: null,
-      portals: null,
-      run: null,
-    };
-    containerRecords.set(container, record);
-  }
-  return record;
-}
-
 export function updateEvents(
   element: Element,
   descriptors: readonly NativeEventDescriptor[],
@@ -368,7 +335,7 @@ export function updateEvents(
   const previousBySlot = new Map<string, EventSlot>();
   for (const slot of previousSlots) previousBySlot.set(slot.slot, slot);
   const nextSlots: EventSlot[] = [];
-  let location: EventLocation | null = null;
+  let root: Container | null | undefined;
 
   for (const descriptor of descriptors) {
     const capture = descriptor.options?.capture === true;
@@ -382,16 +349,9 @@ export function updateEvents(
       slot.capture !== capture ||
       slot.passive !== passive
     ) {
-      location ??= eventLocationFor(element);
+      if (root === undefined) root = rootFor(element);
       if (slot !== undefined) removeEventSlot(slot);
-      slot = addEventSlot(
-        element,
-        location.root,
-        location.listenerTarget,
-        descriptor,
-        capture,
-        passive,
-      );
+      slot = addEventSlot(element, root, descriptor, capture, passive);
     } else if (slot.callback !== descriptor.callback) {
       slot.callback = descriptor.callback;
     }
@@ -406,10 +366,10 @@ export function updateEvents(
 export function attachElementEvents(element: Element): void {
   const slots = eventSlots.get(element);
   if (slots === undefined) return;
-  const { listenerTarget, root } = eventLocationFor(element);
+  const root = rootFor(element);
 
   for (const slot of slots) {
-    attachEventSlot(element, root, listenerTarget, slot);
+    attachEventSlot(element, root, slot);
   }
 }
 
@@ -420,86 +380,43 @@ export function detachElementEvents(element: Element): void {
   eventSlots.delete(element);
 }
 
-interface EventLocation {
-  listenerTarget: Container | null;
-  root: Container | null;
-}
-
-function eventLocationFor(node: Element): EventLocation {
-  for (
-    let current: Node | null = node;
-    current !== null;
-    current = parentOf(current)
-  ) {
-    const record = containerRecords.get(current as Container);
-    if (
-      record !== undefined &&
-      (record.portalOwner !== null || record.run !== null)
-    ) {
-      return {
-        listenerTarget: current as Container,
-        root: record.portalOwner?.root ?? (current as Container),
-      };
-    }
+function rootFor(node: Element): Container | null {
+  for (let current: Node | null = node; current; current = parentOf(current)) {
+    if (current !== node && containerRecords.has(current as Container))
+      return current as Container;
+    const portal = portalChildren.get(current);
+    if (portal) return portal.root;
   }
-  return { listenerTarget: null, root: null };
+  return null;
 }
 
-export function registerPortalContainer(
-  container: Container,
-  root: Container,
-  logicalParent: Container | Element,
+export function registerPortalChild(
+  target: Container,
+  child: Node,
+  portal: { root: Container; logicalParent: Container },
 ): void {
-  const record = containerRecord(container);
-  const parentTarget = listenerTargetFor(logicalParent) ?? root;
-
-  if (record.portalOwner !== null) {
-    // Re-registration on a later commit: refresh the logical position; the
-    // mirrors are already in place while the parent target is unchanged.
-    if (
-      record.portalOwner.root === root &&
-      record.portalOwner.parentTarget === parentTarget
-    ) {
-      record.portalOwner = { logicalParent, parentTarget, root };
-      return;
-    }
-    removePortalContainer(container);
-  }
-
-  record.portalOwner = {
-    logicalParent,
-    parentTarget,
-    root,
-  };
-
-  const parentRecord = containerRecord(parentTarget);
-  (parentRecord.portals ??= new Set()).add(container);
-  // Mirror the logical parent target's active delegated keys (which already
-  // include its own ancestors' mirrors) so events inside the portal have a
-  // dispatch point for every handler along the logical ancestor chain.
-  for (const mirrored of parentRecord.listeners.values()) {
-    acquireRootListener(
-      root,
-      container,
-      mirrored.type,
-      mirrored.capture,
-      mirrored.passive,
-    );
-  }
+  // Moving an existing child within its portal retains the same ownership.
+  if (portalChildren.has(child)) return;
+  portalChildren.set(child, { ...portal, target });
+  const record = containerRecords.get(portal.root)!;
+  const count = record.targets.get(target) ?? 0;
+  record.targets.set(target, count + 1);
+  if (count === 0)
+    for (const listener of record.listeners.values()) listen(target, listener);
 }
 
-export function removePortalContainer(container: Container): void {
-  const record = containerRecords.get(container);
-  if (!record?.portalOwner) return;
-  const owner = record.portalOwner;
-
-  record.portalOwner = null;
-
-  const parentRecord = containerRecords.get(owner.parentTarget);
-  if (parentRecord === undefined) return;
-  parentRecord.portals?.delete(container);
-  for (const key of parentRecord.listeners.keys()) {
-    releaseRootListener(container, key);
+export function removePortalChild(child: Node): void {
+  const portal = portalChildren.get(child);
+  if (!portal) return;
+  portalChildren.delete(child);
+  const { root, target } = portal;
+  const record = containerRecords.get(root)!;
+  const count = record.targets.get(target)!;
+  if (count > 1) record.targets.set(target, count - 1);
+  else {
+    record.targets.delete(target);
+    for (const listener of record.listeners.values())
+      unlisten(target, listener);
   }
 }
 
@@ -541,7 +458,6 @@ export function replayQueuedEvents(): void {
 function addEventSlot(
   element: Element,
   root: Container | null,
-  listenerTarget: Container | null,
   descriptor: NativeEventDescriptor,
   capture: boolean,
   passive: boolean,
@@ -555,7 +471,7 @@ function addEventSlot(
     slot: descriptor.slot,
     type: descriptor.type,
   };
-  attachEventSlot(element, root, listenerTarget, slot);
+  attachEventSlot(element, root, slot);
   return slot;
 }
 
@@ -572,20 +488,9 @@ function dispatchRootEvent(
   passive: boolean,
   event: Event,
 ): void {
-  let current: unknown = event.target;
-  for (
-    ;
-    current !== null && current !== listenerTarget;
-    current = parentOf(current)
-  ) {
-    if (
-      current === root ||
-      containerRecords.get(current as Container)?.portalOwner?.root === root
-    ) {
-      return;
-    }
-  }
-  if (current === null) return;
+  // A portal target can contain the root or sit inside it. Only the first
+  // boundary for this root dispatches the event.
+  if (listenerTargetFor(event.target, root) !== listenerTarget) return;
   if (hydrateForEvent(root, type, event) === "blocked") return;
 
   const entries = extractDispatches(
@@ -665,7 +570,7 @@ function queueReplayableEvent(
 ): void {
   queuedReplayableEvents.push({
     event,
-    listenerTarget: listenerTargetFor(event.target),
+    listenerTarget: listenerTargetFor(event.target, root),
     root,
     type,
   });
@@ -826,13 +731,12 @@ function abortEventSlot(slot: EventSlot): void {
 function attachEventSlot(
   element: Element,
   root: Container | null,
-  listenerTarget: Container | null,
   slot: EventSlot,
 ): void {
   if (nonDelegatedEvents.has(slot.type)) {
     attachDirectEventSlot(element, root, slot);
   } else {
-    attachDelegatedEventSlot(root, listenerTarget, slot);
+    attachDelegatedEventSlot(root, slot);
   }
 }
 
@@ -875,97 +779,57 @@ function attachDirectEventSlot(
   });
 }
 
-function attachDelegatedEventSlot(
-  root: Container | null,
-  listenerTarget: Container | null,
-  slot: EventSlot,
-): void {
-  if (root === null || listenerTarget === null) return;
-
-  const attachment = slot.attachment;
-  if (
-    attachment !== null &&
-    "listenerTarget" in attachment &&
-    attachment.root === root &&
-    attachment.listenerTarget === listenerTarget
-  ) {
-    return;
-  }
-
-  detachEventSlot(slot);
-  slot.attachment = { listenerTarget, root };
-
-  acquireRootListener(
-    root,
-    listenerTarget,
-    slot.type,
-    slot.capture,
-    slot.passive,
-  );
+function listen(target: Container, entry: RootListener): void {
+  target.addEventListener(entry.type, entry.listener, {
+    capture: entry.capture,
+    passive: entry.passive,
+  });
 }
 
-function acquireRootListener(
-  root: Container,
-  listenerTarget: Container,
-  type: string,
-  capture: boolean,
-  passive: boolean,
-): void {
-  const record = containerRecord(listenerTarget);
-  const listeners = record.listeners;
-  const key = `${type}:${capture}:${passive}`;
-  let rootListener = listeners.get(key);
+function unlisten(target: Container, entry: RootListener): void {
+  target.removeEventListener(entry.type, entry.listener, entry.capture);
+}
 
-  if (rootListener === undefined) {
-    rootListener = {
+function attachDelegatedEventSlot(
+  root: Container | null,
+  slot: EventSlot,
+): void {
+  if (root === null || slot.attachment?.root === root) return;
+  detachEventSlot(slot);
+  slot.attachment = { root };
+
+  const record = containerRecords.get(root)!;
+  const { type, capture, passive } = slot;
+  const key = `${type}:${capture}:${passive}`;
+  let entry = record.listeners.get(key);
+  if (entry === undefined) {
+    entry = {
       capture,
       count: 0,
       listener: (event) =>
-        dispatchRootEvent(root, listenerTarget, type, capture, passive, event),
+        dispatchRootEvent(
+          root,
+          event.currentTarget as Container,
+          type,
+          capture,
+          passive,
+          event,
+        ),
       passive,
       type,
     };
-    listenerTarget.addEventListener(type, rootListener.listener, {
-      capture,
-      passive,
-    });
-    listeners.set(key, rootListener);
-
-    // A key newly active on a target mirrors onto its portal targets
-    // (cascading through nested portals) so portal-inner events dispatch
-    // through the logical tree for it.
-    if (record.portals !== null) {
-      for (const portal of record.portals) {
-        acquireRootListener(root, portal, type, capture, passive);
-      }
-    }
+    record.listeners.set(key, entry);
+    for (const target of record.targets.keys()) listen(target, entry);
   }
-
-  rootListener.count += 1;
+  entry.count++;
 }
 
-function releaseRootListener(listenerTarget: Container, key: string): void {
-  const record = containerRecords.get(listenerTarget);
-  if (record === undefined) return;
-  const rootListener = record.listeners.get(key);
-  if (rootListener === undefined) return;
-
-  rootListener.count -= 1;
-  if (rootListener.count > 0) return;
-
-  listenerTarget.removeEventListener(
-    rootListener.type,
-    rootListener.listener,
-    rootListener.capture,
-  );
+function releaseRootListener(root: Container, key: string): void {
+  const record = containerRecords.get(root);
+  const entry = record?.listeners.get(key);
+  if (!record || !entry || --entry.count > 0) return;
   record.listeners.delete(key);
-
-  // The key died on this target: drop its mirrors from the portal targets.
-  if (record.portals !== null) {
-    for (const portal of record.portals) {
-      releaseRootListener(portal, key);
-    }
-  }
+  for (const target of record.targets.keys()) unlisten(target, entry);
 }
 
 function detachEventSlot(slot: EventSlot): void {
@@ -981,7 +845,7 @@ function detachEventSlot(slot: EventSlot): void {
     );
   } else {
     releaseRootListener(
-      attachment.listenerTarget,
+      attachment.root,
       `${slot.type}:${slot.capture}:${slot.passive}`,
     );
   }
@@ -1002,42 +866,39 @@ function eventPath(
         const node = composedPath[pathIndex];
         if (isElementNode(node)) path.push(node);
       }
-      appendLogicalPortalPath(path, root, listenerTarget);
+      appendLogicalPortalPath(path, root, composedPath[index - 1]);
       return path;
     }
   }
 
-  for (let current: unknown = event.target; current !== listenerTarget;) {
+  let child: EventTarget | null = null;
+  for (
+    let current = event.target;
+    current && current !== listenerTarget;
+    current = parentOf(current)
+  ) {
+    child = current;
     if (isElementNode(current)) path.push(current);
-    current = parentOf(current);
-    if (current === null) break;
   }
 
-  appendLogicalPortalPath(path, root, listenerTarget);
+  appendLogicalPortalPath(path, root, child);
   return path;
 }
 
 function appendLogicalPortalPath(
   path: Element[],
   root: Container,
-  listenerTarget: Container,
+  child: EventTarget | null | undefined,
 ): void {
-  const owner = containerRecords.get(listenerTarget)?.portalOwner ?? null;
-  if (owner === null || owner.root !== root) return;
+  const portal = child && portalChildren.get(child);
+  if (portal?.root !== root) return;
 
-  let cursor: unknown = owner.logicalParent;
-
+  // Jump from each portal child directly to its logical parent, skipping
+  // the physical target even when another portal shares it.
+  let cursor: Node | null = portal.logicalParent;
   while (cursor !== null && cursor !== root) {
-    // A portal container in the chain (nested portals): continue from its
-    // logical parent; the target element itself is not a logical ancestor.
-    const hop = containerRecords.get(cursor as Container)?.portalOwner ?? null;
-    if (hop !== null && hop.root === root) {
-      cursor = hop.logicalParent;
-      continue;
-    }
-
     if (isElementNode(cursor)) path.push(cursor);
-    cursor = parentOf(cursor);
+    cursor = portalChildren.get(cursor)?.logicalParent ?? parentOf(cursor);
   }
 }
 
@@ -1053,21 +914,15 @@ function targetWithinRoot(
   return false;
 }
 
-function listenerTargetFor(node: EventTarget | null): Container | null {
-  for (
-    let current: unknown = node;
-    current !== null;
-    current = parentOf(current)
-  ) {
-    const record = containerRecords.get(current as Container);
-    if (
-      record !== undefined &&
-      (record.portalOwner !== null || record.run !== null)
-    ) {
-      return current as Container;
-    }
+function listenerTargetFor(
+  node: EventTarget | null,
+  root: Container,
+): Container | null {
+  for (let current = node; current !== null; current = parentOf(current)) {
+    if (current === root) return root;
+    const portal = portalChildren.get(current);
+    if (portal?.root === root) return portal.target;
   }
-
   return null;
 }
 

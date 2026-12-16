@@ -24,8 +24,8 @@ import {
   type Container,
   disableRootHydration,
   enableRootHydration,
-  registerPortalContainer,
-  removePortalContainer,
+  registerPortalChild,
+  removePortalChild,
   replayQueuedEvents,
   setEventBatching,
 } from "./events.ts";
@@ -145,7 +145,8 @@ const hostConfig: HostConfig<Container, Element, TextLike> = {
     // Hydration-mismatch recovery may detach queued event targets; drain them.
     queueMicrotask(replayQueuedEvents);
   },
-  insertBefore: (parent, child, before) => {
+  insertBefore: (parent, child, before, portal) => {
+    if (portal) registerPortalChild(parent, child, portal);
     insertDomNode(parent, child, before);
     // Live insertion: re-assert a controlled select's value, but never
     // re-apply an uncontrolled default — the user owns the live selection
@@ -155,6 +156,7 @@ const hostConfig: HostConfig<Container, Element, TextLike> = {
   },
   removeChild: (parent, child) => {
     detachSubtree(child);
+    removePortalChild(child);
     parent.removeChild(child);
   },
   commitTextUpdate: (text, value) => {
@@ -227,8 +229,6 @@ const hostConfig: HostConfig<Container, Element, TextLike> = {
     queueMicrotask(replayQueuedEvents);
   },
   resumeRootHydration: enableRootHydration,
-  preparePortalContainer: registerPortalContainer,
-  removePortalContainer,
 };
 
 export const domRenderer: FigRenderer<Container, Element> =
@@ -325,6 +325,7 @@ function clearDomChildren(
     }
 
     detachSubtree(child);
+    removePortalChild(child);
     parent.removeChild(child);
     child = next;
   }

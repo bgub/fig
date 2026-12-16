@@ -1,9 +1,11 @@
 // @vitest-environment happy-dom
-import { type FigNode, useState } from "@bgub/fig";
+import { createContext, type FigNode, readContext, useState } from "@bgub/fig";
 import { createRoot, type FigRoot } from "@bgub/fig-dom";
 import { act } from "@bgub/fig-dom/test-utils";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  type MenubarParts,
+  type MenuParts,
   type MenuOpenChangeHandler,
   type MenuSelectHandler,
   useMenu,
@@ -708,6 +710,58 @@ it("roves and switches only while a menu is open, skipping disabled triggers", a
   expect(document.activeElement).toBe(three);
   await keydown(three, "Tab");
   expect(last.getAttribute("aria-expanded")).toBe("false");
+});
+
+it("opens and switches menus when only the trigger reads both contexts", async () => {
+  const BarContext = createContext<MenubarParts | null>(null);
+  const MenuContext = createContext<MenuParts | null>(null);
+  let renders = 0;
+  function MenubarTrigger({ name }: { name: string }) {
+    if (++renders > 40) throw new Error("Menubar trigger render loop");
+    const bar = readContext(BarContext)!;
+    const menu = readContext(MenuContext)!;
+    return <button mix={bar.trigger(menu)}>{name}</button>;
+  }
+  function MenubarMenu({ name }: { name: string }) {
+    const menu = useMenu();
+    return (
+      <MenuContext value={menu}>
+        <MenubarTrigger name={name} />
+        <div mix={menu.menu()}>
+          <button mix={menu.item(name)}>{name} item</button>
+        </div>
+      </MenuContext>
+    );
+  }
+  function Bar({ children }: { children: FigNode }) {
+    const bar = useMenubar();
+    return (
+      <BarContext value={bar}>
+        <div aria-label="Editor" mix={bar.root()}>
+          {children}
+        </div>
+      </BarContext>
+    );
+  }
+  const host = await render(
+    <Bar>
+      <MenubarMenu name="File" />
+      <MenubarMenu name="Edit" />
+    </Bar>,
+  );
+  const [file, edit] =
+    host.querySelectorAll<HTMLButtonElement>("[aria-haspopup]");
+  const [first, second] = host.querySelectorAll<HTMLButtonElement>(
+    '[role="menu"] button',
+  );
+  await click(file);
+  expect(file.getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement).toBe(first);
+  await keydown(first, "ArrowRight");
+  expect(file.getAttribute("aria-expanded")).toBe("false");
+  expect(edit.getAttribute("aria-expanded")).toBe("true");
+  expect(document.activeElement).toBe(second);
+  expect(renders).toBeLessThanOrEqual(20);
 });
 
 it("requests one close when a controlled peer stays open", async () => {

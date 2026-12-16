@@ -250,10 +250,13 @@ test("menubar roving, open switching, submenu precedence and dismissal", async (
   await expect(edit).toHaveAttribute("aria-expanded", "false");
   await page.keyboard.press("Escape");
   await expect(file).toBeFocused();
+  await expect(file).toHaveAttribute("aria-expanded", "false");
   await file.press("ArrowDown");
+  await expect(page.getByText("New", { exact: true })).toBeFocused();
   await page.getByLabel("Next").click();
   await expect(file).toHaveAttribute("aria-expanded", "false");
   await file.press("ArrowDown");
+  await expect(page.getByText("New", { exact: true })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(file).toHaveAttribute("aria-expanded", "false");
   await expect(page.getByLabel("Next")).toBeFocused();

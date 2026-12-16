@@ -19,7 +19,7 @@ Everything else is an optional capability group. Fig validates a group when the 
 
 Unlike `react-reconciler`, Fig has no mutation/persistence mode flags, host-context stack, `prepareForCommit`, `getPublicInstance`, or microtask hooks. `createInstance(type, props, parent)` receives its parent directly, which is enough for Fig DOM to choose HTML, SVG, or MathML namespaces.
 
-Portal children use the normal mutation methods against their target. Optional portal hooks are lifecycle notifications for hosts that need to prepare and release containers.
+Portal children use the normal mutation methods against their target. For a direct portal child, `insertBefore` receives a fourth argument, `{ root, logicalParent }`. The logical parent is the nearest enclosing host instance or root, skipping intervening portals. Hosts can use it to route events when several portals share a target. Optional portal hooks are lifecycle notifications for hosts that need to prepare and release containers.
 
 ## Commit Mutation Scope
 

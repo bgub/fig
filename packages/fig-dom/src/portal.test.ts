@@ -236,6 +236,101 @@ describe("@bgub/fig-dom portals", () => {
     expect(calls).toEqual(["button", "section", "main"]);
   });
 
+  it("routes each child through its own logical parents on a shared portal target", () => {
+    const calls: string[] = [];
+    const target = new FakeElement("body");
+    const container = new FakeElement("root");
+    target.appendChild(container);
+    const root = createRoot(portalTarget(container));
+    const handlers = (name: string) => ({
+      mix: [
+        on("click", () => calls.push(name + ":capture"), { capture: true }),
+        on("click", () => calls.push(name)),
+      ],
+    });
+    const render = (nested: boolean) =>
+      flushSync(() =>
+        root.render(
+          createElement(
+            "main",
+            handlers("main"),
+            createPortal(
+              createElement(
+                "section",
+                handlers("section"),
+                nested &&
+                  createPortal(
+                    createElement("button", handlers("button")),
+                    portalTarget(target),
+                  ),
+              ),
+              portalTarget(target),
+            ),
+          ),
+        ),
+      );
+
+    render(true);
+    const section = target.childNodes[1] as FakeElement;
+    const button = target.childNodes[2] as FakeElement;
+    button.dispatch("click");
+    expect(calls).toEqual([
+      "main:capture",
+      "section:capture",
+      "button:capture",
+      "button",
+      "section",
+      "main",
+    ]);
+
+    for (const nested of [true, false]) {
+      calls.length = 0;
+      render(nested);
+      section.dispatch("click");
+      expect(calls).toEqual([
+        "main:capture",
+        "section:capture",
+        "section",
+        "main",
+      ]);
+    }
+    flushSync(() => root.unmount());
+    expect(target.listenerSets.click).toBeUndefined();
+  });
+
+  it("skips adjacent portal boundaries and isolates roots sharing the target", () => {
+    const calls: string[] = [];
+    const target = new FakeElement("body");
+    const shared = portalTarget(target);
+    const mount = (name: string) => {
+      const root = createRoot(portalTarget(new FakeElement("root")));
+      flushSync(() =>
+        root.render(
+          createElement(
+            "main",
+            { mix: on("click", () => calls.push(name)) },
+            createPortal(
+              createPortal(createElement("button", null), shared),
+              shared,
+            ),
+          ),
+        ),
+      );
+      return root;
+    };
+    const first = mount("first");
+    const second = mount("second");
+    const [one, two] = target.childNodes as FakeElement[];
+    one.dispatch("click");
+    two.dispatch("click");
+    expect(calls).toEqual(["first", "second"]);
+    flushSync(() => first.unmount());
+    two.dispatch("click");
+    expect(calls).toEqual(["first", "second", "second"]);
+    flushSync(() => second.unmount());
+    expect(target.listenerSets.click).toBeUndefined();
+  });
+
   it("bubbles nested portal events when only an outer-portal ancestor listens", () => {
     const calls: string[] = [];
     const container = new FakeElement("root");

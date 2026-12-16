@@ -212,23 +212,26 @@ function Nested() {
   return (
     <>
       <button mix={panel.trigger()}>Panel</button>
-      <div aria-label="Panel" mix={panel.popover()}>
-        <button mix={menu.trigger()}>Actions</button>
-        {createPortal(
-          <div mix={menu.menu()}>
-            <button mix={menu.item("copy")}>Copy</button>
-            <button mix={menu.item("paste")}>Paste</button>
-          </div>,
-          document.body,
-        )}
-        <button mix={child.trigger()}>Edit</button>
-        {createPortal(
-          <div aria-label="Editor" mix={child.popover()}>
-            <input autofocus aria-label="Name" />
-          </div>,
-          document.body,
-        )}
-      </div>
+      {createPortal(
+        <div aria-label="Panel" mix={panel.popover()}>
+          <button mix={menu.trigger()}>Actions</button>
+          {createPortal(
+            <div mix={menu.menu()}>
+              <button mix={menu.item("copy")}>Copy</button>
+              <button mix={menu.item("paste")}>Paste</button>
+            </div>,
+            document.body,
+          )}
+          <button mix={child.trigger()}>Edit</button>
+          {createPortal(
+            <div aria-label="Editor" mix={child.popover()}>
+              <input autofocus aria-label="Name" />
+            </div>,
+            document.body,
+          )}
+        </div>,
+        document.body,
+      )}
       <input aria-label="Outside" />
       <button mix={peer.trigger()}>Help</button>
       <div aria-label="Help" mix={peer.popover()}>
