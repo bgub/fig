@@ -1,0 +1,219 @@
+@import "./motion.css";
+.vt-board {
+  align-self: start;
+  position: relative;
+}
+.vt-board .lanes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1.6cqw;
+  align-items: start;
+}
+.vt-board [data-lane] {
+  position: relative;
+  isolation: isolate;
+  border-radius: 12px;
+  padding: 1.45cqw;
+  --lane-min: 345px;
+  min-height: var(--lane-min);
+}
+.vt-board h3 {
+  font-size: 0.98em;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 15px;
+}
+.vt-board h3:before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #969aa7;
+}
+.vt-board [data-lane="1"] h3:before {
+  background: #e7a12b;
+}
+.vt-board [data-lane="2"] h3:before {
+  background: #10af89;
+}
+.vt-board h3 small {
+  margin-left: auto;
+}
+.vt-board article {
+  border-radius: 10px;
+  padding: clamp(6px, 1.9cqw, 15px);
+  box-shadow: 0 2px 4px #17245208;
+  margin-bottom: 10px;
+}
+.vt-board .task {
+  text-align: left;
+  display: block;
+  width: 100%;
+  font-weight: 600;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  padding-bottom: 18px;
+  overflow-wrap: anywhere;
+}
+.vt-board .task small {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+  margin-bottom: 6px;
+  letter-spacing: 0.04em;
+}
+.vt-board .vt-row button {
+  font-size: 19px;
+  width: 28px;
+  border-radius: 6px;
+}
+.vt-board .vt-row button:hover {
+  background: var(--tint);
+}
+.vt-board .owner {
+  background: url(/team.webp) 0 0 / 300% 200%;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+}
+.vt-board article.held {
+  rotate: 3deg;
+  z-index: 5;
+  position: relative;
+  box-shadow: 0 12px 24px #14244726;
+  pointer-events: none;
+}
+.vt-board .veil {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+.vt-board .dimming {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: #09173247;
+  border-radius: 12px;
+}
+.vt-board dialog {
+  position: relative;
+  width: min(90%, 360px);
+  border: 0;
+  background: transparent;
+  border-radius: 14px;
+  color: inherit;
+  padding: 0;
+}
+.vt-board dialog article {
+  border: none;
+  box-shadow: none;
+  position: relative;
+  margin: 0;
+  padding: 22px;
+}
+.vt-board dialog .vt-btn {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+}
+.vt-board dialog .task {
+  padding-right: 60px;
+  opacity: 1;
+  font-size: 1.35em;
+}
+.vt-board p {
+  color: var(--subtle);
+  margin-bottom: 20px;
+  line-height: 1.5;
+}
+@container (max-width:420px) {
+  .vt-board h3 {
+    font-size: 12px;
+    gap: 3px;
+  }
+  .vt-board .task {
+    font-size: 12px;
+  }
+  .vt-board .vt-row {
+    gap: 1px;
+  }
+  .vt-board .owner {
+    width: 20px;
+    height: 20px;
+  }
+}
+
+::view-transition-group(dimming) {
+  z-index: 3;
+}
+::view-transition-group(.vt-window) {
+  z-index: 4;
+}
+
+/* The pointer already moved this card. Only its neighbors need to travel. */
+:root:active-view-transition-type(drop-card)::view-transition-group(.vt-task),
+:root:active-view-transition-type(drop-card)::view-transition-new(.vt-task) {
+  animation: none;
+  opacity: 1;
+}
+:root:active-view-transition-type(drop-card)::view-transition-old(.vt-task) {
+  display: none;
+}
+:root:active-view-transition-type(move-card)::view-transition-group(.vt-task),
+:root:active-view-transition-type(
+    move-card
+  )::view-transition-group(.vt-task-name) {
+  animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
+}
+:root:active-view-transition-type(move-card)::view-transition-group(.vt-task) {
+  z-index: 5;
+}
+:root:active-view-transition-type(move-card)::view-transition-old(.vt-task) {
+  display: none;
+}
+:root:active-view-transition-type(move-card)::view-transition-new(.vt-task) {
+  opacity: 1;
+  animation: none;
+  height: 100%;
+}
+
+.vt-board .task span {
+  display: block;
+  width: fit-content;
+}
+::view-transition-group(.vt-task-name) {
+  z-index: 6;
+}
+:root:active-view-transition-type(
+    drop-card
+  )::view-transition-group(.vt-task-name) {
+  animation: none;
+}
+
+.vt-board [data-lane]::before,
+.vt-board .floor {
+  position: absolute;
+  inset: 0 0 auto;
+  height: calc(var(--lane-min) - 24px);
+  background: var(--tint);
+  z-index: -1;
+  border-radius: 12px 12px 0 0;
+}
+.vt-board [data-lane]::before {
+  content: "";
+}
+.vt-board .floor {
+  inset: calc(var(--lane-min) - 25px) 0 0;
+  height: auto;
+  border-radius: 0 0 12px 12px;
+}
+::view-transition-group(.vt-floor) {
+  z-index: 0;
+}
+::view-transition-new(.vt-floor) {
+  border-radius: 0 0 12px 12px;
+}

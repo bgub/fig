@@ -1,0 +1,26 @@
+@import "./motion.css";
+.vt-carousel {
+  max-width: 380px;
+}
+.vt-carousel .slides {
+  overflow: hidden;
+  border-radius: 12px;
+  touch-action: pan-y;
+  cursor: grab;
+  user-select: none;
+}
+.vt-carousel .slides > div {
+  aspect-ratio: 1;
+  background: url("/team.webp") 0 0/300% 200%;
+}
+.vt-carousel .vt-row {
+  margin-top: 18px;
+  text-align: center;
+  gap: 5px;
+}
+.vt-carousel .vt-btn {
+  padding: 6px 10px;
+}
+::view-transition-image-pair(slide) {
+  border-radius: 12px;
+}

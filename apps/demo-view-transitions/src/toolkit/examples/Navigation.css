@@ -1,0 +1,31 @@
+@import "./motion.css";
+.vt-files > div:last-child {
+  min-height: 210px;
+}
+.vt-files .vt-row:first-child,
+.vt-files h2:first-child {
+  margin-bottom: 12px;
+}
+.vt-files button.vt-row,
+.vt-files li {
+  padding-inline: 8px;
+  display: flex;
+  width: 100%;
+  padding-block: 14px;
+  border-top: 1px solid var(--line);
+  list-style: none;
+}
+.vt-files button:hover {
+  color: var(--link);
+}
+.vt-files small {
+  margin-left: auto;
+  color: var(--subtle);
+}
+
+.vt-files > h2,
+.vt-files > .vt-row {
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+}

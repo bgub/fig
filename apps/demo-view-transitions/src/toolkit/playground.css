@@ -1,0 +1,290 @@
+.controls,
+.controls button,
+.modes,
+.motion-tools,
+.inspector-tools,
+.inspector button {
+  display: flex;
+  align-items: center;
+}
+.controls svg {
+  width: 1.16rem;
+  height: 1.16rem;
+}
+.motion-tools button:hover {
+  color: var(--accent);
+}
+.controls {
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--border);
+  margin: 1.15rem 0 1.4rem;
+}
+.controls button {
+  gap: 0.65rem;
+  min-height: 2.7rem;
+  font-weight: 520;
+  letter-spacing: -0.012em;
+}
+.modes {
+  gap: 1.5rem;
+}
+.modes button {
+  padding: 0 0.36rem;
+  position: relative;
+  color: var(--muted);
+}
+.modes button:hover {
+  color: var(--foreground);
+}
+.modes [aria-pressed="true"] {
+  font-weight: 660;
+  color: var(--foreground);
+}
+.modes [aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2.5px;
+  background: currentColor;
+}
+.motion-tools .reverse:disabled {
+  color: var(--muted);
+  opacity: 0.6;
+  cursor: default;
+}
+.motion-tools .reverse:enabled {
+  color: var(--accent);
+}
+@media (max-width: 840px) {
+  .motion-tools .reverse span {
+    display: none;
+  }
+  .motion-tools .reverse {
+    min-width: 32px;
+    justify-content: center;
+  }
+}
+.motion-tools {
+  gap: 1.6rem;
+}
+.motion-tools .tool svg {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.55;
+  stroke-linecap: round;
+}
+.motion-tools .tool[aria-pressed="true"] {
+  color: var(--accent);
+}
+.switch {
+  background: var(--switch-track, #dbdbdb);
+  width: 2.55rem;
+  height: 1.4rem;
+  border-radius: 2rem;
+  padding: 0.16rem;
+  box-shadow: inset 0 1px 3px #00000013;
+  transition: background 180ms;
+}
+.switch::after {
+  display: block;
+  content: "";
+  background: #fff;
+  width: 1.08rem;
+  height: 1.08rem;
+  border-radius: 100%;
+  box-shadow: 0 1px 4px #0003;
+  transition: transform 180ms ease;
+}
+[aria-checked="true"] .switch {
+  background: var(--switch-on, #305bf7);
+}
+[aria-checked="true"] .switch::after {
+  transform: translateX(1.15rem);
+}
+.playground {
+  display: grid;
+  place-items: center;
+  min-height: min(60vh, 650px);
+  border: 1px solid var(--border);
+  background: radial-gradient(circle, var(--dots) 0.85px, transparent 1px)
+    center top / 1rem 1rem;
+  border-radius: 0.8rem;
+  padding: clamp(32px, 3vw, 52px) 9.2% clamp(24px, 2.2vw, 42px);
+}
+.notice {
+  font-size: 0.85rem;
+  color: var(--muted);
+  margin: -0.5rem 0 1rem;
+}
+.inspector {
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 10;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  box-shadow: 0 -10px 40px #1313290c;
+}
+.inspector-tools {
+  gap: 16px;
+  width: min(1100px, 100%);
+  margin: auto;
+  padding: 10px 18px;
+  height: var(--inspector-height);
+  font-size: 15px;
+}
+.inspector button,
+.inspector select {
+  background: var(--soft);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 7px 11px;
+}
+.inspector button:hover,
+.inspector button[aria-pressed="true"] {
+  background: var(--active);
+  color: var(--accent);
+}
+.inspector select {
+  max-width: 31%;
+  min-width: 0;
+  font: 13px var(--mono);
+}
+.inspector input {
+  flex: 1;
+  min-width: 64px;
+  accent-color: var(--accent);
+}
+.inspector output {
+  width: 4ch;
+  font: 14px var(--mono);
+}
+.inspector .close {
+  margin-left: auto;
+}
+html:has(.inspector) {
+  --inspector-height: 68px;
+  scroll-padding-bottom: var(--inspector-height);
+}
+body:has(.inspector) main {
+  padding-bottom: calc(32px + var(--inspector-height));
+}
+html:has(.inspector)::view-transition {
+  clip-path: xywh(0 0 100vw calc(100dvh - var(--inspector-height)));
+}
+@media (max-width: 1100px) {
+  .playground {
+    padding: 32px 5%;
+  }
+  .motion-tools {
+    gap: 1.2rem;
+  }
+}
+@media (max-width: 880px) {
+  .playground {
+    min-height: 54vh;
+  }
+}
+@media (max-width: 660px) {
+  .controls {
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: 16px 0;
+  }
+  .controls button {
+    font-size: 14px;
+    gap: 6px;
+  }
+  .motion-tools,
+  .modes {
+    gap: 12px;
+  }
+  .controls svg {
+    width: 17px;
+  }
+  .playground {
+    padding: 20px 14px;
+  }
+  .switch {
+    width: 32px;
+    height: 18px;
+    padding: 2px;
+  }
+  .switch::after {
+    width: 14px;
+    height: 14px;
+  }
+  [aria-checked="true"] .switch::after {
+    transform: translateX(14px);
+  }
+  html:has(.inspector) {
+    --inspector-height: 104px;
+  }
+  .inspector-tools {
+    flex-wrap: wrap;
+    gap: 5px;
+    padding: 8px 12px;
+    font-size: 13px;
+  }
+  .inspector button {
+    padding: 7px;
+  }
+  .inspector-tools select {
+    order: 1;
+    flex: 1 1 60%;
+    max-width: 75%;
+  }
+  .inspector-tools [aria-pressed] {
+    order: 2;
+  }
+  .inspector-tools > span {
+    max-width: 63%;
+  }
+}
+@media (max-width: 460px) {
+  .playground {
+    padding-block: 14px;
+  }
+  .controls {
+    margin-block: 10px;
+    flex-direction: column;
+    align-items: stretch;
+    border: 0;
+    gap: 8px;
+  }
+  .modes {
+    border-bottom: 1px solid var(--border);
+  }
+  .motion-tools {
+    justify-content: space-between;
+  }
+  .motion-tools button {
+    min-height: 34px;
+  }
+  .vt-example.vt-box {
+    padding: 16px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .switch,
+  .switch::after {
+    transition: none;
+  }
+}
+
+@media (min-width: 881px) {
+  .controls {
+    margin-block: clamp(10px, 5vh - 28px, 1.15rem)
+      clamp(14px, 5vh - 23px, 1.4rem);
+  }
+  .playground {
+    padding-block: clamp(16px, 12vh - 76px, 3vw) clamp(16px, 8vh - 45px, 2.2vw);
+  }
+  .playground .vt-team {
+    width: min(100%, clamp(540px, 100vh - 96px, 944px));
+  }
+}
+.playground:has(.vt-lab) {
+  padding-inline: clamp(12px, 3vw, 48px);
+  grid-template-columns: minmax(0, 1fr);
+}

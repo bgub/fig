@@ -1,0 +1,50 @@
+@import "./motion.css";
+.vt-tabs [role="tablist"] {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.vt-tabs [role="tab"] {
+  position: relative;
+  color: var(--subtle);
+  padding-bottom: 12px;
+  font-size: clamp(12px, 3.3vw, 15px);
+}
+.vt-tabs [aria-selected="true"] {
+  color: var(--link);
+}
+.vt-tabs [role="tab"] span {
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: currentColor;
+}
+.vt-tabs [role="tabpanel"] {
+  display: grid;
+  gap: 20px;
+  padding: 26px 0 8px;
+}
+.vt-tabs small {
+  color: var(--subtle);
+}
+
+::view-transition-old(members),
+::view-transition-new(member-2) {
+  opacity: clamp(0, 4 * var(--vt-progress) - 2.5, 1);
+}
+::view-transition-new(members),
+::view-transition-old(member-2) {
+  opacity: clamp(0, 4 * var(--vt-progress) - 1.5, 1);
+}
+::view-transition-old(members),
+::view-transition-old(member-2),
+::view-transition-new(members),
+::view-transition-new(member-2) {
+  object-fit: none;
+  object-position: left center;
+  overflow: visible;
+}
+.vt-tabs [role="tabpanel"] strong {
+  flex: 1;
+}

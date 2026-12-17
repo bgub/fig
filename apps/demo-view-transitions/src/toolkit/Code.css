@@ -1,0 +1,82 @@
+.files,
+.files div,
+.files button {
+  display: flex;
+  align-items: center;
+}
+.files button:hover {
+  color: var(--accent);
+}
+.source {
+  min-width: 0;
+  overflow: hidden;
+}
+.source p {
+  color: var(--muted);
+  font-size: 0.9rem;
+  margin: 0 0 1rem;
+  line-height: 1.7;
+}
+.source a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.source code {
+  font-family: var(--mono);
+  font-size: 0.9em;
+}
+.files {
+  justify-content: space-between;
+  padding: 6px 10px;
+  gap: 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px 12px 0 0;
+  background: var(--surface);
+}
+.files div {
+  overflow: auto;
+  gap: 4px;
+}
+.files button {
+  padding: 8px 10px;
+  gap: 6px;
+  font: 500 clamp(12px, 0.8rem, 15px) var(--mono);
+  border-radius: 6px;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.files button[aria-pressed="true"] {
+  background: var(--active);
+  color: var(--accent);
+}
+.files button.copy {
+  font-family: inherit;
+  color: var(--foreground);
+}
+.files button.copy:hover {
+  background: var(--soft);
+}
+.source pre {
+  padding: 1.3rem;
+  overflow: auto;
+  background: var(--soft);
+  font: clamp(14px, 0.85rem, 18px)/1.7 var(--mono);
+  border: 1px solid var(--border);
+  border-top: none;
+  border-radius: 0 0 12px 12px;
+  tab-size: 2;
+}
+@media (max-width: 660px) {
+  .files {
+    align-items: flex-start;
+  }
+  .files div {
+    flex-wrap: wrap;
+  }
+  .files button {
+    padding: 7px;
+  }
+  .source pre {
+    padding: 12px;
+  }
+}

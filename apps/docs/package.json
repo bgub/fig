@@ -7,6 +7,7 @@
     "dev": "portless",
     "dev:app": "vite",
     "serve": "vite preview",
+    "test:e2e": "playwright test",
     "check:docs": "node check-docs.mjs",
     "typecheck": "tsc --noEmit"
   },
@@ -17,6 +18,7 @@
   "dependencies": {
     "@bgub/fig": "workspace:*",
     "@bgub/fig-dom": "workspace:*",
+    "@bgub/fig-server": "workspace:*",
     "@bgub/fig-tanstack-router": "workspace:*",
     "@bgub/fig-tanstack-start": "workspace:*",
     "@tanstack/history": "catalog:",
@@ -24,6 +26,7 @@
     "@tanstack/store": "catalog:"
   },
   "devDependencies": {
+    "@playwright/test": "catalog:",
     "@types/node": "catalog:node24",
     "esbuild": "0.28.2",
     "vite": "catalog:",

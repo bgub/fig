@@ -4,22 +4,13 @@ import {
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
-import type { FigNode } from "@bgub/fig";
-import { renderToPayloadStream } from "@bgub/fig-server/payload";
 import {
   devReloadScript,
   handleDevReloadRequest,
   watchDevReloadFile,
 } from "../../dev-reload.ts";
-import {
-  Dashboard,
-  ResourcePost,
-  resourceComments,
-  WeatherReport,
-  type WeatherReading,
-} from "./resource-app.tsx";
-import { brokenResourceSeed, resourceRootId } from "./resource-shared.ts";
-import { styles } from "./styles.ts";
+import { payloadResponse } from "./payload.server.tsx";
+import { resourceRootId, SIMULATED_DELAYS_MS } from "./resource-shared.ts";
 
 // The standalone serialized-components demo (docs/concepts/payload.md):
 // no framework, no boundaries, no refresh protocol — one route serving a payload
@@ -70,7 +61,9 @@ async function handleRequest(
       send(response, 200, resourceDocument, textHtml);
       return;
     case "/dashboard-payload":
-      await sendDashboardPayload(response);
+    case "/resource-payload":
+    case "/weather-payload":
+      await sendPayload(response, url);
       return;
     case "/client.js":
       await sendFile(response, clientScriptUrl, textJs);
@@ -82,107 +75,57 @@ async function handleRequest(
     case "/fig-e2e/release":
       releaseE2eGate(response, url);
       return;
-    case "/resource-payload":
-      await sendResourcePayload(response, url);
+    case "/fig-e2e/sent-payloads":
+      handleE2eSentPayloads(request, response);
       return;
     case "/style.css":
-      send(response, 200, styles, textCss);
-      return;
-    case "/weather-payload":
-      await sendWeatherPayload(response);
+      await sendFile(
+        response,
+        new URL("../src/styles.css", import.meta.url),
+        textCss,
+      );
       return;
     default:
       send(response, 404, "Not found", textPlain);
   }
 }
 
-// Each payload route gets its own deliberate delay so the template's layers
-// visibly fill in sequence: app shell instantly, the dashboard frame first,
-// then the post, then the weather, then the streamed comments hole.
-const DASHBOARD_PAYLOAD_DELAY_MS = 300;
-const POST_PAYLOAD_DELAY_MS = 600;
-const WEATHER_PAYLOAD_DELAY_MS = 900;
-
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// The surrounding server component's endpoint: it streams the dashboard
-// frame with the slot components serialized as client references, so
-// refreshing it never re-requests the slots' own streams.
-let dashboardRenders = 0;
-
-async function sendDashboardPayload(response: ServerResponse): Promise<void> {
-  await delay(scaledPayloadDelay(DASHBOARD_PAYLOAD_DELAY_MS));
-  await sendPayload(response, <Dashboard render={++dashboardRenders} />);
-}
-
-// The post's endpoint: a plain payload stream per post. The client refreshes
-// it with refreshData and navigates by resource key. Seed 500 fails so the
-// demo covers pre-root failure and recovery.
-async function sendResourcePayload(
-  response: ServerResponse,
-  url: URL,
-): Promise<void> {
-  const seed = seedFor(url);
-  await delay(scaledPayloadDelay(POST_PAYLOAD_DELAY_MS));
-  if (seed === brokenResourceSeed) {
-    send(response, 500, "Resource payload unavailable", textPlain);
-    return;
-  }
-
-  await sendPayload(
-    response,
-    <ResourcePost comments={commentsForRequest(seed, url)} seed={seed} />,
-  );
-}
-
-// The weather slot's endpoint: an independent payload stream, so the client
-// holds several serialized resources and refreshes them separately. The
-// reading is random per render; the counter is what refreshes assert on.
-let weatherReadings = 0;
-const weatherConditions = ["sunny", "partly cloudy", "rainy", "windy"];
-
-async function sendWeatherPayload(response: ServerResponse): Promise<void> {
-  await delay(scaledPayloadDelay(WEATHER_PAYLOAD_DELAY_MS));
-  const weather: WeatherReading = {
-    condition:
-      weatherConditions[Math.floor(Math.random() * weatherConditions.length)],
-    reading: ++weatherReadings,
-    temperatureC: Math.round(4 + Math.random() * 26),
-  };
-
-  await sendPayload(response, <WeatherReport weather={weather} />);
-}
-
-function scaledPayloadDelay(ms: number): number {
-  return Math.max(1, Math.round(ms * payloadDelayScale));
-}
-
 const e2eGateWaiters = new Map<string, () => void>();
 const releasedE2eGates = new Set<string>();
+const consumedE2eGates = new Set<string>();
 
-function commentsForRequest(seed: number, url: URL): Promise<string[]> {
-  const gate = e2eGatesEnabled
-    ? url.searchParams.get("fig-e2e-comments-gate")
-    : null;
-  if (gate === null) return resourceComments(seed);
-
-  return waitForE2eGate(gate).then(() => [
-    `First comment ${seed}`,
-    `Second comment ${seed}`,
-  ]);
+async function waitForOptionalGate(
+  url: URL,
+  paramName: string,
+  fallbackDelayMs: number,
+): Promise<void> {
+  const gate = e2eGatesEnabled ? url.searchParams.get(paramName) : null;
+  if (gate !== null && !consumedE2eGates.has(gate)) {
+    await waitForE2eGate(gate);
+    return;
+  }
+  await delay(fallbackDelayMs);
 }
 
 function waitForE2eGate(gate: string): Promise<void> {
-  if (releasedE2eGates.delete(gate)) return Promise.resolve();
+  if (releasedE2eGates.delete(gate)) {
+    consumedE2eGates.add(gate);
+    return Promise.resolve();
+  }
 
   return new Promise((resolve, reject) => {
     if (e2eGateWaiters.has(gate)) {
       reject(new Error(`Duplicate e2e payload gate: ${gate}`));
       return;
     }
-    e2eGateWaiters.set(gate, () => resolve());
+    e2eGateWaiters.set(gate, () => {
+      consumedE2eGates.add(gate);
+      resolve();
+    });
   });
 }
 
@@ -210,32 +153,89 @@ function releaseE2eGate(response: ServerResponse, url: URL): void {
   response.end();
 }
 
-async function sendPayload(
-  response: ServerResponse,
-  node: FigNode,
-): Promise<void> {
-  const result = renderToPayloadStream(node, {
-    onError() {
-      return { digest: "resource-payload" };
-    },
-  });
+interface E2eSentPayload {
+  body: string;
+  contentType: string;
+  pathname: string;
+  url: string;
+}
 
-  response.writeHead(200, {
+let e2eSentPayloads: E2eSentPayload[] = [];
+
+function handleE2eSentPayloads(
+  request: IncomingMessage,
+  response: ServerResponse,
+): void {
+  if (!e2eGatesEnabled) {
+    send(response, 404, "Not found", textPlain);
+    return;
+  }
+  if (request.method === "DELETE") {
+    e2eSentPayloads = [];
+    response.writeHead(204, noStore);
+    response.end();
+    return;
+  }
+  send(response, 200, JSON.stringify(e2eSentPayloads), {
     ...noStore,
-    "content-type": result.contentType,
-    "x-accel-buffering": "no",
+    "content-type": "application/json; charset=utf-8",
   });
-  await pipeStream(result.stream, response);
+}
+
+async function sendPayload(response: ServerResponse, url: URL): Promise<void> {
+  const result = await payloadResponse(
+    url.pathname,
+    url.searchParams,
+    (stage) => {
+      const scale =
+        stage === "comments" || stage === "forecast" ? 1 : payloadDelayScale;
+      return waitForOptionalGate(
+        url,
+        "fig-e2e-" + stage + "-gate",
+        Math.max(1, Math.round(SIMULATED_DELAYS_MS[stage] * scale)),
+      );
+    },
+  );
+  response.writeHead(result.status, Object.fromEntries(result.headers));
+  if (!result.body) {
+    response.end();
+    return;
+  }
+  const capturedChunks: Uint8Array[] | null = e2eGatesEnabled ? [] : null;
+  await pipeStream(
+    result.body,
+    response,
+    e2eChunkBytesFor(url),
+    capturedChunks,
+  );
+  if (capturedChunks !== null) {
+    const decoder = new TextDecoder("utf-8");
+    const body =
+      capturedChunks.map((c) => decoder.decode(c, { stream: true })).join("") +
+      decoder.decode();
+    e2eSentPayloads.push({
+      body,
+      contentType: result.headers.get("content-type") ?? "",
+      pathname: url.pathname,
+      url: `${url.pathname}${url.search}`,
+    });
+  }
+}
+
+function e2eChunkBytesFor(url: URL): number | null {
+  if (!e2eGatesEnabled) return null;
+  const raw = Number(url.searchParams.get("fig-e2e-chunk-bytes"));
+  return Number.isInteger(raw) && raw > 0 ? raw : null;
 }
 
 const resourceDocument =
   '<!doctype html><html lang="en"><head>' +
   '<meta charset="utf-8" />' +
   '<meta name="viewport" content="width=device-width, initial-scale=1" />' +
-  "<title>Fig serialized components</title>" +
+  "<title>Fig streaming payloads — interactive demo</title>" +
   '<link rel="stylesheet" href="/style.css" />' +
-  "</head><body>" +
-  `<div id="${resourceRootId}"></div>` +
+  `</head><body class="stream-demo" data-delay-scale="${payloadDelayScale}">` +
+  `<main class="fig-demo-devtools-layout" id="${resourceRootId}"></main>` +
   devReloadScript() +
   '<script src="/client.js" type="module"></script>' +
   "</body></html>";
@@ -252,15 +252,11 @@ function publicUrl(): string {
   return process.env.PORTLESS_URL ?? `http://127.0.0.1:${port}/`;
 }
 
-function seedFor(url: URL): number {
-  const explicit = Number(url.searchParams.get("seed"));
-  if (Number.isInteger(explicit)) return explicit;
-  return 1;
-}
-
 async function pipeStream(
   stream: ReadableStream<Uint8Array>,
   response: ServerResponse,
+  maxChunkBytes: number | null,
+  capturedChunks: Uint8Array[] | null,
 ): Promise<void> {
   const reader = stream.getReader();
 
@@ -268,7 +264,23 @@ async function pipeStream(
     while (true) {
       const { done, value } = await reader.read();
       if (done) return;
-      await writeResponse(response, value);
+      if (capturedChunks !== null) {
+        capturedChunks.push(value.slice());
+      }
+      if (maxChunkBytes === null || value.byteLength <= maxChunkBytes) {
+        await writeResponse(response, value);
+      } else {
+        for (
+          let offset = 0;
+          offset < value.byteLength;
+          offset += maxChunkBytes
+        ) {
+          await writeResponse(
+            response,
+            value.subarray(offset, offset + maxChunkBytes),
+          );
+        }
+      }
     }
   } finally {
     response.end();

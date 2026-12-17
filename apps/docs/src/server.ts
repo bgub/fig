@@ -1,4 +1,5 @@
 import { createFigStartHandler } from "@bgub/fig-tanstack-start/server";
+import { payloadResponse } from "../../demo-payload/src/payload.server.tsx";
 import documents from "./generated/agent/documents.json";
 
 const render = createFigStartHandler();
@@ -20,6 +21,17 @@ export default {
       url.protocol = "https:";
     }
     const { pathname, origin } = url;
+    if (
+      pathname.startsWith("/examples/streaming/") &&
+      pathname !== "/examples/streaming/"
+    ) {
+      if (request.method !== "GET")
+        return new Response(null, { status: 405, headers: { Allow: "GET" } });
+      return payloadResponse(
+        pathname.slice("/examples/streaming".length),
+        url.searchParams,
+      );
+    }
     const type = pathname.endsWith(".md")
       ? "text/markdown"
       : types.get(pathname);

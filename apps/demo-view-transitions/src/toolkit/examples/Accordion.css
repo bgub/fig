@@ -1,0 +1,28 @@
+@import "./motion.css";
+.vt-faq > div + div .vt-row {
+  border-top: 1px solid var(--line);
+}
+.vt-faq h3 {
+  font-size: 1em;
+  font-weight: 600;
+}
+.vt-faq button {
+  width: 100%;
+  padding: 0;
+  text-align: left;
+}
+.vt-faq .vt-row {
+  padding: 18px 0;
+}
+.vt-faq svg {
+  flex: none;
+}
+.vt-faq button:hover {
+  color: var(--link);
+}
+.vt-faq p {
+  padding: 0 18px 16px 0;
+  color: var(--subtle);
+  font-size: 0.95em;
+  line-height: 1.55;
+}

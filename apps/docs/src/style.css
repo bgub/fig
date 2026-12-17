@@ -26,15 +26,18 @@ a {
   color: var(--plum);
   text-underline-offset: 3px;
 }
-button,
-input {
-  font: inherit;
-  color: inherit;
-}
-button {
-  cursor: pointer;
-  background: none;
-  border: 0;
+@layer docs-reset, vt-base;
+@layer docs-reset {
+  button,
+  input {
+    font: inherit;
+    color: inherit;
+  }
+  button {
+    cursor: pointer;
+    background: none;
+    border: 0;
+  }
 }
 a:hover {
   text-decoration: underline;
@@ -54,7 +57,12 @@ a:hover {
 .skip:focus {
   top: 10px;
 }
-header {
+/* Keep sticky tabs, inspectors and animated cards below the header menus. */
+.stream-page,
+.examples-layout {
+  isolation: isolate;
+}
+body > header {
   position: sticky;
   top: 0;
   background: var(--paper);
@@ -62,7 +70,8 @@ header {
   z-index: 2;
 }
 .bar,
-.layout {
+.layout,
+.examples-layout {
   max-width: 1360px;
   padding-inline: clamp(24px, 4vw, 60px);
   margin: auto;
@@ -97,15 +106,17 @@ footer a {
 }
 
 .brand.selected,
-.libraries .selected {
+.nav-popover .selected {
   color: var(--plum);
 }
-.libraries {
+.nav-popover {
   position: relative;
+}
+.brand + .nav-popover {
   border-left: 1px solid var(--line);
   padding-left: 16px;
 }
-.libraries summary {
+.nav-popover summary {
   display: flex;
   align-items: center;
   gap: 7px;
@@ -115,13 +126,13 @@ footer a {
   font-size: 15px;
   padding: 5px 0;
 }
-.libraries summary::-webkit-details-marker {
+.nav-popover summary::-webkit-details-marker {
   display: none;
 }
-.libraries[open] summary svg {
+.nav-popover[open] summary svg {
   transform: rotate(180deg);
 }
-.libraries nav {
+.nav-popover nav {
   position: absolute;
   left: 4px;
   top: calc(100% + 10px);
@@ -134,13 +145,13 @@ footer a {
   overflow: auto;
   max-height: calc(100dvh - 90px);
 }
-.libraries nav a {
+.nav-popover nav a {
   padding: 11px 12px;
   display: flex;
   justify-content: space-between;
   align-items: center;
 }
-.libraries .selected a {
+.nav-popover .selected a {
   background: var(--tint);
   color: var(--plum);
   font-weight: 600;
@@ -178,10 +189,10 @@ nav h2.library-name {
   font-size: 14px;
 }
 .find:hover,
-.close:hover {
+.docs-modal .close:hover {
   background: var(--tint);
 }
-kbd {
+.find kbd {
   margin-left: auto;
   border: 1px solid #ddd6da;
   border-radius: 5px;
@@ -208,7 +219,7 @@ kbd {
   grid-template-columns: 216px minmax(0, 1fr) 180px;
   gap: clamp(30px, 4.2vw, 68px);
 }
-aside,
+.docs-sidebar,
 .toc {
   position: sticky;
   top: 73px;
@@ -218,7 +229,7 @@ aside,
   scrollbar-width: thin;
   scrollbar-color: #e5dde2 transparent;
 }
-aside {
+.docs-sidebar {
   border-right: 1px solid var(--line);
   padding-right: 18px;
 }
@@ -360,39 +371,39 @@ h1 {
   overflow: hidden;
   clip-path: inset(50%);
 }
-article {
+:where(.layout) article {
   color: #403b44;
   line-height: 1.77;
 }
-article h2,
-article h3,
-article h4 {
+:where(.layout) article h2,
+:where(.layout) article h3,
+:where(.layout) article h4 {
   color: var(--ink);
   letter-spacing: -0.028em;
   line-height: 1.28;
   margin: 1.55em 0 0.52em;
 }
-article h2 {
+:where(.layout) article h2 {
   font-size: 26px;
 }
-article h3 {
+:where(.layout) article h3 {
   font-size: 21px;
 }
-article p,
-article ul,
-article ol,
-article pre,
-article table {
+:where(.layout) article p,
+:where(.layout) article ul,
+:where(.layout) article ol,
+:where(.layout) article pre,
+:where(.layout) article table {
   margin: 0 0 1.2em;
 }
-li + li {
+:where(.layout) li + li {
   margin-top: 0.45em;
 }
-li > p {
+:where(.layout) li > p {
   margin-bottom: 0.4em;
 }
-ul,
-ol {
+:where(.layout) ul,
+:where(.layout) ol {
   padding-left: 1.5em;
 }
 blockquote {
@@ -424,14 +435,14 @@ code,
 kbd {
   font-family: ui-monospace, "SFMono-Regular", Menlo, monospace;
 }
-:not(pre) > code {
+:where(.layout) :not(pre) > code {
   font-size: 0.87em;
   background: #f5eff3;
   padding: 0.14em 0.32em;
   border-radius: 4px;
   color: #762f58;
 }
-pre {
+:where(.layout) pre {
   background: #292431;
   color: #fbf4f9;
   padding: 19px 23px;
@@ -486,7 +497,7 @@ footer span {
   margin-left: auto;
   text-align: right;
 }
-dialog {
+.docs-modal {
   position: fixed;
   color: inherit;
   top: 10vh;
@@ -497,17 +508,17 @@ dialog {
   border: 1px solid var(--line);
   border-radius: 16px;
 }
-dialog::backdrop {
+.docs-modal::backdrop {
   background: #20132666;
 }
-.close {
+.docs-modal .close {
   float: right;
   border-radius: 8px;
   font-size: 26px;
   line-height: 36px;
   width: 36px;
 }
-input {
+#search input {
   width: calc(100% - 48px);
   padding: 6px 10px;
   border-radius: 7px;
@@ -535,7 +546,7 @@ input {
     display: block;
     max-width: 740px;
   }
-  aside {
+  .docs-sidebar {
     display: none;
   }
   .menu {
@@ -551,7 +562,7 @@ input {
     padding: 10px;
   }
   .find span,
-  kbd {
+  .find kbd {
     display: none;
   }
   .bar-link {
@@ -566,21 +577,25 @@ input {
 }
 @media (max-width: 560px) {
   .layout,
+  .examples-layout,
   .bar {
     padding-inline: 19px;
   }
   .bar-link {
     display: none;
   }
-  .libraries {
+  .brand + .nav-popover {
     padding-left: 10px;
   }
-  .libraries nav {
+  .nav-popover nav {
+    left: -40px;
+  }
+  .nav-popover + .nav-popover nav {
     left: auto;
     right: -34px;
     width: min(246px, 84vw);
   }
-  .libraries summary {
+  .nav-popover summary {
     font-size: 14px;
     gap: 4px;
   }
@@ -626,10 +641,10 @@ input {
   h1 {
     font-size: 38px;
   }
-  article h2 {
+  :where(.layout) article h2 {
     font-size: 23px;
   }
-  pre {
+  :where(.layout) pre {
     font-size: 13px;
     padding: 16px;
   }
@@ -701,4 +716,50 @@ input {
     padding: 10px 12px;
     gap: 7px;
   }
+}
+
+@media (max-width: 700px) {
+  .bar-link {
+    display: none;
+  }
+}
+@media (max-width: 420px) {
+  .bar {
+    padding-inline: 12px;
+    gap: clamp(5px, 2vw, 9px);
+  }
+  .brand {
+    font-size: 26px;
+    gap: 4px;
+  }
+  .brand img {
+    width: 26px;
+  }
+  .find {
+    padding: 8px;
+    border: 0;
+    background: transparent;
+  }
+  .nav-popover summary {
+    font-size: 13px;
+    gap: 2px;
+  }
+  .brand + .nav-popover {
+    padding-left: 7px;
+  }
+  .nav-popover nav {
+    left: -62px;
+  }
+}
+@media (max-width: 355px) {
+  .brand img {
+    display: none;
+  }
+  .nav-popover nav {
+    left: -54px;
+  }
+}
+.example-link {
+  margin-bottom: 1.25rem;
+  font-weight: 600;
 }

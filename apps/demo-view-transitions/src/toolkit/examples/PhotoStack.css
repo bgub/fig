@@ -1,0 +1,120 @@
+@import "./motion.css";
+.vt-photos {
+  width: min(100%, 590px);
+  position: relative;
+  padding-bottom: 52px;
+}
+.vt-photos .prints {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2cqw;
+  place-items: center;
+  position: relative;
+  height: min(66cqw, 390px);
+  touch-action: pan-y;
+  user-select: none;
+}
+.vt-photos .prints button {
+  width: 100%;
+  aspect-ratio: 1;
+  opacity: 1;
+  border-radius: 12px;
+  box-shadow: 0 6px 16px -8px #1a243b55;
+}
+.vt-photos img {
+  pointer-events: none;
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  border-radius: inherit;
+}
+.vt-photos[data-mode="stack"] .prints button,
+.vt-photos[data-mode="large"] .prints button {
+  grid-area: 1/1/2/4;
+  width: 46%;
+  border: 5px solid var(--card);
+  box-shadow: 0 6px 25px -5px #12224340;
+}
+.vt-photos[data-mode="large"] .prints button {
+  width: 66%;
+  border: 0;
+  cursor: ew-resize;
+}
+.vt-photos .vt-row {
+  position: absolute;
+  inset: auto 0 0;
+}
+.vt-photos[data-mode="gallery"] .prints button:hover {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+::view-transition-group(print-0) {
+  z-index: 8;
+}
+::view-transition-group(print-1) {
+  z-index: 7;
+}
+::view-transition-group(print-2) {
+  z-index: 6;
+}
+::view-transition-group(print-3) {
+  z-index: 5;
+}
+::view-transition-group(print-4) {
+  z-index: 4;
+}
+
+::view-transition-group(.vt-print) {
+  z-index: 1;
+}
+::view-transition-old(.vt-print) {
+  animation: var(--vt-exit);
+  --sign: -1;
+}
+::view-transition-new(.vt-print) {
+  animation: var(--vt-enter);
+  --sign: 1;
+}
+::view-transition-old(.vt-print),
+::view-transition-new(.vt-print) {
+  scale: max(0.72, 2 * var(--vt-progress) - 1);
+  opacity: clamp(0, 7 * var(--vt-progress) - 6, 1);
+}
+:root:active-view-transition-type(previous-print) {
+  --print-side: -1;
+}
+:root:active-view-transition-type(
+    previous-print,next-print
+  )::view-transition-old(.vt-print),
+:root:active-view-transition-type(
+    previous-print,next-print
+  )::view-transition-new(.vt-print) {
+  opacity: 1;
+  scale: 1;
+  mix-blend-mode: normal;
+  translate: calc(
+      var(--print-side, 1)*var(--sign)* (1 - var(--vt-progress)) *100%
+    )
+    0;
+}
+:root:active-view-transition-type(
+    previous-print,next-print
+  )::view-transition-image-pair(.vt-print) {
+  overflow: hidden;
+  border-radius: 12px;
+}
+
+:root:active-view-transition-type(previous-print,next-print)
+  .vt-photos
+  .prints
+  button {
+  border-radius: 0;
+  outline: none;
+}
+:root:active-view-transition
+  .vt-photos
+  .prints
+  button:is(:hover, :focus-visible) {
+  outline: none;
+}

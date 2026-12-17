@@ -5,6 +5,9 @@
       "inputs": [
         "$TURBO_EXTENDS$",
         "$TURBO_ROOT$/README.md",
+        "$TURBO_ROOT$/apps/demo-payload/src/**",
+        "$TURBO_ROOT$/apps/demo-view-transitions/src/**",
+        "$TURBO_ROOT$/apps/demo-view-transitions/public/**",
         "$TURBO_ROOT$/apps/demo-tanstack-start/src/router.tsx",
         "$TURBO_ROOT$/docs/*.md",
         "$TURBO_ROOT$/docs/concepts/*.md",

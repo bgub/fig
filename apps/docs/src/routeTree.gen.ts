@@ -12,6 +12,8 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as GettingStartedRouteImport } from './routes/getting-started'
 import { Route as SectionSlugRouteImport } from './routes/$section.$slug'
+import { Route as ExamplesStreamingRouteImport } from './routes/examples.streaming'
+import { Route as ExamplesViewTransitionsRouteImport } from './routes/examples.view-transitions'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -28,35 +30,69 @@ const SectionSlugRoute = SectionSlugRouteImport.update({
   path: '/$section/$slug',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ExamplesStreamingRoute = ExamplesStreamingRouteImport.update({
+  id: '/examples/streaming',
+  path: '/examples/streaming',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ExamplesViewTransitionsRoute = ExamplesViewTransitionsRouteImport.update({
+  id: '/examples/view-transitions',
+  path: '/examples/view-transitions',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/getting-started': typeof GettingStartedRoute
   '/$section/$slug': typeof SectionSlugRoute
+  '/examples/streaming': typeof ExamplesStreamingRoute
+  '/examples/view-transitions': typeof ExamplesViewTransitionsRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/getting-started': typeof GettingStartedRoute
   '/$section/$slug': typeof SectionSlugRoute
+  '/examples/streaming': typeof ExamplesStreamingRoute
+  '/examples/view-transitions': typeof ExamplesViewTransitionsRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/getting-started': typeof GettingStartedRoute
   '/$section/$slug': typeof SectionSlugRoute
+  '/examples/streaming': typeof ExamplesStreamingRoute
+  '/examples/view-transitions': typeof ExamplesViewTransitionsRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/getting-started' | '/$section/$slug'
+  fullPaths:
+    | '/'
+    | '/getting-started'
+    | '/$section/$slug'
+    | '/examples/streaming'
+    | '/examples/view-transitions'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/getting-started' | '/$section/$slug'
-  id: '__root__' | '/' | '/getting-started' | '/$section/$slug'
+  to:
+    | '/'
+    | '/getting-started'
+    | '/$section/$slug'
+    | '/examples/streaming'
+    | '/examples/view-transitions'
+  id:
+    | '__root__'
+    | '/'
+    | '/getting-started'
+    | '/$section/$slug'
+    | '/examples/streaming'
+    | '/examples/view-transitions'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   GettingStartedRoute: typeof GettingStartedRoute
   SectionSlugRoute: typeof SectionSlugRoute
+  ExamplesStreamingRoute: typeof ExamplesStreamingRoute
+  ExamplesViewTransitionsRoute: typeof ExamplesViewTransitionsRoute
 }
 
 declare module '@tanstack/solid-router' {
@@ -82,6 +118,20 @@ declare module '@tanstack/solid-router' {
       preLoaderRoute: typeof SectionSlugRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/examples/streaming': {
+      id: '/examples/streaming'
+      path: '/examples/streaming'
+      fullPath: '/examples/streaming'
+      preLoaderRoute: typeof ExamplesStreamingRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/examples/view-transitions': {
+      id: '/examples/view-transitions'
+      path: '/examples/view-transitions'
+      fullPath: '/examples/view-transitions'
+      preLoaderRoute: typeof ExamplesViewTransitionsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -89,6 +139,8 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   GettingStartedRoute: GettingStartedRoute,
   SectionSlugRoute: SectionSlugRoute,
+  ExamplesStreamingRoute: ExamplesStreamingRoute,
+  ExamplesViewTransitionsRoute: ExamplesViewTransitionsRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

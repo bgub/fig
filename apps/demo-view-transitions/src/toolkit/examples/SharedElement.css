@@ -1,0 +1,72 @@
+@import "./motion.css";
+.vt-profiles .face {
+  background: url("/team.webp") 0 0/300% 200%;
+  width: 54px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+}
+.vt-profiles h2 {
+  margin-bottom: 18px;
+}
+.vt-profiles > div button {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  place-items: center start;
+  gap: 2px 14px;
+  padding: 12px 6px;
+  width: 100%;
+}
+.vt-profiles > div button:hover {
+  color: var(--link);
+}
+.vt-profiles small,
+.vt-profiles .bio span {
+  color: var(--subtle);
+}
+.vt-profiles > div button .face,
+.vt-profiles button svg {
+  grid-row: 1/3;
+}
+.vt-profiles button svg {
+  grid-column: 3;
+}
+.vt-profiles article {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  text-align: center;
+}
+.vt-profiles article .face {
+  width: 144px;
+  margin-bottom: 5px;
+}
+.vt-profiles article p {
+  max-width: 32ch;
+  margin: 12px 0;
+}
+/* Take the name around the growing portrait in either direction. */
+::view-transition-new(.vt-person-name) {
+  animation: var(--vt-enter);
+  translate: calc(sin(var(--vt-progress) * 180deg) * min(17vw, 86px)) 0;
+}
+.vt-profiles .bio {
+  display: grid;
+  justify-items: center;
+}
+
+.vt-profiles article button:hover .vt-btn {
+  background: var(--tint);
+}
+
+.vt-profiles article button:focus-visible {
+  outline: none;
+}
+.vt-profiles article button:focus-visible .vt-btn {
+  outline: 2px solid var(--link);
+  outline-offset: 3px;
+}
+
+::view-transition-new(.vt-profile-extra),
+::view-transition-old(.vt-profile-extra) {
+  opacity: clamp(0, 5 * var(--vt-progress) - 4, 1);
+}

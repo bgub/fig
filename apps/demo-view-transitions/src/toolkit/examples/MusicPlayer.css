@@ -1,0 +1,153 @@
+@import "./motion.css";
+.vt-player {
+  width: min(100%, 580px);
+  display: flex;
+  align-items: flex-end;
+  color: #fff;
+  min-height: 410px;
+  position: relative;
+}
+.vt-player .deck {
+  display: grid;
+  width: 100%;
+  align-items: center;
+  grid-template-columns: 62px 1fr 44px 32px;
+  grid-template-areas: "art title play expand" "seek seek seek seek";
+  gap: 8px 16px;
+  position: relative;
+  isolation: isolate;
+  padding: 15px 18px 9px;
+}
+.vt-player .sleeve {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+.vt-player .sleeve,
+::view-transition-group(deck) {
+  background: linear-gradient(155deg, #534c6d, #28263f 56%, #161528);
+  border-radius: 21px;
+  box-shadow: 0 18px 32px -14px #211f4859;
+}
+.vt-player .art {
+  grid-area: art;
+  aspect-ratio: 1;
+}
+.vt-player img {
+  display: block;
+  border-radius: 12%;
+  width: 100%;
+  height: 100%;
+}
+.vt-player .track {
+  justify-self: start;
+  grid-area: title;
+  line-height: 1.45;
+}
+.vt-player .track span {
+  color: #c3c0d6;
+  font-size: 0.95em;
+}
+.vt-player .play {
+  grid-area: play;
+  background: white;
+  color: #211f38;
+  border-radius: 50%;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  justify-self: center;
+}
+.vt-player .expand {
+  grid-area: expand;
+  font-size: 24px;
+  height: 36px;
+  border-radius: 9px;
+}
+.vt-player .expand:hover {
+  background: #ffffff1f;
+}
+.vt-player .scrub {
+  grid-area: seek;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: #e1e0ed;
+}
+.vt-player input {
+  width: 100%;
+  margin: 0;
+  accent-color: white;
+  cursor: pointer;
+  height: 12px;
+}
+.vt-player[data-full="yes"] .deck {
+  padding: 22px 6cqw;
+  grid-template-columns: 40% 1fr 32px;
+  grid-template-areas: "art title expand" "art words words" "play play play" "seek seek seek";
+  column-gap: 5cqw;
+  row-gap: 18px;
+  min-height: 410px;
+}
+.vt-player[data-full="yes"] h2 {
+  font-size: 1.7em;
+}
+.vt-player .lyrics {
+  grid-area: words;
+  font-weight: 550;
+  color: #b7adc9;
+  line-height: 1.6;
+  display: grid;
+  gap: 0.6em;
+}
+.vt-player [data-now="yes"] {
+  color: white;
+}
+@container (max-width:470px) {
+  .vt-player .deck {
+    grid-template-columns: 42px 1fr 44px 22px;
+    gap: 6px;
+    padding-inline: 10px;
+  }
+  .vt-player .track h2 {
+    font-size: 1.1em;
+  }
+  .vt-player[data-full="yes"] .deck {
+    grid-template-columns: 33% 1fr 24px;
+    grid-template-areas: "art title expand" "words words words" "play play play" "seek seek seek";
+    column-gap: 3cqw;
+    min-height: 410px;
+    row-gap: 12px;
+  }
+  .vt-player .lyrics {
+    font-size: 13px;
+    gap: 0.2em;
+  }
+  .vt-player[data-full="yes"] .art {
+    width: 100%;
+    justify-self: center;
+  }
+}
+::view-transition-group(deck) {
+  z-index: 0;
+}
+::view-transition-new(deck) {
+  display: none;
+}
+::view-transition-group(lyrics) {
+  z-index: 3;
+}
+::view-transition-new(lyrics),
+::view-transition-old(lyrics) {
+  opacity: clamp(0, 6 * var(--vt-progress) - 5, 1);
+  translate: none;
+  scale: 1;
+}
+
+::view-transition-group(scrub) {
+  z-index: 1;
+}
+
+.vt-player .expand span {
+  display: block;
+}

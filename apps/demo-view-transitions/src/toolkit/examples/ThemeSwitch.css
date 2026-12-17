@@ -1,0 +1,66 @@
+@import "./motion.css";
+.vt-reader {
+  display: grid;
+  background: var(--card);
+  border-radius: 14px;
+  grid-template-columns: 1fr auto;
+  grid-template-rows: auto auto;
+  --inset: clamp(16px, 4vw, 22px);
+  --card: #fffdf6;
+  --ink: #28261f;
+  --tint: color-mix(in srgb, var(--ink) 8%, var(--card));
+  --line: #ded9cb;
+}
+.vt-reader:has([data-night="yes"]) {
+  --card: #1c202a;
+  --ink: #f0ecdf;
+  --line: #404653;
+}
+.vt-reader article {
+  grid-area: 1 / 1 / 3 / 3;
+  display: grid;
+  grid-template-rows: subgrid;
+  padding: var(--inset);
+}
+.vt-reader strong {
+  align-self: center;
+}
+.vt-reader .vt-btn {
+  grid-area: 1 / 2;
+  width: calc(5.5em + 28px);
+  margin: calc(var(--inset) + 1px) calc(var(--inset) + 1px) 0 0;
+}
+.vt-reader .vt-btn:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -4px;
+}
+.vt-reader h2 {
+  font:
+    normal 2em/1.15 Georgia,
+    serif;
+  margin: 36px 0 14px;
+}
+.vt-reader p {
+  font:
+    1.12em/1.6 Georgia,
+    serif;
+  margin-bottom: 14px;
+}
+::view-transition-image-pair(.vt-reveal) {
+  mask:
+    url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'><rect width='100%25' height='100%25' rx='8'/></svg>")
+      var(--vt-button) no-repeat,
+    linear-gradient(black 0 0);
+  mask-composite: exclude;
+}
+::view-transition-old(.vt-reveal),
+::view-transition-new(.vt-reveal) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+::view-transition-new(.vt-reveal) {
+  clip-path: circle(
+    calc(var(--vt-radius) * var(--vt-progress)) at var(--vt-origin)
+  );
+  animation: var(--vt-enter);
+}

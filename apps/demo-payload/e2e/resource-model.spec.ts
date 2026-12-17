@@ -23,6 +23,10 @@ test("streams a serialized post as a data resource with progressive holes and is
     "data-fig-resource-demo",
     "ready",
   );
+  // Wire JSON inspector is visible by default; Fig DevTools stays accessible
+  // via the sidebar switcher tab.
+  await expect(page.locator("[data-wire-inspector]")).toBeVisible();
+  await page.locator('[data-inspector-tab="devtools"]').click();
   const devtools = page.locator(".fig-demo-devtools-pane .fig-devtools");
   await expect(devtools).toBeVisible();
 
@@ -258,7 +262,7 @@ test("keeps the shell height constant while every layer streams in", async ({
 }) => {
   const shellHeight = () =>
     page
-      .locator("main.app")
+      .locator(".app.frame-shell")
       .evaluate((element) => element.getBoundingClientRect().height);
 
   await page.goto("/", { waitUntil: "commit" });

@@ -1,0 +1,28 @@
+{
+  "name": "@bgub/fig-demo-view-transitions",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "dev": "portless",
+    "dev:app": "vite",
+    "preview": "vite preview",
+    "typecheck": "tsc -p tsconfig.json",
+    "test:e2e": "sh ../../scripts/free-port.sh 4192 && playwright test"
+  },
+  "portless": {
+    "name": "fig-demo-view-transitions",
+    "script": "dev:app"
+  },
+  "dependencies": {
+    "@bgub/fig": "workspace:*",
+    "@bgub/fig-dom": "workspace:*",
+    "@bgub/fig-refresh": "workspace:*"
+  },
+  "devDependencies": {
+    "@bgub/fig-vite": "workspace:*",
+    "@playwright/test": "catalog:",
+    "@types/node": "catalog:node24",
+    "vite": "catalog:"
+  }
+}

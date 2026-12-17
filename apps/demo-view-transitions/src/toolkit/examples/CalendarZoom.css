@@ -1,0 +1,180 @@
+@import "./motion.css";
+.vt-calendar {
+  padding: clamp(10px, 2vw, 22px);
+  align-self: start;
+}
+.vt-calendar .schedule {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-rows: 25px repeat(5, 76px);
+  background: var(--tint);
+  gap: 1px;
+  border: 1px solid var(--tint);
+  border-radius: 9px;
+  overflow: hidden;
+}
+.vt-calendar .schedule:not([data-scale="Month"]) {
+  grid-template-columns: 3em repeat(7, minmax(0, 1fr));
+  grid-template-rows: 25px repeat(8, 47px);
+}
+.vt-calendar .schedule[data-scale="Day"] {
+  grid-template-columns: 3em 1fr;
+}
+.vt-calendar small {
+  font-weight: 550;
+  font-size: clamp(9px, 2cqw, 12px);
+  text-align: center;
+  align-self: center;
+}
+.vt-calendar .date {
+  background: var(--card);
+  display: flex;
+  padding: 2px;
+  font-size: 12px;
+}
+.vt-calendar .date span {
+  align-self: start;
+  width: 21px;
+  line-height: 21px;
+  border-radius: 50%;
+}
+.vt-calendar [data-selected="yes"] span {
+  background: var(--link);
+  color: white;
+}
+.vt-calendar .date:hover {
+  background: color-mix(in srgb, var(--link) 6%, var(--card));
+}
+.vt-calendar .appointment {
+  z-index: 1;
+  position: relative;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+  font-size: clamp(10px, 1.72cqw, 12px);
+  padding-inline: 5px;
+  margin: 2px;
+  border-radius: 5px;
+  font-weight: 600;
+}
+.vt-calendar [data-scale="Month"] .appointment {
+  align-self: start;
+  line-height: 15px;
+}
+.vt-calendar .appointment:hover {
+  outline: 1px solid currentColor;
+  outline-offset: -1px;
+}
+.vt-calendar .tone-0,
+::view-transition-group(.vt-tone-0) {
+  background: #dce8ff;
+  color: #2454b4;
+}
+.vt-calendar .tone-1,
+::view-transition-group(.vt-tone-1) {
+  background: #ebddff;
+  color: #6b31ab;
+}
+.vt-calendar .tone-2,
+::view-transition-group(.vt-tone-2) {
+  background: #ffe6cb;
+  color: #984613;
+}
+@container (max-width:430px) {
+  .vt-calendar .schedule:not([data-scale="Month"]) {
+    grid-template-rows: 36px repeat(8, 47px);
+  }
+  .vt-calendar .appointment {
+    margin-inline: 0;
+  }
+}
+.vt-calendar .appointment span {
+  display: none;
+}
+@container (max-width:505px) {
+  .vt-calendar .schedule[data-scale="Week"] {
+    grid-template-columns: 4em repeat(3, minmax(0, 1fr));
+    grid-template-rows: repeat(7, 54px);
+  }
+  .vt-calendar [data-scale="Week"] .hour {
+    display: none;
+  }
+  .vt-calendar [data-scale="Week"] .weekday {
+    grid-area: var(--weekday) / 1 !important;
+    font-size: 11px;
+  }
+  .vt-calendar [data-scale="Week"] .date {
+    grid-area: var(--weekday) / 2 / auto / -1 !important;
+  }
+  .vt-calendar [data-scale="Week"] .appointment {
+    grid-area: var(--weekday) / var(--slot) !important;
+    white-space: normal;
+    font-size: clamp(10px, 3.25cqw, 13px);
+    overflow-wrap: anywhere;
+    line-height: 1.35;
+  }
+  .vt-calendar [data-scale="Day"] .appointment time {
+    position: static;
+    display: block;
+    translate: none;
+  }
+  .vt-calendar .appointment span {
+    display: block;
+    font-weight: 400;
+  }
+  .vt-calendar [data-scale="Month"] .appointment {
+    font-size: 0;
+    height: 7px;
+    width: 65%;
+    justify-self: center;
+    filter: saturate(1.8) brightness(0.93);
+  }
+}
+
+.vt-calendar .appointment time {
+  position: absolute;
+  left: 118px;
+  font-weight: 450;
+  top: 50%;
+  translate: 0 -50%;
+}
+/* Keep one label at native resolution. The tinted group animates the
+   bounds, cropping the more detailed snapshot in either direction. */
+::view-transition-group(.vt-event) {
+  animation-duration: var(--vt-time);
+  animation-timing-function: var(--vt-ease);
+  animation-fill-mode: both;
+  border-radius: 5px;
+  overflow: hidden;
+  z-index: 2;
+}
+::view-transition-old(.vt-event),
+::view-transition-new(.vt-event) {
+  height: 100%;
+  object-fit: none;
+  object-position: left center;
+  animation: none;
+  mix-blend-mode: normal;
+}
+:root:active-view-transition-type(zoom-in)::view-transition-old(.vt-event),
+:root:active-view-transition-type(zoom-out)::view-transition-new(.vt-event) {
+  display: none;
+}
+/* Only appointments outside the selected date range come and go. */
+::view-transition-old(.vt-outside) {
+  animation: var(--vt-exit);
+}
+::view-transition-new(.vt-outside) {
+  animation: var(--vt-enter);
+}
+::view-transition-old(.vt-outside),
+::view-transition-new(.vt-outside) {
+  scale: clamp(0, 6 * var(--vt-progress) - 5, 1);
+}
+
+@container (max-width: 360px) {
+  .vt-calendar .vt-bar h2 {
+    flex-basis: 100%;
+  }
+}

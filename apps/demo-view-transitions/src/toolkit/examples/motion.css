@@ -1,0 +1,233 @@
+@layer vt-base {
+  /* Override these variables to match the surrounding app. */
+  .vt-example {
+    --line: var(--border, #dfe1e7);
+    --card: var(--surface, white);
+    --ink: var(--foreground, #131418);
+    --subtle: var(--muted, #606571);
+    --tint: var(--soft, #f3f4f7);
+    --link: var(--accent, #274ce3);
+    color: var(--ink);
+    font: inherit;
+    width: min(100%, 460px);
+  }
+  .vt-example,
+  .vt-example * {
+    box-sizing: border-box;
+  }
+  .vt-example :is(h2, h3, p, ul) {
+    margin: 0;
+    padding: 0;
+  }
+  .vt-example h2 {
+    font-size: 1.25em;
+    letter-spacing: -0.025em;
+  }
+  .vt-example button {
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    background: none;
+    border: 0;
+    padding: 0;
+  }
+  .vt-example button:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
+  .vt-example .vt-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--card);
+    font-size: 0.9em;
+    font-weight: 550;
+    min-height: 36px;
+    padding: 6px 13px;
+  }
+  .vt-example .vt-btn:enabled:hover {
+    background: var(--tint);
+  }
+  .vt-example .vt-primary,
+  .vt-example .vt-primary:enabled:hover {
+    background: var(--ink);
+    color: var(--card);
+    border-color: transparent;
+  }
+  .vt-example .vt-primary:hover {
+    opacity: 0.88;
+  }
+  .vt-box {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 22px;
+  }
+  .vt-row,
+  .vt-lab .vt-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .vt-lab {
+    width: min(100%, 760px);
+    min-width: 0;
+    font-size: clamp(14px, 1.05vw, 16px);
+    container-type: inline-size;
+  }
+  .vt-lab h2 {
+    font-size: 1.26em;
+    font-weight: 680;
+  }
+  .vt-lab small {
+    font-size: 0.84em;
+    color: var(--subtle);
+  }
+  .vt-lab .vt-bar {
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 20px;
+  }
+  .vt-lab .vt-picker {
+    padding: 3px;
+    background: var(--tint);
+    display: inline-flex;
+    border-radius: 9px;
+    gap: 2px;
+  }
+  .vt-lab .vt-picker button {
+    min-height: 32px;
+    padding: 4px clamp(7px, 2cqw, 14px);
+    color: var(--subtle);
+    font-weight: 550;
+    font-size: 0.88em;
+    border-radius: 7px;
+  }
+  .vt-lab .vt-picker button:hover {
+    color: var(--ink);
+  }
+  .vt-lab .vt-picker [aria-pressed="true"] {
+    background: var(--card);
+    box-shadow: 0 1px 4px #141c311c;
+    color: var(--ink);
+  }
+  .vt-lab .vt-back {
+    color: var(--link);
+    font-weight: 550;
+    padding: 6px 0;
+  }
+  .vt-lab .vt-back:hover {
+    text-decoration: underline;
+  }
+  /* In Brave a reversed compositor animation can jump straight to frame zero.
+     Animate a number so the browser repaints the dependent styles together. */
+  @property --vt-progress {
+    syntax: "<number>";
+    inherits: false;
+    initial-value: 0;
+  }
+  @keyframes vt-progress {
+    from {
+      --vt-progress: 0;
+    }
+    to {
+      --vt-progress: 1;
+    }
+  }
+  :root {
+    --vt-time: 480ms;
+    --vt-enter: vt-progress var(--vt-time) var(--vt-ease) both;
+    --vt-exit: var(--vt-enter) reverse;
+    --vt-ease: cubic-bezier(0.4, 0, 0.6, 1);
+  }
+  :root:active-view-transition-type(slow) {
+    --vt-time: 1800ms;
+  }
+  :root:active-view-transition-type(back) {
+    --vt-side: -1;
+  }
+  ::view-transition {
+    pointer-events: none;
+  }
+  /* Keep crossfades and movement on the same reversible timeline. */
+  ::view-transition-new(.vt-swap),
+  ::view-transition-new(.vt-late),
+  ::view-transition-new(.vt-move),
+  ::view-transition-new(.vt-slide) {
+    animation: var(--vt-enter);
+    --vt-direction: 1;
+  }
+  ::view-transition-old(.vt-swap),
+  ::view-transition-old(.vt-late),
+  ::view-transition-old(.vt-move),
+  ::view-transition-old(.vt-slide) {
+    animation: var(--vt-exit);
+    --vt-direction: -1;
+  }
+  ::view-transition-new(.vt-move),
+  ::view-transition-old(.vt-move) {
+    opacity: var(--vt-progress);
+  }
+  ::view-transition-image-pair(.vt-slide) {
+    overflow: hidden;
+  }
+  ::view-transition-new(.vt-slide),
+  ::view-transition-old(.vt-slide) {
+    mix-blend-mode: normal;
+    translate: calc(
+        var(--vt-side, 1) * var(--vt-direction) * (1 - var(--vt-progress)) *
+          var(--vt-distance, 100%)
+      )
+      0;
+  }
+  ::view-transition-group(.vt-swap),
+  ::view-transition-group(.vt-move),
+  ::view-transition-group(.vt-carry) {
+    animation-duration: var(--vt-time);
+    animation-timing-function: var(--vt-ease);
+    animation-fill-mode: both;
+  }
+  /* Keep a single sharp snapshot of the moving object. */
+  ::view-transition-old(.vt-carry) {
+    display: none;
+  }
+  ::view-transition-new(.vt-carry) {
+    animation: none;
+    mix-blend-mode: normal;
+    height: 100%;
+  }
+  ::view-transition-group(.vt-carry) {
+    z-index: 2;
+  }
+
+  /* Preserve the snapshot aspect ratio while the window reshapes. */
+  ::view-transition-group(.vt-window) {
+    overflow: hidden;
+    border-radius: 13px;
+    background: var(--surface, white);
+    box-shadow: 0 8px 24px #1018281c;
+  }
+  ::view-transition-old(.vt-window),
+  ::view-transition-new(.vt-window) {
+    height: 100%;
+    object-fit: contain;
+    object-position: top left;
+  }
+
+  /* Replace unrelated content in two phases. Only one set of glyphs is
+     ever visible, including while scrubbing or reversing the timeline. */
+  ::view-transition-old(.vt-swap),
+  ::view-transition-new(.vt-swap) {
+    opacity: clamp(0, 2.5 * var(--vt-progress) - 1.25, 1);
+    mix-blend-mode: normal;
+  }
+  ::view-transition-old(.vt-late),
+  ::view-transition-new(.vt-late) {
+    opacity: clamp(0, 4 * var(--vt-progress) - 3, 1);
+    mix-blend-mode: normal;
+  }
+}

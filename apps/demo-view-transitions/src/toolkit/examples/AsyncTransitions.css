@@ -1,0 +1,82 @@
+@import "./motion.css";
+.vt-profile {
+  width: min(100%, 480px);
+  align-self: start;
+  position: relative;
+  padding: 22px;
+  isolation: isolate;
+}
+.vt-profile .photo {
+  background: url(/team.webp) 0 0 / 300% 200%;
+  width: 50px;
+  height: 50px;
+  border-radius: 50%;
+  flex: none;
+}
+.vt-profile[data-open="yes"] .photo {
+  width: 86px;
+  height: 86px;
+  border-radius: 18px;
+}
+.vt-profile .name {
+  margin-right: auto;
+  line-height: 1.55;
+}
+.vt-profile .sections {
+  margin-top: 22px;
+  display: grid;
+  gap: 16px;
+}
+.vt-profile .sections > div {
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.vt-profile .chunk {
+  margin-top: 6px;
+  min-height: 3em;
+  font-weight: 500;
+  line-height: 1.5;
+}
+.vt-profile [role="status"] {
+  display: block;
+  height: 1.5em;
+  background: var(--tint);
+  border-radius: 6px;
+  width: 90%;
+}
+.vt-profile .sections > div:nth-child(2) [role="status"] {
+  width: 65%;
+}
+.vt-profile .sections > div:nth-child(3) [role="status"] {
+  width: 80%;
+}
+@container (max-width:330px) {
+  .vt-profile .vt-row {
+    flex-wrap: wrap;
+  }
+  .vt-profile button,
+  .vt-profile .vt-btn {
+    width: 100%;
+  }
+}
+::view-transition-new(.vt-slow-chunk),
+::view-transition-old(.vt-slow-chunk),
+::view-transition-group(.vt-slow-chunk) {
+  animation-duration: 1800ms;
+}
+::view-transition-new(.vt-label) {
+  object-fit: none;
+  object-position: left center;
+}
+
+.vt-profile .sheet {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+::view-transition-group(profile-sheet) {
+  z-index: -1;
+}
+.vt-profile button:hover .vt-btn {
+  background: var(--tint);
+}

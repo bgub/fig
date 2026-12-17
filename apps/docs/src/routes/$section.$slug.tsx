@@ -1,5 +1,5 @@
 import { dataResource, readData } from "@bgub/fig";
-import { ensureRouteData, notFound } from "@bgub/fig-tanstack-router";
+import { Link, ensureRouteData, notFound } from "@bgub/fig-tanstack-router";
 import { createFileRoute } from "@tanstack/solid-router";
 import pages from "../generated/pages.json";
 import {
@@ -44,6 +44,19 @@ function Article() {
         <DocumentLinks page={page} />
       </div>
       <h1>{page.title}</h1>
+      {page.path === "/concepts/view-transitions" && (
+        <p class="example-link">
+          <Link to="/examples/view-transitions">
+            Try the interactive examples →
+          </Link>
+        </p>
+      )}
+      {(page.path === "/concepts/payload" ||
+        page.path === "/guides/payload") && (
+        <p class="example-link">
+          <Link to="/examples/streaming">Try the streaming demo →</Link>
+        </p>
+      )}
       <ArticleBody html={html} />
     </Layout>
   );

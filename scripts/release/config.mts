@@ -61,6 +61,7 @@ export function createFigRelease(cwd = process.cwd()) {
       "@bgub/fig-demo-ssr",
       "@bgub/fig-demo-tanstack-router",
       "@bgub/fig-demo-tanstack-start",
+      "@bgub/fig-demo-view-transitions",
       "@bgub/fig-devtools",
       "@bgub/fig-docs",
       "@bgub/fig-shadcn",

@@ -408,6 +408,31 @@ importers:
         specifier: 'catalog:'
         version: 8.2.6(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0)
 
+  apps/demo-view-transitions:
+    dependencies:
+      '@bgub/fig':
+        specifier: workspace:*
+        version: link:../../packages/fig
+      '@bgub/fig-dom':
+        specifier: workspace:*
+        version: link:../../packages/fig-dom
+      '@bgub/fig-refresh':
+        specifier: workspace:*
+        version: link:../../packages/fig-refresh
+    devDependencies:
+      '@bgub/fig-vite':
+        specifier: workspace:*
+        version: link:../../packages/fig-vite
+      '@playwright/test':
+        specifier: 'catalog:'
+        version: 1.62.1
+      '@types/node':
+        specifier: catalog:node24
+        version: 24.13.3
+      vite:
+        specifier: 'catalog:'
+        version: 8.2.6(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0)
+
   apps/docs:
     dependencies:
       '@bgub/fig':
@@ -416,6 +441,9 @@ importers:
       '@bgub/fig-dom':
         specifier: workspace:*
         version: link:../../packages/fig-dom
+      '@bgub/fig-server':
+        specifier: workspace:*
+        version: link:../../packages/fig-server
       '@bgub/fig-tanstack-router':
         specifier: workspace:*
         version: link:../../packages/fig-tanstack-router
@@ -432,6 +460,9 @@ importers:
         specifier: 'catalog:'
         version: 0.11.3
     devDependencies:
+      '@playwright/test':
+        specifier: 'catalog:'
+        version: 1.62.1
       '@types/node':
         specifier: catalog:node24
         version: 24.13.3

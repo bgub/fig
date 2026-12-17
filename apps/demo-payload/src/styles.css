@@ -1,0 +1,1078 @@
+.stream-demo {
+  color-scheme: light;
+  --bg: #fafaf7;
+  --ink: #1a1b1f;
+  --muted: #5b5d66;
+  --line: #d8d8d0;
+  --grid: rgba(26, 27, 31, 0.04);
+  /* One color per delivery layer, so the template reads at a glance. */
+  --shell: #7a7d87;
+  --payload: #2563eb;
+  --streamed: #c26a04;
+  --island: #047857;
+  --danger: #b42318;
+  --shell-tint: #ffffff;
+  --payload-tint: #f3f7ff;
+  --streamed-tint: #fdf8ee;
+  --island-tint: #effaf5;
+  --danger-tint: #fcf4f3;
+  /* Designed slot height: post and weather cards both fit comfortably inside
+     this height, and the dashboard pin derives from it, so every streaming
+     phase commits with zero layout shift. */
+  --slot-height: 456px;
+  margin: 0;
+  background-color: var(--bg);
+  /* Graph paper: the wireframe under the wireframe. */
+  background-image:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 24px 24px;
+  color: var(--ink);
+  font:
+    15px/1.55 ui-sans-serif,
+    system-ui,
+    -apple-system,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.stream-demo * {
+  box-sizing: border-box;
+}
+
+.fig-demo-devtools-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-height: calc(100dvh - var(--stream-top, 0px));
+}
+
+.fig-demo-app-pane {
+  min-width: 0;
+  padding: 36px 20px 64px;
+}
+
+.fig-demo-devtools-pane {
+  background: #111318;
+  border-left: 1px solid #222632;
+  color: #e2e8f0;
+  height: calc(100dvh - var(--stream-top, 0px));
+  min-height: 0;
+  min-width: 380px;
+  overflow: hidden;
+  position: sticky;
+  top: var(--stream-top, 0px);
+  width: min(490px, 40vw);
+}
+
+.app {
+  margin: 0 auto;
+  max-width: 980px;
+}
+
+/* --- Layer frames -------------------------------------------------------
+   Every delivery layer renders inside a labeled frame. Solid border = the
+   slot has content; dashed = the slot is still streaming. */
+
+.frame {
+  background: var(--layer-tint);
+  border: 1.5px solid var(--layer);
+  border-radius: 10px;
+  padding: 20px 20px 16px;
+  position: relative;
+}
+
+.frame > .tag {
+  background: var(--tag-bg, var(--bg));
+  border-radius: 3px;
+  color: var(--layer);
+  font:
+    600 10px/1 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  left: 14px;
+  letter-spacing: 0.12em;
+  padding: 2px 7px 3px;
+  position: absolute;
+  text-transform: uppercase;
+  top: -8px;
+  white-space: nowrap;
+}
+
+.frame-shell {
+  --layer: var(--shell);
+  --layer-tint: var(--shell-tint);
+}
+
+.frame-shell .frame {
+  --tag-bg: var(--shell-tint);
+}
+
+.frame-payload {
+  --layer: var(--payload);
+  --layer-tint: var(--payload-tint);
+}
+
+.frame-payload .frame {
+  --tag-bg: var(--payload-tint);
+}
+
+.frame-streamed {
+  --layer: var(--streamed);
+  --layer-tint: var(--streamed-tint);
+  margin-top: 16px;
+  min-height: 108px;
+  padding: 16px 14px 12px;
+}
+
+.frame-island {
+  --layer: var(--island);
+  --layer-tint: var(--island-tint);
+  display: block;
+  margin-top: 14px;
+  padding: 14px 12px 12px;
+}
+
+.frame-danger {
+  --layer: var(--danger);
+  --layer-tint: var(--danger-tint);
+}
+
+/* A slot whose content has not arrived yet: dashed outline + pulsing
+   skeleton lines, so streaming is visible as "the template filling in". */
+.slot-pending {
+  border-style: dashed;
+}
+
+.slot-pending .slot-note {
+  color: var(--muted);
+  font:
+    12px/1.3 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  margin: 0 0 12px;
+}
+
+.skeleton {
+  animation: slot-pulse 1.1s ease-in-out infinite alternate;
+  display: grid;
+  gap: 10px;
+}
+
+.skeleton > i {
+  background: currentColor;
+  border-radius: 3px;
+  display: block;
+  height: 10px;
+  opacity: 0.15;
+}
+
+.skeleton > i:nth-child(2) {
+  width: 82%;
+}
+.skeleton > i:nth-child(3) {
+  width: 58%;
+}
+
+@keyframes slot-pulse {
+  from {
+    opacity: 0.55;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* --- Shell chrome ------------------------------------------------------- */
+
+.title-row {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+
+.fig-demo-app-pane h1 {
+  font-size: 21px;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  margin: 0;
+}
+
+.fig-demo-app-pane h2 {
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  margin: 0;
+}
+
+.sim-badge {
+  background: #f2f2ec;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  font:
+    500 11px/1.2 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  padding: 4px 10px;
+  white-space: nowrap;
+}
+
+.muted {
+  color: var(--muted);
+  font-size: 13.5px;
+  margin: 4px 0 0;
+}
+
+.topic-line {
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 500;
+  margin: 6px 0 2px;
+}
+
+.weather-meta {
+  color: var(--muted);
+  font:
+    12px/1.4 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  margin: 6px 0 0;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin: 12px 0 0;
+}
+
+.legend span {
+  align-items: center;
+  color: var(--muted);
+  display: inline-flex;
+  font:
+    11px/1 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  gap: 6px;
+  letter-spacing: 0.05em;
+}
+
+.legend i {
+  border-radius: 2px;
+  display: inline-block;
+  height: 9px;
+  width: 9px;
+}
+
+.swatch-shell {
+  background: var(--shell);
+}
+.swatch-payload {
+  background: var(--payload);
+}
+.swatch-streamed {
+  background: var(--streamed);
+}
+.swatch-island {
+  background: var(--island);
+}
+
+/* --- Simulated arrival stages strip ------------------------------------- */
+
+.arrival-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.stage-pill {
+  align-items: center;
+  background: #f5f5f0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--muted);
+  display: inline-flex;
+  font:
+    500 11px/1 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  gap: 6px;
+  height: 24px;
+  padding: 0 9px;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.stage-dot {
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  display: inline-block;
+  height: 7px;
+  width: 7px;
+}
+
+.stage-pill[data-stage-status="ready"] .stage-dot {
+  background: currentColor;
+}
+
+.stage-shell[data-stage-status="ready"] {
+  background: #f2f3f5;
+  border-color: var(--shell);
+  color: var(--ink);
+}
+
+.stage-payload[data-stage-status="ready"] {
+  background: var(--payload-tint);
+  border-color: var(--payload);
+  color: var(--payload);
+}
+
+.stage-streamed[data-stage-status="ready"] {
+  background: var(--streamed-tint);
+  border-color: var(--streamed);
+  color: var(--streamed);
+}
+
+.stage-delay {
+  opacity: 0.78;
+}
+
+/* --- Controls & shell scratchpad ---------------------------------------- */
+
+.stream-controls {
+  align-items: center;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  justify-content: space-between;
+  margin-top: 14px;
+  padding-top: 14px;
+}
+
+.control-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.shell-note-field {
+  align-items: center;
+  display: flex;
+  flex: 1 1 250px;
+  gap: 8px;
+  max-width: 380px;
+}
+
+.shell-note-label {
+  color: var(--muted);
+  font:
+    600 11px/1 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.shell-note-input,
+.island-input {
+  background: #ffffff;
+  border: 1.5px solid var(--line);
+  border-radius: 6px;
+  color: var(--ink);
+  font:
+    13px/1.2 ui-sans-serif,
+    system-ui,
+    sans-serif;
+  min-width: 0;
+  padding: 6px 10px;
+  width: 100%;
+}
+
+.shell-note-input:focus-visible,
+.island-input:focus-visible,
+:where(.fig-demo-app-pane) button:focus-visible {
+  outline: 2px solid var(--payload);
+  outline-offset: 2px;
+}
+
+:where(.fig-demo-app-pane) button {
+  background: #ffffff;
+  border: 1.5px solid var(--line);
+  border-radius: 6px;
+  color: var(--ink);
+  cursor: pointer;
+  font:
+    500 12.5px/1 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  padding: 7px 11px;
+  transition: border-color 120ms ease;
+}
+
+:where(.fig-demo-app-pane) button:hover {
+  border-color: var(--ink);
+}
+
+:where(.fig-demo-app-pane) button.replay-button {
+  border-color: var(--payload);
+  color: var(--payload);
+}
+
+:where(.fig-demo-app-pane) button.replay-button:hover {
+  background: var(--payload-tint);
+}
+
+:where(.fig-demo-app-pane) button[data-refresh-state="pending"] {
+  border-style: dashed;
+  color: var(--muted);
+  cursor: progress;
+}
+
+.resource-shell {
+  position: relative;
+}
+
+.region-header {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-right: 138px;
+}
+
+.revision-pill {
+  background: rgba(37, 99, 235, 0.08);
+  border: 1px solid rgba(37, 99, 235, 0.25);
+  border-radius: 999px;
+  color: var(--payload);
+  font:
+    600 11px/1 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  padding: 3px 8px;
+  white-space: nowrap;
+}
+
+:where(.fig-demo-app-pane) button.refresh-button {
+  align-items: center;
+  background: var(--payload-tint);
+  border-color: var(--payload);
+  color: var(--payload);
+  display: inline-flex;
+  font-size: 11.5px;
+  gap: 5px;
+  height: 28px;
+  justify-content: center;
+  padding: 0 9px;
+  position: absolute;
+  right: 12px;
+  top: 12px;
+  z-index: 1;
+}
+
+:where(.fig-demo-app-pane) button.refresh-button:hover {
+  background: #ffffff;
+  border-color: var(--payload);
+}
+
+.refresh-button svg {
+  fill: none;
+  flex-shrink: 0;
+  height: 13px;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2;
+  width: 13px;
+}
+
+.refresh-button[data-refresh-state="pending"] svg {
+  animation: refresh-spin 0.8s linear infinite;
+}
+
+@keyframes refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* --- Layer content ------------------------------------------------------ */
+
+.dashboard-grid {
+  column-gap: 18px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  margin-top: 20px;
+}
+
+.payload-slot,
+.weather-slot {
+  min-height: var(--slot-height);
+}
+
+.payload-slot > .frame,
+.weather-slot > .frame {
+  height: 100%;
+}
+
+.dashboard-slot {
+  margin-top: 22px;
+  min-height: calc(var(--slot-height) + 150px);
+}
+
+ul.comments,
+ul.forecast-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+ul.comments li {
+  border-top: 1px solid rgba(194, 106, 4, 0.2);
+  display: flex;
+  font-size: 13.5px;
+  gap: 8px;
+  padding: 7px 2px;
+}
+
+ul.comments li:first-child {
+  border-top: 0;
+  padding-top: 2px;
+}
+
+.comment-author {
+  color: var(--streamed);
+  font:
+    600 12px/1.5 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  min-width: 34px;
+}
+
+.forecast-hole {
+  min-height: 112px;
+}
+
+ul.forecast-list li {
+  border-top: 1px solid rgba(194, 106, 4, 0.2);
+  display: grid;
+  font-size: 12.5px;
+  gap: 6px;
+  grid-template-columns: 32px 1fr auto;
+  padding: 5px 2px;
+}
+
+ul.forecast-list li:first-child {
+  border-top: 0;
+  padding-top: 1px;
+}
+
+.forecast-hour,
+.forecast-temp {
+  font:
+    600 12px/1.4 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
+
+.forecast-cond {
+  color: var(--muted);
+}
+
+/* --- Client islands ----------------------------------------------------- */
+
+.island-actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+:where(.fig-demo-app-pane) button.island-button {
+  background: rgba(4, 120, 87, 0.08);
+  border-color: rgba(4, 120, 87, 0.35);
+  color: var(--island);
+  font-weight: 650;
+  padding: 5px 10px;
+}
+
+:where(.fig-demo-app-pane) button.island-button:hover {
+  background: rgba(4, 120, 87, 0.16);
+  border-color: var(--island);
+}
+
+:where(.fig-demo-app-pane) button.island-toggle {
+  background: #ffffff;
+  border-color: rgba(4, 120, 87, 0.35);
+  color: var(--island);
+  font-size: 11.5px;
+  padding: 5px 9px;
+}
+
+:where(.fig-demo-app-pane) button.island-toggle[data-pinned="true"] {
+  background: var(--island);
+  border-color: var(--island);
+  color: #ffffff;
+}
+
+.island-input {
+  border-color: rgba(4, 120, 87, 0.3);
+}
+
+.weather-island-row {
+  align-items: center;
+  display: flex;
+  gap: 10px;
+  justify-content: space-between;
+}
+
+.weather-converted {
+  color: var(--island);
+  font:
+    700 20px/1 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
+
+.island-hint {
+  color: #166534;
+  font-size: 12px;
+  margin: 8px 0 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton,
+  .refresh-button[data-refresh-state="pending"] svg {
+    animation: none;
+  }
+}
+
+/* --- Bidirectional correlation highlight from Wire JSON inspector ------- */
+
+body[data-wire-highlight="dashboard"] [data-dashboard-render],
+body[data-wire-highlight="post"] [data-resource-seed],
+body[data-wire-highlight="weather"] [data-weather-reading] {
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.34);
+}
+
+body[data-wire-highlight="comments"] [data-resource-comments],
+body[data-wire-highlight="forecast"] [data-weather-forecast] {
+  box-shadow: 0 0 0 3px rgba(194, 106, 4, 0.38);
+}
+
+/* --- Quiet Payload JSON inspector & DevTools switch --------------------- */
+
+.inspector-sidebar {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.inspector-topbar {
+  align-items: center;
+  border-bottom: 1px solid #202430;
+  display: flex;
+  flex-shrink: 0;
+  justify-content: space-between;
+  padding: 12px 16px;
+}
+
+.inspector-brand {
+  align-items: baseline;
+  display: flex;
+  gap: 8px;
+}
+
+.inspector-title {
+  color: #f1f5f9;
+  font:
+    600 13px/1 ui-sans-serif,
+    system-ui,
+    sans-serif;
+  letter-spacing: -0.01em;
+}
+
+.inspector-codec {
+  color: #6b768d;
+  font:
+    500 11px/1 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
+
+.inspector-switch {
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  color: #8b95aa;
+  cursor: pointer;
+  font:
+    500 12px/1 ui-sans-serif,
+    system-ui,
+    sans-serif;
+  padding: 5px 8px;
+}
+
+.inspector-switch:hover {
+  background: #1a1f2b;
+  color: #e2e8f0;
+}
+
+.inspector-body,
+.inspector-devtools-host {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.inspector-body[hidden],
+.inspector-devtools-host[hidden] {
+  display: none;
+}
+
+.inspector-devtools-host .fig-devtools {
+  height: 100%;
+}
+
+.wire-inspector {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+/* --- Zone 1: quiet chronological arrival list --------------------------- */
+
+.wire-list-pane {
+  border-bottom: 1px solid #202430;
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  max-height: 36%;
+  min-height: 132px;
+}
+
+.wire-list-header {
+  align-items: center;
+  display: flex;
+  flex-shrink: 0;
+  justify-content: space-between;
+  padding: 10px 16px 6px;
+}
+
+.wire-section-label {
+  color: #6b768d;
+  font:
+    500 11px/1 ui-sans-serif,
+    system-ui,
+    sans-serif;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.wire-list-count {
+  color: #5b6478;
+  font:
+    500 11px/1 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
+
+.wire-follow-btn {
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  color: #93c5fd;
+  cursor: pointer;
+  font:
+    500 11px/1 ui-sans-serif,
+    system-ui,
+    sans-serif;
+  padding: 3px 6px;
+}
+
+.wire-follow-btn:hover {
+  background: rgba(147, 197, 253, 0.12);
+}
+
+.wire-arrival-list {
+  flex: 1 1 auto;
+  list-style: none;
+  margin: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0 8px 8px;
+}
+
+.wire-row {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  color: #9aa4b8;
+  cursor: pointer;
+  display: flex;
+  font:
+    500 13px/1.2 ui-sans-serif,
+    system-ui,
+    sans-serif;
+  gap: 9px;
+  padding: 7px 10px;
+  text-align: left;
+  width: 100%;
+}
+
+.wire-row:hover {
+  background: #171b24;
+  color: #e2e8f0;
+}
+
+.wire-row.is-selected {
+  background: #1c2230;
+  color: #f8fafc;
+}
+
+.wire-dot {
+  border-radius: 50%;
+  flex-shrink: 0;
+  height: 6px;
+  width: 6px;
+}
+
+.wire-dot.dot-root {
+  background: #60a5fa;
+}
+
+.wire-dot.dot-hole {
+  background: #f59e0b;
+}
+
+.wire-dot.dot-error {
+  background: #f87171;
+}
+
+.wire-row-label {
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wire-row-context {
+  color: #6b768d;
+  font:
+    400 11.5px/1 ui-sans-serif,
+    system-ui,
+    sans-serif;
+}
+
+.wire-row-context.is-error {
+  color: #fca5a5;
+}
+
+.wire-row-time {
+  color: #647087;
+  font:
+    400 11.5px/1 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.wire-row.is-selected .wire-row-time {
+  color: #94a3b8;
+}
+
+/* --- Zone 2: single readable JSON code area ----------------------------- */
+
+.wire-viewer-pane {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.wire-viewer-bar {
+  align-items: center;
+  border-bottom: 1px solid #1b1f2a;
+  display: flex;
+  flex-shrink: 0;
+  gap: 10px;
+  justify-content: space-between;
+  padding: 9px 16px;
+}
+
+.wire-viewer-meta {
+  align-items: baseline;
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wire-viewer-name {
+  color: #f1f5f9;
+  flex-shrink: 0;
+  font:
+    600 12.5px/1 ui-sans-serif,
+    system-ui,
+    sans-serif;
+}
+
+.wire-viewer-sub {
+  color: #6b768d;
+  font:
+    400 11px/1 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wire-viewer-actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 4px;
+}
+
+.wire-ghost-btn {
+  background: transparent;
+  border: 0;
+  border-radius: 4px;
+  color: #7e889e;
+  cursor: pointer;
+  font:
+    500 11.5px/1 ui-sans-serif,
+    system-ui,
+    sans-serif;
+  padding: 4px 7px;
+}
+
+.wire-ghost-btn:hover:not(:disabled) {
+  background: #1b202c;
+  color: #e2e8f0;
+}
+
+.wire-ghost-btn.is-active {
+  background: #1f2738;
+  color: #e2e8f0;
+}
+
+.wire-ghost-btn:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+.wire-code {
+  color: #cbd5e1;
+  flex: 1 1 auto;
+  font:
+    12px/1.6 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  margin: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 16px 24px;
+  tab-size: 2;
+  white-space: pre;
+}
+
+.wire-code.is-raw {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.wire-empty,
+.wire-error-view {
+  color: #748096;
+  font:
+    12.5px/1.5 ui-sans-serif,
+    system-ui,
+    sans-serif;
+  margin: 0;
+  padding: 14px 16px;
+}
+
+.wire-error-view {
+  color: #fca5a5;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Restrained JSON syntax palette */
+.wire-code .tok-punct {
+  color: #64748b;
+}
+
+.wire-code .tok-key {
+  color: #93c5fd;
+}
+
+.wire-code .tok-str {
+  color: #86efac;
+}
+
+.wire-code .tok-tag {
+  color: #fcd34d;
+}
+
+.wire-code .tok-num {
+  color: #fdba74;
+}
+
+.wire-code .tok-lit {
+  color: #c4b5fd;
+}
+
+@media (max-width: 960px) {
+  .dashboard-grid {
+    grid-template-columns: 1fr;
+    row-gap: 18px;
+  }
+
+  .fig-demo-devtools-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .fig-demo-devtools-pane {
+    border-left: 0;
+    border-top: 1px solid #222632;
+    height: min(600px, 78vh);
+    min-width: 0;
+    position: static;
+    width: auto;
+  }
+
+  .wire-list-pane {
+    max-height: 38%;
+  }
+}

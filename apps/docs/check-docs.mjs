@@ -117,6 +117,48 @@ for (const { path: route, markdownPath: path } of pages) {
     if (url.origin === origin) links.push(url);
   }
 }
+const examples = "/examples/view-transitions";
+assert.ok(htmlPages.get("/index.md").includes('href="' + examples + '"'));
+assert.match(
+  htmlPages.get("/concepts/view-transitions.md"),
+  /Try the interactive examples/,
+);
+const grid = await read(examples, "text/html");
+assert.match(grid, /<h1>Grid to list<\/h1>/);
+assert.match(grid, /class="vt-example vt-team"/);
+const board = await read(examples + "?demo=kanban-board", "text/html");
+assert.match(board, /<h1>Kanban board<\/h1>/);
+assert.match(board, /Polish icons/);
+
+const streaming = "/examples/streaming";
+assert.ok(htmlPages.get("/index.md").includes('href="' + streaming + '"'));
+assert.match(htmlPages.get("/guides/payload.md"), /Try the streaming demo/);
+const demo = await read(streaming, "text/html");
+assert.match(demo, /<h1>Streaming<\/h1>/);
+assert.doesNotMatch(demo, /fig-streaming\.test/);
+await Promise.all(
+  [
+    ["dashboard-payload", "data-dashboard-render"],
+    ["resource-payload?seed=1", "data-resource-comments"],
+    ["weather-payload", "data-weather-forecast"],
+  ].map(async ([path, marker]) => {
+    const payload = await read(streaming + "/" + path, "text/x-fig-payload");
+    const rows = payload
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.ok(
+      rows.some((row) => row.tag === "model" && row.id === 0),
+      path,
+    );
+    assert.ok(
+      rows.some(
+        (row) => row.tag === "model" && JSON.stringify(row).includes(marker),
+      ),
+      path,
+    );
+  }),
+);
 for (const url of links) {
   const html = htmlPages.get(url.pathname);
   assert.ok(html, url.href);

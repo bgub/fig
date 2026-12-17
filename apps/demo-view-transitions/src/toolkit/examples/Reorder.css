@@ -1,0 +1,33 @@
+@import "./motion.css";
+.vt-queue ol {
+  list-style: none;
+  padding: 0;
+  margin: 18px 0 0;
+}
+.vt-queue .vt-row {
+  gap: 4px;
+}
+.vt-queue li {
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  background: var(--card);
+}
+.vt-queue li strong {
+  margin-right: auto;
+  font-weight: 530;
+}
+.vt-queue li button {
+  padding: 8px;
+  display: grid;
+  border-radius: 6px;
+}
+.vt-queue li button:enabled:hover {
+  background: var(--tint);
+}
+
+.vt-queue li strong {
+  white-space: nowrap;
+}
+::view-transition-group(.vt-track) {
+  transform-origin: left center;
+}

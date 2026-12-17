@@ -1,0 +1,39 @@
+@import "./motion.css";
+.vt-dance {
+  text-align: center;
+  width: min(100%, 660px);
+}
+.vt-dance .vt-picker {
+  background: var(--tint);
+  border: 1px solid var(--line);
+  margin-bottom: 22px;
+}
+.vt-dance .stage {
+  position: relative;
+  aspect-ratio: 100/56;
+}
+.vt-dance img {
+  position: absolute;
+  aspect-ratio: 1;
+  border: clamp(2px, 0.55cqw, 5px) solid var(--card);
+  border-radius: 1.6cqw;
+  box-shadow: 0 5px 20px #16234e24;
+}
+::view-transition-group(pose-0) {
+  z-index: 3;
+}
+::view-transition-group(pose-1) {
+  z-index: 4;
+}
+::view-transition-group(pose-2) {
+  z-index: 5;
+}
+::view-transition-group(pose-3) {
+  z-index: 6;
+}
+::view-transition-group(pose-4) {
+  z-index: 7;
+}
+::view-transition-group(pose-5) {
+  z-index: 8;
+}

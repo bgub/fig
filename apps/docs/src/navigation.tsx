@@ -119,11 +119,19 @@ function FigCnLink({ class: className }: { class?: string }) {
   );
 }
 
-function Libraries({ library }: { library: string }) {
+function HeaderMenu({
+  label,
+  active,
+  children,
+}: {
+  label: string;
+  active: boolean;
+  children: FigNode;
+}) {
   return (
-    <details class="libraries" bind={dismissMenu}>
-      <summary class={library === "Fig" ? "" : "selected"}>
-        Libraries
+    <details class="nav-popover" bind={dismissMenu}>
+      <summary class={active ? "selected" : ""}>
+        {label}
         <svg
           aria-hidden="true"
           width="15"
@@ -136,23 +144,51 @@ function Libraries({ library }: { library: string }) {
           <path d="m3 6 5 5 5-5" />
         </svg>
       </summary>
-      <nav aria-label="Libraries">
-        {libraries.map((page) => (
-          <div
-            key={page.file}
-            class={library === page.library ? "selected" : ""}
-          >
-            <PageLink page={page}>
-              {page.title}
-              {library === page.library && (
-                <span aria-label="Current library">✓</span>
-              )}
-            </PageLink>
-          </div>
-        ))}
-        <FigCnLink />
-      </nav>
+      <nav aria-label={label}>{children}</nav>
     </details>
+  );
+}
+
+function Libraries({ library }: { library: string }) {
+  return (
+    <HeaderMenu label="Libraries" active={library !== "Fig"}>
+      {libraries.map((page) => (
+        <div key={page.file} class={library === page.library ? "selected" : ""}>
+          <PageLink page={page}>
+            {page.title}
+            {library === page.library && (
+              <span aria-label="Current library">✓</span>
+            )}
+          </PageLink>
+        </div>
+      ))}
+      <FigCnLink />
+    </HeaderMenu>
+  );
+}
+
+const examples = [
+  { path: "/examples/view-transitions", title: "View Transitions" },
+  { path: "/examples/streaming", title: "Streaming" },
+] as const;
+
+function Examples({ path }: { path: string }) {
+  return (
+    <HeaderMenu
+      label="Examples"
+      active={examples.some((example) => example.path === path)}
+    >
+      {examples.map((example) => (
+        <div key={example.path} class={path === example.path ? "selected" : ""}>
+          <Link to={example.path}>
+            {example.title}
+            {path === example.path && (
+              <span aria-label="Current example">✓</span>
+            )}
+          </Link>
+        </div>
+      ))}
+    </HeaderMenu>
   );
 }
 
@@ -170,6 +206,10 @@ function shortcuts(el: HTMLElement, signal: AbortSignal): undefined {
         !e.metaKey &&
         !e.ctrlKey &&
         !e.altKey &&
+        !(
+          e.target instanceof Element &&
+          e.target.closest("input, textarea, [contenteditable]")
+        ) &&
         !document.querySelector("dialog[open]")
       ) {
         e.preventDefault();
@@ -179,7 +219,7 @@ function shortcuts(el: HTMLElement, signal: AbortSignal): undefined {
     { signal },
   );
 }
-function Modal({
+export function Modal({
   id,
   label,
   children,
@@ -190,6 +230,7 @@ function Modal({
 }) {
   return (
     <dialog
+      class="docs-modal"
       closedby="any"
       id={id}
       aria-label={label}
@@ -240,6 +281,17 @@ function Search() {
     }
     return matches;
   });
+  if (term) {
+    for (const { path, title } of examples) {
+      if ((title.toLowerCase() + " examples").includes(term)) {
+        results.unshift(
+          <Link key={path} to={path}>
+            {title} <small>Interactive examples</small>
+          </Link>,
+        );
+      }
+    }
+  }
   return (
     <Modal label="Search documentation" id="search">
       <input
@@ -268,6 +320,7 @@ function Search() {
 
 export function Header() {
   const path = useLocation({ select: (location) => location.pathname });
+  const inExamples = path.startsWith("/examples/");
   const library = pages.find((p) => p.path === path)?.library ?? "Fig";
   return (
     <>
@@ -276,7 +329,13 @@ export function Header() {
           <button
             class="menu"
             aria-label="Open navigation"
-            mix={on("click", () => show("menu"))}
+            mix={on("click", () =>
+              show(
+                path === "/examples/view-transitions"
+                  ? "transition-menu"
+                  : "menu",
+              ),
+            )}
           >
             <svg
               width="22"
@@ -288,11 +347,17 @@ export function Header() {
               <path d="M2 5h20M2 12h20M2 19h20" />
             </svg>
           </button>
-          <Link to="/" class={library === "Fig" ? "brand selected" : "brand"}>
+          <Link
+            to="/"
+            class={
+              !inExamples && library === "Fig" ? "brand selected" : "brand"
+            }
+          >
             <img src="/fig.png" width="38" height="38" alt="" />
             Fig
           </Link>
           <Libraries library={library} />
+          <Examples path={path} />
           <button
             class="find"
             aria-label="Search documentation"
@@ -385,7 +450,7 @@ export function Layout({ page, children }: { page: Page; children: FigNode }) {
   const next = local[index + 1];
   return (
     <div class="layout">
-      <aside key={library}>
+      <aside class="docs-sidebar" key={library}>
         <Navigation library={library} />
       </aside>
       <main id="content" tabindex={-1} key={page.file}>
