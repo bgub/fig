@@ -1010,6 +1010,11 @@ export function createRenderer<Container, Instance, TextInstance>(
   // be garbage-collected alongside the container WeakMap.
   const mountedRoots = __DEV__ ? new Set<WeakRef<R>>() : null;
   const mountedRootRefs = __DEV__ ? new WeakMap<R, WeakRef<R>>() : null;
+  const mountedRootRegistry = __DEV__
+    ? new FinalizationRegistry<WeakRef<R>>((ref) => {
+        mountedRoots!.delete(ref);
+      })
+    : null;
   const crashedRoots = __DEV__ ? new WeakSet<R>() : null;
   const refreshResetErrorBoundaries = __DEV__ ? new WeakMap<R, Set<F>>() : null;
   let renderingRefreshedFiber = false;
@@ -1157,6 +1162,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       const ref = new WeakRef(root);
       mountedRoots!.add(ref);
       mountedRootRefs!.set(root, ref);
+      mountedRootRegistry!.register(root, ref, root);
     }
 
     if (hydrating) {
@@ -1281,6 +1287,7 @@ export function createRenderer<Container, Instance, TextInstance>(
           if (ref !== undefined) {
             mountedRoots!.delete(ref);
             mountedRootRefs!.delete(root);
+            mountedRootRegistry!.unregister(root);
           }
           crashedRoots!.delete(root);
           refreshResetErrorBoundaries!.delete(root);

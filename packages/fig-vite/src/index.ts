@@ -84,21 +84,8 @@ export function figRefresh(options: FigRefreshOptions = {}): FigRefreshPlugin {
     apply: "serve",
     enforce: "pre",
     name: "fig:refresh",
-    resolveId(id, importer) {
-      if (id === VIRTUAL_ID) return RESOLVED_VIRTUAL_ID;
-      // Respect Vite aliases / app-graph resolution for @bgub/fig-refresh when
-      // available so aliased monorepo setups don't split runtime state, falling
-      // back to @bgub/fig-vite's own resolved copy under strict node_modules.
-      if (
-        id === REFRESH_RUNTIME_IMPORT &&
-        importer === RESOLVED_VIRTUAL_ID &&
-        typeof this.resolve === "function"
-      ) {
-        return this.resolve("@bgub/fig-refresh", undefined, {
-          skipSelf: true,
-        }).then((resolved) => resolved ?? null);
-      }
-      return null;
+    resolveId(id) {
+      return id === VIRTUAL_ID ? RESOLVED_VIRTUAL_ID : null;
     },
     load(id) {
       return id === RESOLVED_VIRTUAL_ID ? virtualModuleCode() : null;

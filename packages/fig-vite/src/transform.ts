@@ -144,23 +144,16 @@ function collectTopLevelFunctions(
   for (const statement of programPath.get("body")) {
     if (statement.isExportDefaultDeclaration()) {
       const declaration = statement.get("declaration");
-      const anonymousInit = anonymousDefaultInit(declaration);
-      if (anonymousInit !== null) {
-        if (looksLikeAnonymousComponent(declaration)) {
+      if (declaration.isFunctionDeclaration()) {
+        if (declaration.node.id != null) {
+          recordFunction(declaration.node.id.name, declaration);
+        } else if (looksLikeAnonymousComponent(declaration)) {
+          // Name the declaration in place to preserve function hoisting under
+          // circular imports.
           const id = programPath.scope.generateUidIdentifier("figDefault");
-          const [varDecl] = statement.replaceWithMultiple([
-            t.variableDeclaration("const", [
-              t.variableDeclarator(id, anonymousInit),
-            ]),
-            t.exportDefaultDeclaration(t.identifier(id.name)),
-          ]);
-          const initPath = (
-            varDecl as NodePath<babel.types.VariableDeclaration>
-          )
-            .get("declarations")[0]
-            .get("init") as NodePath;
+          declaration.node.id = id;
           functions.set(id.name, {
-            fnPath: initPath,
+            fnPath: declaration,
             kind: "component",
             name: id.name,
             registrationName: "default",
@@ -168,8 +161,28 @@ function collectTopLevelFunctions(
         }
         continue;
       }
-      if (declaration.isFunctionDeclaration() && declaration.node.id != null) {
-        recordFunction(declaration.node.id.name, declaration);
+      if (
+        (declaration.isArrowFunctionExpression() ||
+          (declaration.isFunctionExpression() &&
+            declaration.node.id == null)) &&
+        looksLikeAnonymousComponent(declaration)
+      ) {
+        const id = programPath.scope.generateUidIdentifier("figDefault");
+        const [varDecl] = statement.replaceWithMultiple([
+          t.variableDeclaration("const", [
+            t.variableDeclarator(id, declaration.node),
+          ]),
+          t.exportDefaultDeclaration(t.identifier(id.name)),
+        ]);
+        const initPath = (varDecl as NodePath<babel.types.VariableDeclaration>)
+          .get("declarations")[0]
+          .get("init") as NodePath;
+        functions.set(id.name, {
+          fnPath: initPath,
+          kind: "component",
+          name: id.name,
+          registrationName: "default",
+        });
       }
       continue;
     }
@@ -194,25 +207,6 @@ function collectTopLevelFunctions(
   }
 
   return functions;
-}
-
-function anonymousDefaultInit(
-  path: NodePath,
-): babel.types.ArrowFunctionExpression | babel.types.FunctionExpression | null {
-  if (path.isArrowFunctionExpression()) return path.node;
-  if (path.isFunctionExpression()) {
-    return path.node.id == null ? path.node : null;
-  }
-  if (path.isFunctionDeclaration() && path.node.id == null) {
-    return t.functionExpression(
-      null,
-      path.node.params,
-      path.node.body,
-      path.node.generator,
-      path.node.async,
-    );
-  }
-  return null;
 }
 
 function looksLikeAnonymousComponent(fnPath: NodePath): boolean {

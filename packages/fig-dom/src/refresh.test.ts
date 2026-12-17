@@ -330,18 +330,21 @@ describe("@bgub/fig-dom fast refresh", () => {
     expect(container.textContent).toBe("v2:extra:ready");
   });
 
-  it("preserves Suspense fallback state when a suspended primary refreshes and updates fallback in place", () => {
+  it("preserves Suspense fallback state when a suspended primary refreshes and renders updated primary on resume", async () => {
     let bumpFallback: (next: number) => void = () => undefined;
     let suspendNow = false;
-    const neverResolves = new Promise<string>(() => undefined);
+    let resolvePending!: (value: string) => void;
+    const pending = new Promise<string>((resolve) => {
+      resolvePending = resolve;
+    });
 
     function PrimaryV1(): FigNode {
-      if (suspendNow) readPromise(neverResolves);
-      return createElement("div", null, "primary-v1");
+      const suffix = suspendNow ? `:${readPromise(pending)}` : "";
+      return createElement("div", null, `primary-v1${suffix}`);
     }
     function PrimaryV2(): FigNode {
-      if (suspendNow) readPromise(neverResolves);
-      return createElement("div", null, "primary-v2");
+      const suffix = suspendNow ? `:${readPromise(pending)}` : "";
+      return createElement("div", null, `primary-v2${suffix}`);
     }
     function FallbackV1(): FigNode {
       const [n, setN] = useState(0);
@@ -391,6 +394,13 @@ describe("@bgub/fig-dom fast refresh", () => {
     // Refreshing the visible fallback updates it in place with state preserved.
     refreshUpdated(fallbackFamily, FallbackV2);
     expect(container.textContent).toBe("primary-v1fb-v2:7");
+
+    // Once the suspended promise resolves, the resumed primary renders v2.
+    await act(async () => {
+      resolvePending("done");
+      await pending;
+    });
+    expect(container.textContent).toBe("primary-v2:done");
   });
 
   it("resets tripped ErrorBoundary instances on the next refresh", () => {

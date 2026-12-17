@@ -190,47 +190,6 @@ describe("@bgub/fig-vite plugin", () => {
     expect(code).toContain("injectRenderer(domRefreshAdapter)");
   });
 
-  it("delegates the virtual runtime import to Vite resolution when aliased", async () => {
-    const [, plugin] = fig();
-    const resolveId = requireFunction(plugin.resolveId);
-    const virtualId = resolveId.call(
-      {} as never,
-      "virtual:fig-refresh",
-      undefined,
-      {} as never,
-    );
-    const code = requireFunction(plugin.load).call(
-      {} as never,
-      virtualId as string,
-    ) as string;
-    const match = code.match(/from "(\/@fs\/[^"]+)"/);
-    expect(match).not.toBeNull();
-    const runtimeImport = match![1]!;
-
-    const aliased = await resolveId.call(
-      {
-        resolve: async (source: string) =>
-          source === "@bgub/fig-refresh"
-            ? { id: "/workspace/packages/fig-refresh/src/index.ts" }
-            : null,
-      } as never,
-      runtimeImport,
-      virtualId as string,
-      {} as never,
-    );
-    expect(aliased).toEqual({
-      id: "/workspace/packages/fig-refresh/src/index.ts",
-    });
-
-    const fallback = await resolveId.call(
-      { resolve: async () => null } as never,
-      runtimeImport,
-      virtualId as string,
-      {} as never,
-    );
-    expect(fallback).toBeNull();
-  });
-
   it("skips refresh transforms during SSR evaluation", async () => {
     const plugin = figRefresh();
     const transform = requireFunction(plugin.transform).bind({

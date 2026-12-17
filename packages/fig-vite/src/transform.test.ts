@@ -54,6 +54,8 @@ export default () => {
 }`;
     const fnOut = await transformModule(fnSource, "/app/Layout.tsx");
     expect(fnOut).not.toBeNull();
+    // Preserves function hoisting by naming the declaration in place.
+    expect(fnOut!.code).toMatch(/export default function _figDefault\d*\(\)/);
     expect(fnOut!.code).toContain('"/app/Layout.tsx#default"');
     expect(fnOut!.code).toContain('__figBoundary(nextModule, ["default"])');
 
