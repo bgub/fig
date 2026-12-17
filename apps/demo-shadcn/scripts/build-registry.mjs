@@ -8,7 +8,7 @@ import {
 import { basename, extname, join, posix } from "node:path";
 import { parseSync } from "vite";
 
-const homepage = "https://fig-cn.bgub.dev";
+const site = "https://fig.bgub.dev";
 const src = join(import.meta.dirname, "../src");
 const ui = "components/ui";
 const headless = JSON.parse(
@@ -77,7 +77,7 @@ function codeItem(path, type, baseUrl) {
   };
 }
 
-export function buildRegistry(output, url = homepage + "/r") {
+export function buildRegistry(output, url = site + "/r") {
   const baseUrl = new URL(url.replace(/\/+$/, "") + "/");
   const items = [...sources].map(([path, type]) =>
     codeItem(path, type, baseUrl),
@@ -127,7 +127,7 @@ export function buildRegistry(output, url = homepage + "/r") {
   write("registry", {
     $schema: "https://ui.shadcn.com/schema/registry.json",
     name: "fig-cn",
-    homepage,
+    homepage: site + "/components",
     items: catalog,
   });
 }

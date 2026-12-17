@@ -1,6 +1,6 @@
 # fig-cn
 
-[Browse the registry](https://fig-cn.bgub.dev/r/registry.json) for Fig components
+[Browse the registry](https://fig.bgub.dev/r/registry.json) for Fig components
 built on `@bgub/fig-headless` and Tailwind CSS v4.
 
 Use a Fig TypeScript app with `jsxImportSource` set to `@bgub/fig-dom` and
@@ -32,7 +32,7 @@ Add this `components.json` at the project root.
     "hooks": "@/hooks"
   },
   "registries": {
-    "@fig-cn": "https://fig-cn.bgub.dev/r/{name}.json"
+    "@fig-cn": "https://fig.bgub.dev/r/{name}.json"
   }
 }
 ```
@@ -49,7 +49,7 @@ You can also omit the `registries` entry and install by URL. Dependencies still
 come from fig-cn.
 
 ```sh
-npx shadcn add https://fig-cn.bgub.dev/r/dialog.json
+npx shadcn add https://fig.bgub.dev/r/dialog.json
 ```
 
 ## Local registry

@@ -116,7 +116,7 @@ Fig aborts a `bind` callback's `AbortSignal` and re-runs it after every commit w
 
 ## UI components (fig-cn)
 
-**Do not install default shadcn/ui (React / Radix / Base UI React) components into a Fig app.** Use [`fig-cn`](https://fig-cn.bgub.dev) for shadcn-compatible Fig components built on `@bgub/fig-headless` and Tailwind CSS v4. Check the [full catalog](https://fig-cn.bgub.dev/r/registry.json) for component names. For custom widgets outside the catalog, use `@bgub/fig-headless/*` primitives.
+**Do not install default shadcn/ui (React / Radix / Base UI React) components into a Fig app.** Use [`fig-cn`](https://fig.bgub.dev/components) for shadcn-compatible Fig components built on `@bgub/fig-headless` and Tailwind CSS v4. Check the [full catalog](https://fig.bgub.dev/r/registry.json) for component names. For custom widgets outside the catalog, use `@bgub/fig-headless/*` primitives.
 
 Map `@/*` to `./src/*` in `tsconfig.json`. Import `src/styles/globals.css` from your entry point and start the stylesheet with `@import "tailwindcss";`. Add `components.json` at the project root.
 
@@ -140,7 +140,7 @@ Map `@/*` to `./src/*` in `tsconfig.json`. Import `src/styles/globals.css` from 
     "hooks": "@/hooks"
   },
   "registries": {
-    "@fig-cn": "https://fig-cn.bgub.dev/r/{name}.json"
+    "@fig-cn": "https://fig.bgub.dev/r/{name}.json"
   }
 }
 ```
@@ -156,7 +156,7 @@ The style item writes `src/styles/fig-cn.css` and adds `@import "./fig-cn.css";`
 To skip the `registries` entry, install by URL.
 
 ```sh
-npx shadcn@latest add https://fig-cn.bgub.dev/r/dialog.json
+npx shadcn@latest add https://fig.bgub.dev/r/dialog.json
 ```
 
 Both paths resolve transitive registry dependencies from fig-cn and automatically install `@bgub/fig-headless@alpha` for the dialog while headless is in alpha.
@@ -169,7 +169,7 @@ Both paths resolve transitive registry dependencies from fig-cn and automaticall
 - [`@bgub/fig-dom`](https://github.com/bgub/fig/tree/main/packages/fig-dom) — DOM renderer, hydration, `on()`, `bind`, portals, `createPayloadComponent`
 - [`@bgub/fig-server`](https://github.com/bgub/fig/tree/main/packages/fig-server) — streaming HTML SSR, `prerender`, Payload streaming
 - [`@bgub/fig-headless`](https://github.com/bgub/fig/tree/main/packages/fig-headless) — accessible headless UI widgets (**subpath imports only**, e.g. `@bgub/fig-headless/dialog`, `/menu`, `/select`, `/popover`, `/tabs`)
-- [`fig-cn`](https://fig-cn.bgub.dev) — shadcn-compatible UI registry ([`apps/demo-shadcn`](https://github.com/bgub/fig/tree/main/apps/demo-shadcn))
+- [`fig-cn`](https://fig.bgub.dev/components) — shadcn-compatible UI registry ([`apps/demo-shadcn`](https://github.com/bgub/fig/tree/main/apps/demo-shadcn))
 - [`@bgub/fig-tanstack-router`](https://github.com/bgub/fig/tree/main/packages/fig-tanstack-router) — TanStack Router adapter (`createRouter`, `Link`, `Outlet`, `ensureRouteData`)
 - [`@bgub/fig-tanstack-start`](https://github.com/bgub/fig/tree/main/packages/fig-tanstack-start) — TanStack Start adapter (`createStartDataContext`, `StartScripts`, Vite plugin, `serverPayload`)
 - [`@bgub/fig-tanstack-db`](https://github.com/bgub/fig/tree/main/packages/fig-tanstack-db) — TanStack DB adapter for Fig

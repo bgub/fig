@@ -16,7 +16,7 @@ const catalog = read("registry");
 const names: string[] = catalog.items.map(
   (item: { name: string }) => item.name,
 );
-const base = "https://fig-cn.bgub.dev/r/";
+const base = "https://fig.bgub.dev/r/";
 
 it("lists every UI component and shared item exactly once", () => {
   const components = readdirSync(join(import.meta.dirname, "components/ui"))
@@ -27,7 +27,7 @@ it("lists every UI component and shared item exactly once", () => {
   expect(catalog).toMatchObject({
     $schema: "https://ui.shadcn.com/schema/registry.json",
     name: "fig-cn",
-    homepage: "https://fig-cn.bgub.dev",
+    homepage: "https://fig.bgub.dev/components",
   });
   expect(names.toSorted()).toEqual(
     [...components, "menu", "utils", "icons", "style"].sort(),

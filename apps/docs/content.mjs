@@ -149,7 +149,8 @@ function markdownPath(path) {
 // HTML links stay on the site. Agent-facing Markdown needs absolute URLs.
 function resolveLink(file, href, links) {
   const [path, hash] = href.split("#");
-  if (path === "https://fig-cn.bgub.dev") return { html: "/components" };
+  if (path === site + "/components")
+    return { html: "/components", markdown: "{{origin}}/components" };
   if (path === skill) return { markdown: rawSkill };
   if (path.startsWith("https://") && !path.startsWith(repo)) return {};
 
@@ -296,7 +297,7 @@ function agentIndex(pages) {
     "- [What is Fig?]({{origin}}/index.md) — Familiar components, native events, effect lifetimes, data, payload, and asset resources.",
     "- [Getting started]({{origin}}/getting-started.md) — Copy the agent prompt or follow the complete Vite, TypeScript, router, and first route setup.",
     `- [Fig agent skill](${rawSkill}) — Install with \`npx skills add bgub/fig\` for React differences, bind lifetimes, and route loaders.`,
-    "- [fig-cn](https://fig-cn.bgub.dev) — Install styled Fig components built on Fig Headless.",
+    "- [fig-cn]({{origin}}/components) — Install styled Fig components built on Fig Headless.",
   ];
   const groups = new Map();
   for (const page of pages) {

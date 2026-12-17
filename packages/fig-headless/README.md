@@ -4,7 +4,7 @@ Accessible, unstyled widgets built around Fig host mixins. Widget roots own
 state and coordination; applications keep ownership of the rendered host tree.
 
 For styled, shadcn-compatible components built on Fig Headless, see
-[`fig-cn`](https://fig-cn.bgub.dev).
+[`fig-cn`](https://fig.bgub.dev/components).
 
 Status: alpha. APIs and behavior may change between alpha releases. The first
 public release is `0.1.0-alpha.0`, independently versioned from Fig and published

@@ -24,13 +24,13 @@ assert.deepEqual(
   pages.map((page) => site + page.path).sort(),
 );
 
-const external = [
+const discoveryLinks = [
   "https://raw.githubusercontent.com/bgub/fig/main/skills/fig/SKILL.md",
-  "https://fig-cn.bgub.dev",
+  origin + "/components",
 ];
 function checkDiscovery(text) {
   for (const href of [
-    ...external,
+    ...discoveryLinks,
     ...["tanstack-start", "tanstack-router", "tanstack-db"].map(
       (name) => origin + "/libraries/" + name + ".md",
     ),
@@ -47,7 +47,7 @@ const listed = [...index.matchAll(/\]\(([^)]+)\)/g)].map((match) => match[1]);
 checkDiscovery(index);
 assert.deepEqual(
   listed.sort(),
-  [...external, ...paths.map((path) => origin + path)].sort(),
+  [...discoveryLinks, ...paths.map((path) => origin + path)].sort(),
 );
 const htmlPages = new Map();
 const links = [];
@@ -117,6 +117,14 @@ for (const { path: route, markdownPath: path } of pages) {
     if (url.origin === origin) links.push(url);
   }
 }
+htmlPages.set("/components", await read("/components", "text/html"));
+const registry = JSON.parse(await read("/r/registry.json", "application/json"));
+assert.equal(registry.homepage, site + "/components");
+for (const item of registry.items) {
+  for (const dependency of item.registryDependencies ?? [])
+    assert.ok(dependency.startsWith(site + "/r/"), dependency);
+}
+
 const examples = "/examples/view-transitions";
 assert.ok(htmlPages.get("/index.md").includes('href="' + examples + '"'));
 assert.match(

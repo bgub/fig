@@ -34,7 +34,7 @@ test("the catalog links to registry source and keeps the install URL stable", as
     .getByRole("link", { name: "Button", exact: true })
     .click();
   await expect(page.locator("main")).toContainText(
-    "https://fig-cn.bgub.dev/r/button.json",
+    "https://fig.bgub.dev/r/button.json",
   );
   await page.getByRole("button", { name: "Source", exact: true }).click();
   await expect(page.locator("main")).toContainText("export function Button");

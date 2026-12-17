@@ -69,5 +69,5 @@ export function matchesComponent({ name, title }: CatalogItem, term: string) {
 }
 
 export function registryUrl(name: string) {
-  return `https://fig-cn.bgub.dev/r/${name}.json`;
+  return `https://fig.bgub.dev/r/${name}.json`;
 }

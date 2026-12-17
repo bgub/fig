@@ -30,4 +30,4 @@ A chart can declare its own stylesheet and font as [asset resources](../../docs/
 
 ## UI components
 
-[`fig-cn`](https://fig-cn.bgub.dev) offers styled components built on [Fig Headless](../../packages/fig-headless/README.md). Choose a component and run its `npx shadcn@latest add` command to add the source to your project.
+[`fig-cn`](https://fig.bgub.dev/components) offers styled components built on [Fig Headless](../../packages/fig-headless/README.md). Choose a component and run its `npx shadcn@latest add` command to add the source to your project.
