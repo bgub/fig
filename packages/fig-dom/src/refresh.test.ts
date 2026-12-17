@@ -1,7 +1,14 @@
 import {
   clientReference,
   createElement,
+  ErrorBoundary,
   type FigNode,
+  readPromise,
+  Suspense,
+  useBeforePaint,
+  useCallback,
+  useMemo,
+  useReactive,
   useState,
 } from "@bgub/fig";
 import {
@@ -11,7 +18,8 @@ import {
 import { renderToPayloadStream } from "@bgub/fig-server/payload";
 import { setRefreshHandler } from "@bgub/fig-reconciler/refresh";
 import { afterEach, describe, expect, it } from "vitest";
-import { createRoot, flushSync } from "./index.ts";
+import { act } from "./act.ts";
+import { createRoot, type FigRoot, flushSync } from "./index.ts";
 import {
   domRefreshAdapter,
   type RefreshFamily,
@@ -21,7 +29,12 @@ import { FakeElement, installFakeDocument } from "./test-utils.ts";
 
 installFakeDocument();
 
+const mountedRoots: FigRoot[] = [];
+
 afterEach(() => {
+  while (mountedRoots.length > 0) {
+    mountedRoots.pop()!.unmount();
+  }
   // Refresh handler is module-global; reset between tests.
   setRefreshHandler(null);
 });
@@ -38,8 +51,25 @@ function familyOf(...types: unknown[]): RefreshFamily {
 function mount(node: FigNode): FakeElement {
   const container = new FakeElement("root");
   const root = createRoot(container as unknown as Element);
+  mountedRoots.push(root);
   flushSync(() => root.render(node));
   return container;
+}
+
+function refreshUpdated(family: RefreshFamily, next: unknown): void {
+  family.current = next;
+  scheduleRefresh({
+    staleFamilies: new Set(),
+    updatedFamilies: new Set([family]),
+  });
+}
+
+function refreshStale(family: RefreshFamily, next: unknown): void {
+  family.current = next;
+  scheduleRefresh({
+    staleFamilies: new Set([family]),
+    updatedFamilies: new Set(),
+  });
 }
 
 describe("@bgub/fig-dom fast refresh", () => {
@@ -96,11 +126,7 @@ describe("@bgub/fig-dom fast refresh", () => {
     flushSync(() => setLabel("y"));
     expect(container.textContent).toBe("one:y");
 
-    family.current = TwoHooks;
-    scheduleRefresh({
-      staleFamilies: new Set([family]),
-      updatedFamilies: new Set(),
-    });
+    refreshStale(family, TwoHooks);
 
     // Remounted: new body, state back to its initial value.
     expect(container.textContent).toBe("two:x");
@@ -134,11 +160,7 @@ describe("@bgub/fig-dom fast refresh", () => {
     flushSync(() => bumpParent(3));
     expect(container.textContent).toBe("parent:3 child-v1");
 
-    childFamily.current = ChildV2;
-    scheduleRefresh({
-      staleFamilies: new Set(),
-      updatedFamilies: new Set([childFamily]),
-    });
+    refreshUpdated(childFamily, ChildV2);
 
     expect(container.textContent).toBe("parent:3 child-v2");
   });
@@ -180,11 +202,7 @@ describe("@bgub/fig-dom fast refresh", () => {
 
     // A hot island edit: the cached wrapper still holds IslandV1, but the
     // family renders the new version in place with hook state preserved.
-    family.current = IslandV2;
-    scheduleRefresh({
-      staleFamilies: new Set(),
-      updatedFamilies: new Set([family]),
-    });
+    refreshUpdated(family, IslandV2);
     expect(container.textContent).toBe("v2:5");
   });
 
@@ -196,5 +214,322 @@ describe("@bgub/fig-dom fast refresh", () => {
         updatedFamilies: new Set(),
       }),
     ).not.toThrow();
+  });
+
+  it("refreshes roots created before the refresh handler was installed", () => {
+    setRefreshHandler(null);
+    let setCount: (next: number) => void = () => undefined;
+
+    function CounterV1(): FigNode {
+      const [count, set] = useState(0);
+      setCount = set;
+      return createElement("div", null, `v1:${count}`);
+    }
+    function CounterV2(): FigNode {
+      const [count, set] = useState(0);
+      setCount = set;
+      return createElement("div", null, `v2:${count}`);
+    }
+
+    // Mount before any refresh handler exists (mirrors lazy/code-split entry).
+    const container = mount(createElement(CounterV1, {}));
+    flushSync(() => setCount(4));
+    expect(container.textContent).toBe("v1:4");
+
+    const family = familyOf(CounterV1, CounterV2);
+    refreshUpdated(family, CounterV2);
+
+    expect(container.textContent).toBe("v2:4");
+  });
+
+  it("does not double-remount a stale component on post-commit parent sync updates", () => {
+    let v2Mounts = 0;
+
+    function ChildV1(props: { onMount: () => void }): FigNode {
+      const [value] = useState("v1");
+      useBeforePaint(() => {
+        props.onMount();
+        return undefined;
+      }, []);
+      return createElement("span", null, value);
+    }
+    function ChildV2(props: { onMount: () => void }): FigNode {
+      const [value] = useState("v2");
+      useState(0); // extra hook -> stale remount
+      useBeforePaint(() => {
+        v2Mounts += 1;
+        props.onMount();
+        return undefined;
+      }, []);
+      return createElement("span", null, value);
+    }
+
+    const family = familyOf(ChildV1, ChildV2);
+
+    function Parent(): FigNode {
+      const [reports, setReports] = useState(0);
+      return createElement(
+        "div",
+        null,
+        `reports:${reports} `,
+        createElement(family.current as typeof ChildV1, {
+          onMount: () => setReports((n) => n + 1),
+        }),
+      );
+    }
+
+    const container = mount(createElement(Parent, {}));
+    // Strict dev mode runs mount effects twice on initial mount.
+    expect(container.textContent).toBe("reports:2 v1");
+
+    refreshStale(family, ChildV2);
+
+    // Strict dev mode runs the remounted child's effect twice (no extra remount
+    // or infinite loop from Parent's post-commit sync update).
+    expect(container.textContent).toBe("reports:4 v2");
+    expect(v2Mounts).toBe(2);
+  });
+
+  it("remounts a stale component that was suspended during the refresh", async () => {
+    let resolveData!: (value: string) => void;
+    const pending = new Promise<string>((resolve) => {
+      resolveData = resolve;
+    });
+
+    function AsyncV1(): FigNode {
+      const [label] = useState("v1");
+      const data = readPromise(pending);
+      return createElement("div", null, `${label}:${data}`);
+    }
+    function AsyncV2(): FigNode {
+      const [label] = useState("v2");
+      const [extra] = useState("extra");
+      const data = readPromise(pending);
+      return createElement("div", null, `${label}:${extra}:${data}`);
+    }
+
+    const family = familyOf(AsyncV1, AsyncV2);
+    const container = mount(
+      createElement(
+        Suspense,
+        { fallback: createElement("div", null, "loading") },
+        createElement(AsyncV1, {}),
+      ),
+    );
+    expect(container.textContent).toBe("loading");
+
+    // Stale edit arrives while the primary is suspended and uncommitted.
+    refreshStale(family, AsyncV2);
+    expect(container.textContent).toBe("loading");
+
+    await act(async () => {
+      resolveData("ready");
+      await pending;
+    });
+
+    expect(container.textContent).toBe("v2:extra:ready");
+  });
+
+  it("preserves Suspense fallback state when a suspended primary refreshes and renders updated primary on resume", async () => {
+    let bumpFallback: (next: number) => void = () => undefined;
+    let suspendNow = false;
+    let resolvePending!: (value: string) => void;
+    const pending = new Promise<string>((resolve) => {
+      resolvePending = resolve;
+    });
+
+    function PrimaryV1(): FigNode {
+      const suffix = suspendNow ? `:${readPromise(pending)}` : "";
+      return createElement("div", null, `primary-v1${suffix}`);
+    }
+    function PrimaryV2(): FigNode {
+      const suffix = suspendNow ? `:${readPromise(pending)}` : "";
+      return createElement("div", null, `primary-v2${suffix}`);
+    }
+    function FallbackV1(): FigNode {
+      const [n, setN] = useState(0);
+      bumpFallback = setN;
+      return createElement("div", null, `fb-v1:${n}`);
+    }
+    function FallbackV2(): FigNode {
+      const [n, setN] = useState(0);
+      bumpFallback = setN;
+      return createElement("div", null, `fb-v2:${n}`);
+    }
+
+    const primaryFamily: RefreshFamily = { current: PrimaryV1 };
+    const fallbackFamily: RefreshFamily = { current: FallbackV1 };
+    domRefreshAdapter.setRefreshHandler((type: unknown) => {
+      if (type === PrimaryV1 || type === PrimaryV2) return primaryFamily;
+      if (type === FallbackV1 || type === FallbackV2) return fallbackFamily;
+      return undefined;
+    });
+
+    let triggerResuspend: () => void = () => undefined;
+    function Shell(): FigNode {
+      const [, setTick] = useState(0);
+      triggerResuspend = () => setTick((t) => t + 1);
+      return createElement(
+        Suspense,
+        { fallback: createElement(FallbackV1, {}) },
+        createElement(PrimaryV1, {}),
+      );
+    }
+
+    const container = mount(createElement(Shell, {}));
+    expect(container.textContent).toBe("primary-v1");
+
+    // Suspend the committed primary so it hides (display: none) behind fallback.
+    suspendNow = true;
+    flushSync(() => triggerResuspend());
+    expect(container.textContent).toBe("primary-v1fb-v1:0");
+
+    flushSync(() => bumpFallback(7));
+    expect(container.textContent).toBe("primary-v1fb-v1:7");
+
+    // Refreshing the hidden suspended primary must not remount the fallback.
+    refreshUpdated(primaryFamily, PrimaryV2);
+    expect(container.textContent).toBe("primary-v1fb-v1:7");
+
+    // Refreshing the visible fallback updates it in place with state preserved.
+    refreshUpdated(fallbackFamily, FallbackV2);
+    expect(container.textContent).toBe("primary-v1fb-v2:7");
+
+    // Once the suspended promise resolves, the resumed primary renders v2.
+    await act(async () => {
+      resolvePending("done");
+      await pending;
+    });
+    expect(container.textContent).toBe("primary-v2:done");
+  });
+
+  it("resets tripped ErrorBoundary instances on the next refresh", () => {
+    function Broken(): FigNode {
+      throw new Error("typo during edit");
+    }
+    function Fixed(): FigNode {
+      return createElement("div", null, "recovered");
+    }
+
+    const family = familyOf(Broken, Fixed);
+    const container = mount(
+      createElement(
+        ErrorBoundary,
+        { fallback: createElement("div", null, "error-fallback") },
+        createElement(Broken, {}),
+      ),
+    );
+    expect(container.textContent).toBe("error-fallback");
+
+    refreshUpdated(family, Fixed);
+    expect(container.textContent).toBe("recovered");
+  });
+
+  it("recovers a root after an uncaught render error on the next refresh", () => {
+    function Broken(): FigNode {
+      throw new Error("uncaught typo");
+    }
+    function Fixed(): FigNode {
+      return createElement("div", null, "root-recovered");
+    }
+
+    const family = familyOf(Broken, Fixed);
+    const container = new FakeElement("root");
+    const root = createRoot(container as unknown as Element, {
+      onUncaughtError: () => undefined,
+    });
+    mountedRoots.push(root);
+
+    expect(() =>
+      flushSync(() => root.render(createElement(Broken, {}))),
+    ).toThrow("uncaught typo");
+    expect(container.textContent).toBe("");
+
+    refreshUpdated(family, Fixed);
+    expect(container.textContent).toBe("root-recovered");
+  });
+
+  it("invalidates useMemo, useCallback, and effects on in-place refresh while preserving state", async () => {
+    let setCount: (next: number) => void = () => undefined;
+    let invokeCallback: () => string = () => "";
+    let memoRuns = 0;
+    const effectLog: string[] = [];
+
+    function WidgetV1(): FigNode {
+      const [count, set] = useState(0);
+      setCount = set;
+      const label = useMemo(() => {
+        memoRuns += 1;
+        return `v1:${count}`;
+      }, [count]);
+      const read = useCallback(() => "cb-v1", []);
+      invokeCallback = read;
+      useBeforePaint((signal) => {
+        effectLog.push("bp-v1");
+        signal.addEventListener("abort", () => effectLog.push("bp-v1:abort"));
+        return undefined;
+      }, []);
+      useReactive((signal) => {
+        effectLog.push("rx-v1");
+        signal.addEventListener("abort", () => effectLog.push("rx-v1:abort"));
+        return undefined;
+      }, []);
+      return createElement("div", null, label);
+    }
+
+    function WidgetV2(): FigNode {
+      const [count, set] = useState(0);
+      setCount = set;
+      const label = useMemo(() => {
+        memoRuns += 1;
+        return `v2:${count}`;
+      }, [count]);
+      const read = useCallback(() => "cb-v2", []);
+      invokeCallback = read;
+      useBeforePaint((signal) => {
+        effectLog.push("bp-v2");
+        signal.addEventListener("abort", () => effectLog.push("bp-v2:abort"));
+        return undefined;
+      }, []);
+      useReactive((signal) => {
+        effectLog.push("rx-v2");
+        signal.addEventListener("abort", () => effectLog.push("rx-v2:abort"));
+        return undefined;
+      }, []);
+      return createElement("div", null, label);
+    }
+
+    const family = familyOf(WidgetV1, WidgetV2);
+    let container!: FakeElement;
+    await act(() => {
+      container = mount(createElement(WidgetV1, {}));
+    });
+
+    flushSync(() => setCount(3));
+    expect(container.textContent).toBe("v1:3");
+    expect(invokeCallback()).toBe("cb-v1");
+
+    const runsBeforeRefresh = memoRuns;
+    effectLog.length = 0;
+
+    await act(() => {
+      refreshUpdated(family, WidgetV2);
+    });
+
+    // State preserved, memo & callback recomputed, effects cleaned up and re-run.
+    expect(container.textContent).toBe("v2:3");
+    expect(invokeCallback()).toBe("cb-v2");
+    expect(memoRuns).toBeGreaterThan(runsBeforeRefresh);
+    expect(effectLog).toContain("bp-v1:abort");
+    expect(effectLog).toContain("bp-v2");
+    expect(effectLog).toContain("rx-v1:abort");
+    expect(effectLog).toContain("rx-v2");
+
+    // Subsequent ordinary renders of V2 resume normal memoization.
+    const runsAfterRefresh = memoRuns;
+    effectLog.length = 0;
+    flushSync(() => setCount(3));
+    expect(memoRuns).toBe(runsAfterRefresh);
+    expect(effectLog).toEqual([]);
   });
 });

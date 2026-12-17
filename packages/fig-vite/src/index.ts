@@ -91,22 +91,34 @@ export function figRefresh(options: FigRefreshOptions = {}): FigRefreshPlugin {
       return id === RESOLVED_VIRTUAL_ID ? virtualModuleCode() : null;
     },
     async transform(code, id, transformOptions) {
-      if (transformOptions?.ssr === true) return null;
-      const gate = this.environment.config.define?.__FIG_DEV__;
+      if (
+        transformOptions?.ssr === true ||
+        this.environment?.config?.consumer === "server"
+      ) {
+        return null;
+      }
+      const gate = this.environment?.config?.define?.__FIG_DEV__;
       if (gate !== undefined && !developmentGate(gate)) return null;
 
       const clean = id.split("?")[0];
-      if (clean.includes("/node_modules/") || !include.test(clean)) return null;
+      if (
+        clean.includes("/node_modules/") ||
+        !include.test(clean) ||
+        !mayContainRefreshTarget(code)
+      ) {
+        return null;
+      }
       const { transformModule } = await import("./transform.ts");
-      return transformModule(code, clean);
+      return transformModule(code, clean, id);
     },
   };
 }
 
 // The virtual runtime module: wires the renderer to the refresh runtime once,
-// and exposes register/setSignature plus a microtask-batched refresh trigger.
+// and exposes register/setSignature/isRefreshBoundary plus a microtask-batched
+// refresh trigger.
 function virtualModuleCode(): string {
-  return `import { injectRenderer, performRefresh, register, setSignature } from ${JSON.stringify(
+  return `import { injectRenderer, isRefreshBoundary, performRefresh, register, setSignature } from ${JSON.stringify(
     REFRESH_RUNTIME_IMPORT,
   )};
 import { domRefreshAdapter } from ${JSON.stringify(DOM_REFRESH_IMPORT)};
@@ -123,10 +135,21 @@ export function enqueueRefresh() {
   });
 }
 
-export { register, setSignature };
+export { isRefreshBoundary, register, setSignature };
 `;
 }
 
+const HAS_FUNCTION_SYNTAX = /\bfunction\b|=>/;
+const HAS_REFRESH_CANDIDATE = /\b(?:[A-Z]|use[A-Z])|\bexport\s+default\b/;
+
+// Fast pre-filter: skip Babel completely for pure data/type/lowercase-helper
+// modules that cannot contain a component, custom hook, or default-exported
+// component declaration.
+function mayContainRefreshTarget(code: string): boolean {
+  return HAS_FUNCTION_SYNTAX.test(code) && HAS_REFRESH_CANDIDATE.test(code);
+}
+
 function viteFileImport(url: string): string {
-  return `/@fs/${fileURLToPath(url)}`;
+  const filePath = fileURLToPath(url).replaceAll("\\", "/");
+  return `/@fs/${filePath.replace(/^\/+/, "")}`;
 }

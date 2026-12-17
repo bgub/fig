@@ -200,9 +200,9 @@ import {
 import {
   hasRefreshHandler,
   matchesComponentFamily,
+  recordRefreshUpdate,
   refreshFamilyFor,
   resolveLatestType,
-  runWithStaleRefreshFamilies,
 } from "./refresh-internal.ts";
 import type { RefreshUpdate } from "./refresh.ts";
 export type { RefreshUpdate } from "./refresh.ts";
@@ -1005,9 +1005,19 @@ export function createRenderer<Container, Instance, TextInstance>(
   const contextBits = new WeakMap<FigContext<unknown>, number>();
   let nextContextBit = 0;
   const roots = new WeakMap<object, R>();
-  // Iterable view of live roots, only populated when a refresh handler is set,
-  // so a hot-reload pass can walk every mounted tree (dev-only; empty in prod).
-  const mountedRoots = __DEV__ ? new Set<R>() : null;
+  // Iterable view of live roots for hot-reload passes (dev-only; empty in prod).
+  // Held via WeakRef so roots dropped without unmount() in dev/tests can still
+  // be garbage-collected alongside the container WeakMap.
+  const mountedRoots = __DEV__ ? new Set<WeakRef<R>>() : null;
+  const mountedRootRefs = __DEV__ ? new WeakMap<R, WeakRef<R>>() : null;
+  const mountedRootRegistry = __DEV__
+    ? new FinalizationRegistry<WeakRef<R>>((ref) => {
+        mountedRoots!.delete(ref);
+      })
+    : null;
+  const crashedRoots = __DEV__ ? new WeakSet<R>() : null;
+  const refreshResetErrorBoundaries = __DEV__ ? new WeakMap<R, Set<F>>() : null;
+  let renderingRefreshedFiber = false;
   const childSlots: ChildSlot[] = [];
   const pendingRoots = new Set<R>();
   const batchedRoots = new Set<R>();
@@ -1149,7 +1159,10 @@ export function createRenderer<Container, Instance, TextInstance>(
     const root = createFiberRoot(container, options);
     roots.set(container as object, root);
     if (__DEV__) {
-      if (hasRefreshHandler()) mountedRoots!.add(root);
+      const ref = new WeakRef(root);
+      mountedRoots!.add(ref);
+      mountedRootRefs!.set(root, ref);
+      mountedRootRegistry!.register(root, ref, root);
     }
 
     if (hydrating) {
@@ -1269,7 +1282,17 @@ export function createRenderer<Container, Instance, TextInstance>(
         // Free the container so a later createRoot/render starts a fresh root
         // instead of reusing this one's now-disposed store.
         roots.delete(root.container as object);
-        if (__DEV__) mountedRoots!.delete(root);
+        if (__DEV__) {
+          const ref = mountedRootRefs!.get(root);
+          if (ref !== undefined) {
+            mountedRoots!.delete(ref);
+            mountedRootRefs!.delete(root);
+            mountedRootRegistry!.unregister(root);
+          }
+          crashedRoots!.delete(root);
+          refreshResetErrorBoundaries!.delete(root);
+          root.element = null;
+        }
       },
     };
   }
@@ -1431,7 +1454,10 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
 
     const lane = requestUpdateLane();
-    if (__DEV__) root.element = children;
+    if (__DEV__) {
+      root.element = children;
+      crashedRoots!.delete(root);
+    }
     const state = root.current.memoizedState[0] as QueuedHook<FigNode>;
     // Root renders follow the same priority/rebase rules as component state.
     // A high-priority child update must not publish pending transition props.
@@ -2434,11 +2460,17 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function renderFunction(node: F, root: R): void {
-    // Hot reload: run the latest version of this component's family. In
-    // production the whole block strips out.
+    // Hot reload: run the latest version of this component's family and flag
+    // whether this committed fiber swapped implementations so memos/effects
+    // invalidate once. In production the whole block strips out.
     if (__DEV__) {
       if (hasRefreshHandler()) {
-        node.type = resolveLatestType(node.type) as F["type"];
+        const latestType = resolveLatestType(node.type) as F["type"];
+        node.type = latestType;
+        renderingRefreshedFiber =
+          node.alternate !== null && latestType !== node.alternate.type;
+      } else {
+        renderingRefreshedFiber = false;
       }
     }
     prepareHookRender(node, root);
@@ -2476,6 +2508,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       }
       reconcileCurrentChildren(node, rendered, root);
     } finally {
+      if (__DEV__) renderingRefreshedFiber = false;
       node.memoizedState = wipHooks ?? (hookIndex > 0 ? currentHooks : NoHooks);
       setCurrentDataStore(previousDataStore);
       setCurrentDispatcher(previousDispatcher);
@@ -2735,7 +2768,12 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function beginErrorBoundary(root: R, node: F): void {
-    const previousErrorState = fiberErrorBoundaryState(node.alternate);
+    const previousErrorState =
+      __DEV__ &&
+      node.alternate !== null &&
+      refreshResetErrorBoundaries!.get(root)?.has(node.alternate) === true
+        ? null
+        : fiberErrorBoundaryState(node.alternate);
 
     node.boundaryState = previousErrorState;
 
@@ -2935,6 +2973,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     const oldHook = readOldHook(MemoHook) as Hook<MemoState<T>> | null;
     if (
       oldHook !== null &&
+      !(__DEV__ && renderingRefreshedFiber) &&
       areHookInputsEqual(deps, oldHook.memoizedState.deps)
     ) {
       keepOldHook(oldHook);
@@ -3416,6 +3455,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       oldHook !== null &&
       instance.controller !== null &&
       !instance.controller.signal.aborted &&
+      !(__DEV__ && renderingRefreshedFiber) &&
       areHookInputsEqual(nextDeps, oldHook.memoizedState.deps)
     ) {
       keepOldHook(oldHook);
@@ -4017,6 +4057,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         ? host.commitMutation(root.container, mutate)
         : mutate();
       root.current = finishedWork;
+      if (__DEV__) refreshResetErrorBoundaries!.delete(root);
       deactivateHydration(root);
       root.hydrationInitialElement = NoHydrationInitialElement;
       // Remaining work is read from the committed tree, not just from
@@ -4236,7 +4277,10 @@ export function createRenderer<Container, Instance, TextInstance>(
     root.reactiveCallback?.cancel();
     root.reactiveCallback = null;
     root.pendingReactiveEffects = [];
-    if (__DEV__) root.element = null;
+    if (__DEV__) {
+      refreshResetErrorBoundaries!.delete(root);
+      if (root.element !== null) crashedRoots!.add(root);
+    }
 
     if (root.current.child !== null) {
       walkFiberForest(root.current.child, (cursor) => {
@@ -5557,6 +5601,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       current.alternate ??
       createFiber(current.tag, current.type, current.key, props, nextStateNode);
 
+    if (__DEV__) next.type = current.type;
     next.props = props;
     next.memoizedProps = current.memoizedProps;
     next.committedProps = current.committedProps;
@@ -5784,36 +5829,84 @@ export function createRenderer<Container, Instance, TextInstance>(
   // empty stubs.
   function scheduleRefresh(update: RefreshUpdate): void {
     if (__DEV__) {
-      if (!hasRefreshHandler() || mountedRoots!.size === 0) return;
+      if (!hasRefreshHandler()) return;
+      recordRefreshUpdate(update);
+      if (
+        mountedRoots!.size === 0 ||
+        (update.staleFamilies.size === 0 && update.updatedFamilies.size === 0)
+      ) {
+        return;
+      }
 
-      runWithStaleRefreshFamilies(update.staleFamilies, () => {
-        flushSync(() => {
-          for (const root of mountedRoots!) {
-            scheduleFamilyRefresh(root.current.child, update);
-          }
-        });
-      });
-    }
-  }
-
-  function scheduleFamilyRefresh(node: F | null, update: RefreshUpdate): void {
-    if (__DEV__) {
-      if (node === null) return;
-
-      if (node.tag === FunctionTag) {
-        const family = refreshFamilyFor(node.type);
-        if (family !== undefined) {
-          if (update.staleFamilies.has(family)) {
-            remountForRefresh(node);
-          } else if (update.updatedFamilies.has(family)) {
-            // Mark the instance dirty so render bailouts don't skip it.
-            scheduleFiber(node, SyncLane);
+      let firstError: unknown;
+      let hasError = false;
+      for (const ref of mountedRoots!) {
+        const root = ref.deref();
+        if (root === undefined) {
+          mountedRoots!.delete(ref);
+          continue;
+        }
+        try {
+          flushSync(() => {
+            if (crashedRoots!.has(root) && root.element !== null) {
+              crashedRoots!.delete(root);
+              updateRoot(root, root.element);
+            } else {
+              scheduleFamilyRefresh(root, root.current.child, update);
+            }
+          });
+        } catch (error) {
+          if (!hasError) {
+            hasError = true;
+            firstError = error;
           }
         }
       }
+      if (hasError) throw firstError;
+    }
+  }
 
-      scheduleFamilyRefresh(node.child, update);
-      scheduleFamilyRefresh(node.sibling, update);
+  function scheduleFamilyRefresh(
+    root: R,
+    firstChild: F | null,
+    update: RefreshUpdate,
+  ): void {
+    if (__DEV__) {
+      for (let node = firstChild; node !== null; node = node.sibling) {
+        if (fiberSuspenseState(node)?.kind === "fallback") {
+          // A suspended boundary is currently showing its fallback; refresh
+          // only the fallback here so we don't force beginSuspense to tear
+          // down and remount it. Primary fibers will pick up latest types and
+          // family epochs automatically when the boundary retries.
+          scheduleFamilyRefresh(root, suspenseFallbackFiber(node), update);
+          continue;
+        }
+
+        if (fiberErrorBoundaryState(node) !== null) {
+          let boundaries = refreshResetErrorBoundaries!.get(root);
+          if (boundaries === undefined) {
+            boundaries = new Set();
+            refreshResetErrorBoundaries!.set(root, boundaries);
+          }
+          boundaries.add(node);
+          scheduleFiber(node, hiddenSubtreeLane(node, SyncLane));
+          continue;
+        }
+
+        if (node.tag === FunctionTag) {
+          const family = refreshFamilyFor(node.type);
+          if (family !== undefined) {
+            if (update.staleFamilies.has(family)) {
+              remountForRefresh(node);
+            } else if (update.updatedFamilies.has(family)) {
+              // Mark the instance dirty so render bailouts don't skip it.
+              scheduleFiber(node, hiddenSubtreeLane(node, SyncLane));
+            }
+          }
+        }
+
+        scheduleFamilyRefresh(root, node.child, update);
+      }
     }
   }
 
@@ -5827,7 +5920,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         const root = rootOf(node);
         updateRoot(root, root.element);
       } else {
-        scheduleFiber(parent, SyncLane);
+        scheduleFiber(parent, hiddenSubtreeLane(parent, SyncLane));
       }
     }
   }
