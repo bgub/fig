@@ -69,9 +69,12 @@ test("pending navigation keeps the next catalog link under the pointer", async (
   const position = await catalog.evaluate((list) => list.scrollTop);
 
   // Hold the detail route open until the second click.
-  const gate = Promise.withResolvers<void>();
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   await page.route(/components\.[_$]name/, async (route) => {
-    await gate.promise;
+    await gate;
     await route.continue();
   });
   try {
@@ -81,7 +84,7 @@ test("pending navigation keeps the next catalog link under the pointer", async (
     expect(await catalog.evaluate((list) => list.scrollTop)).toBe(position);
     await breadcrumb.click();
   } finally {
-    gate.resolve();
+    release?.();
   }
   await expect(page.locator("h1")).toHaveText("Breadcrumb");
   await page.goto("/components/toast");
