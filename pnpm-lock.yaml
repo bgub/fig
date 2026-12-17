@@ -441,6 +441,9 @@ importers:
       '@bgub/fig-dom':
         specifier: workspace:*
         version: link:../../packages/fig-dom
+      '@bgub/fig-headless':
+        specifier: workspace:*
+        version: link:../../packages/fig-headless
       '@bgub/fig-server':
         specifier: workspace:*
         version: link:../../packages/fig-server
@@ -463,6 +466,9 @@ importers:
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.62.1
+      '@tailwindcss/postcss':
+        specifier: 4.3.3
+        version: 4.3.3
       '@types/node':
         specifier: catalog:node24
         version: 24.13.3
@@ -478,6 +484,12 @@ importers:
       markdown-it:
         specifier: ^14.1.0
         version: 14.3.3
+      postcss:
+        specifier: 'catalog:'
+        version: 8.5.26
+      tailwindcss:
+        specifier: 'catalog:'
+        version: 4.3.3
       vite:
         specifier: 'catalog:'
         version: 8.2.6(@types/node@24.13.3)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.0)

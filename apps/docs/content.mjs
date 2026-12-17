@@ -113,7 +113,9 @@ for (const [slug, library, references] of [
   }
 }
 
-const router = resolve(root, "apps/demo-tanstack-start/src/router.tsx");
+const demoDir = resolve(root, "apps/demo-tanstack-start");
+const router = resolve(demoDir, "src/router.tsx");
+const repo = "https://github.com/bgub/fig/blob/main/";
 
 export const inputs = [readme, router, ...sources.keys()];
 function startSource() {
@@ -140,123 +142,134 @@ function save(name, data) {
   if (!existsSync(path) || read(path) !== json) writeFileSync(path, json);
 }
 
-export function generate() {
-  mkdirSync(resolve(output, "articles"), { recursive: true });
-  const index = [];
-  const documents = {};
-  mkdirSync(resolve(output, "agent"), { recursive: true });
-  const links = [];
-  const ids = new Map();
-  for (const [file, page] of sources) {
-    let markdown =
-      file === overview
-        ? overviewSource()
-        : file === start
-          ? startSource()
-          : read(file);
-    const [first, ...lines] = markdown.split("\n");
+function markdownPath(path) {
+  return path === "/" ? "/index.md" : path + ".md";
+}
+
+// HTML links stay on the site. Agent-facing Markdown needs absolute URLs.
+function resolveLink(file, href, links) {
+  const [path, hash] = href.split("#");
+  if (path === "https://fig-cn.bgub.dev") return { html: "/components" };
+  if (path === skill) return { markdown: rawSkill };
+  if (path.startsWith("https://") && !path.startsWith(repo)) return {};
+
+  const target = path.startsWith(repo)
+    ? resolve(root, path.slice(repo.length))
+    : path
+      ? resolve(dirname(file), path)
+      : file;
+  const fragment = hash ? "#" + hash : "";
+  if (
+    (target === demoDir || target.startsWith(demoDir + "/")) &&
+    existsSync(target)
+  ) {
+    const relative = target.slice(demoDir.length);
+    const kind = relative ? "blob" : "tree";
+    const url =
+      "https://github.com/bgub/fig/" +
+      kind +
+      "/main/apps/demo-tanstack-start" +
+      relative +
+      fragment;
+    return { html: url, markdown: url };
+  }
+
+  const dest = sources.get(target);
+  if (!dest) throw Error("Unpublished link in " + file + ": " + href);
+  if (hash) links.push({ file, target, hash });
+  if (!path) return {};
+  const url = route(dest);
+  return {
+    html: url + fragment,
+    markdown: "{{origin}}" + markdownPath(url) + fragment,
+  };
+}
+
+function inlineText(token) {
+  return token.children.map((child) => child.content).join("");
+}
+
+function renderPage(file, page, links) {
+  let markdown =
+    file === overview
+      ? overviewSource()
+      : file === start
+        ? startSource()
+        : read(file);
+  const [first, ...lines] = markdown.split("\n");
+  const title =
+    page.section === "libraries" ? page.library : first.replace(/^# /, "");
+  const headings = [];
+  let body = lines.join("\n").trimStart();
+  let prompt;
+  if (file === start) {
     // The prompt has its own interactive rendering above the guide.
-    const body = lines.join("\n").trimStart();
-    const prompt =
-      file === start
-        ? body.match(/^## Prompt for your coding agent\n+([^\n]+)\n+/)
-        : null;
-    if (file === start && !prompt) throw Error("Missing coding agent prompt");
-    const title =
-      page.section === "libraries" ? page.library : first.replace(/^# /, "");
-    const slugger = new Slugger();
-    const headings = [];
-    const tokens = md.parse(prompt ? body.slice(prompt[0].length) : body, {});
-    for (const [i, token] of tokens.entries()) {
-      if (token.type === "heading_open") {
-        const text = tokens[i + 1].children.map((t) => t.content).join("");
-        const id =
-          (file === start ? startAnchors.get(text) : undefined) ??
-          slugger.slug(text);
-        token.attrSet("id", id);
-        headings.push({ id, text, level: token.tag });
-      }
-      for (const child of token.children ?? []) {
-        if (child.type !== "link_open") continue;
-        const href = child.attrGet("href");
-        const repo = "https://github.com/bgub/fig/blob/main/";
-        const [path, hash] = href.split("#");
-        if (path === skill) {
-          markdown = markdown.replaceAll(`](${skill})`, `](${rawSkill})`);
-          continue;
-        }
-        if (path.startsWith("https://") && !path.startsWith(repo)) continue;
-        const target = path.startsWith(repo)
-          ? resolve(root, path.slice(repo.length))
-          : path
-            ? resolve(dirname(file), path)
-            : file;
-        const demoDir = resolve(root, "apps/demo-tanstack-start");
-        if (
-          (target === demoDir || target.startsWith(demoDir + "/")) &&
-          existsSync(target)
-        ) {
-          const relative = target.slice(demoDir.length);
-          const demo =
-            "https://github.com/bgub/fig/" +
-            (relative ? "blob" : "tree") +
-            "/main/apps/demo-tanstack-start" +
-            relative +
-            (hash ? "#" + hash : "");
-          child.attrSet("href", demo);
-          markdown = markdown.replaceAll("](" + href + ")", "](" + demo + ")");
-          continue;
-        }
-        const dest = sources.get(target);
-        if (!dest) throw Error("Unpublished link in " + file + ": " + href);
-        links.push({ file, target, hash });
-        if (path) {
-          const url = route(dest);
-          const fragment = hash ? "#" + hash : "";
-          child.attrSet("href", url + fragment);
-          markdown = markdown.replaceAll(
-            "](" + href + ")",
-            "]({{origin}}" +
-              (url === "/" ? "/index" : url) +
-              ".md" +
-              fragment +
-              ")",
-          );
-        }
-      }
+    const match = body.match(/^## Prompt for your coding agent\n+([^\n]+)\n+/);
+    if (!match) throw Error("Missing coding agent prompt");
+    prompt = match[1];
+    body = body.slice(match[0].length);
+    headings.push({ id: "agent", text: "Coding agent prompt", level: "h2" });
+  }
+  const tokens = md.parse(body, {});
+  const slugger = new Slugger();
+  for (const [i, token] of tokens.entries()) {
+    if (token.type === "heading_open") {
+      const text = inlineText(tokens[i + 1]);
+      const id =
+        (file === start ? startAnchors.get(text) : undefined) ??
+        slugger.slug(text);
+      token.attrSet("id", id);
+      headings.push({ id, text, level: token.tag });
     }
-    ids.set(file, new Set(headings.map((h) => h.id)));
-    const html = md.renderer.render(tokens, md.options, {});
-    const path = route(page);
-    const markdownPath = path === "/" ? "/index.md" : path + ".md";
-    documents[markdownPath] = markdown;
-    if (prompt)
-      headings.unshift({
-        id: "agent",
-        text: "Coding agent prompt",
-        level: "h2",
-      });
-    const description =
-      file === overview
-        ? tokens
-            .find((token) => token.type === "inline")
-            .children.map((token) => token.content)
-            .join("")
-        : undefined;
-    index.push({
+    for (const child of token.children ?? []) {
+      if (child.type !== "link_open") continue;
+      const href = child.attrGet("href");
+      const link = resolveLink(file, href, links);
+      if (link.html) child.attrSet("href", link.html);
+      if (link.markdown)
+        markdown = markdown.replaceAll(
+          "](" + href + ")",
+          "](" + link.markdown + ")",
+        );
+    }
+  }
+  const html = md.renderer.render(tokens, md.options, {});
+  if (file === start) save("start", { prompt, html });
+  else save("articles/" + page.file, html);
+  const path = route(page);
+  const description =
+    file === overview
+      ? inlineText(tokens.find((token) => token.type === "inline"))
+      : undefined;
+  return {
+    markdown,
+    entry: {
       ...page,
       title,
       description,
       headings,
       path,
-      markdownPath,
+      markdownPath: markdownPath(path),
       canonical: site + path,
-    });
-    if (file === start) save("start", { prompt: prompt[1], html });
-    else save("articles/" + page.file, html);
+    },
+  };
+}
+
+export function generate() {
+  mkdirSync(resolve(output, "articles"), { recursive: true });
+  mkdirSync(resolve(output, "agent"), { recursive: true });
+  const index = [];
+  const documents = {};
+  const links = [];
+  const ids = new Map();
+  for (const [file, page] of sources) {
+    const { entry, markdown } = renderPage(file, page, links);
+    index.push(entry);
+    documents[entry.markdownPath] = markdown;
+    ids.set(file, new Set(entry.headings.map((h) => h.id)));
   }
   for (const { file, target, hash } of links)
-    if (hash && !ids.get(target).has(hash))
+    if (!ids.get(target).has(hash))
       throw Error("Missing #" + hash + " in " + target + " from " + file);
   save("pages", index);
   documents["/llms.txt"] = agentIndex(index);

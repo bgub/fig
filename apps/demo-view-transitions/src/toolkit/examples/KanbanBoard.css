@@ -1,17 +1,23 @@
 @import "./motion.css";
 .vt-board {
+  user-select: none;
   align-self: start;
   position: relative;
 }
 .vt-board .lanes {
+  /* Share one stacking context so held cards can cross lane boundaries. */
+  isolation: isolate;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1.6cqw;
   align-items: start;
 }
+:root:active-view-transition-type(move-card) .vt-board .lanes,
+:root:active-view-transition-type(drop-card) .vt-board .lanes {
+  touch-action: none;
+}
 .vt-board [data-lane] {
   position: relative;
-  isolation: isolate;
   border-radius: 12px;
   padding: 1.45cqw;
   --lane-min: 345px;

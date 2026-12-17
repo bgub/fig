@@ -71,7 +71,9 @@ export function KanbanBoard(motion: Motion) {
     }
     capture(event, signal);
   };
-  const taskEvents = useTaskDrag(move, (i) => go({ columns, detail: i }));
+  const { start, taskEvents } = useTaskDrag(move, (i) =>
+    go({ columns, detail: i }),
+  );
   const card = (i: number, lane: number, expanded = false) => (
     <ViewTransition
       key={i}
@@ -80,7 +82,7 @@ export function KanbanBoard(motion: Motion) {
       share="vt-swap vt-window vt-task"
       onTransition={rearrange}
     >
-      <article class="vt-box">
+      <article class="vt-box" data-task={i}>
         <button
           type="button"
           class="task"
@@ -129,7 +131,7 @@ export function KanbanBoard(motion: Motion) {
   );
   return (
     <section class="vt-example vt-lab vt-board">
-      <div inert={detail !== null} class="lanes">
+      <div inert={detail !== null} class="lanes" mix={start}>
         {lanes.map((name, n) => (
           <div key={name} data-lane={n}>
             <ViewTransition
@@ -186,22 +188,68 @@ export function KanbanBoard(motion: Motion) {
   );
 }
 
+// Browser snapshots don't receive pointer events. Map the visible card
+// back to its live button, preserving the grab point while it moves.
+function snapshotTarget(board: HTMLElement, x: number, y: number) {
+  for (const card of board.querySelectorAll<HTMLElement>("article")) {
+    const { transform } = getComputedStyle(
+      document.documentElement,
+      "::view-transition-group(task-" + card.dataset.task + ")",
+    );
+    const rect = card.getBoundingClientRect();
+    const position = transform === "none" ? null : new DOMMatrix(transform);
+    const dx = position ? position.e - rect.x : 0;
+    const dy = position ? position.f - rect.y : 0;
+    const hit = (box: DOMRect) =>
+      x - dx >= box.left &&
+      x - dx <= box.right &&
+      y - dy >= box.top &&
+      y - dy <= box.bottom;
+    if (!hit(rect)) continue;
+    const arrow = card.querySelector<HTMLElement>(".vt-row button")!;
+    const button = hit(arrow.getBoundingClientRect())
+      ? arrow
+      : card.querySelector<HTMLElement>(".task")!;
+    return { button, dx, dy };
+  }
+  return null;
+}
+
 function useTaskDrag(
   move: (id: number, lane: number, slot: number) => void,
   open: (id: number) => void,
 ) {
-  const drag = useMemo(() => ({ x: 0, y: 0, pointer: -1, moved: false }), []);
-  return (i: number, lane: number) => [
-    on("pointerdown", (e) => {
-      if (!e.isPrimary || e.button !== 0) return;
-      (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-      Object.assign(drag, {
-        x: e.clientX,
-        y: e.clientY,
-        pointer: e.pointerId,
-        moved: false,
-      });
-    }),
+  const drag = useMemo(
+    () => ({ x: 0, y: 0, pointer: -1, moved: false, dx: 0, dy: 0 }),
+    [],
+  );
+  const start = on("pointerdown", (e) => {
+    if (!e.isPrimary || e.button !== 0) return;
+    const board = e.currentTarget as HTMLElement;
+    const transition = document.activeViewTransition;
+    const moving =
+      transition &&
+      (transition.types.has("move-card") || transition.types.has("drop-card"));
+    const hit = moving ? snapshotTarget(board, e.clientX, e.clientY) : null;
+    if (moving) transition.skipTransition();
+    const button =
+      hit?.button ?? (e.target as Element).closest<HTMLElement>(".task");
+    if (!button) return;
+    button.setPointerCapture(e.pointerId);
+    if (!button.matches(".task")) return;
+    const { dx = 0, dy = 0 } = hit ?? {};
+    if (dx || dy)
+      button.parentElement!.style.translate = dx + "px " + dy + "px";
+    Object.assign(drag, {
+      x: e.clientX,
+      y: e.clientY,
+      dx,
+      dy,
+      pointer: e.pointerId,
+      moved: false,
+    });
+  });
+  const taskEvents = (i: number, lane: number) => [
     on("pointermove", (e) => {
       if (e.pointerId !== drag.pointer) return;
       const dx = e.clientX - drag.x,
@@ -210,7 +258,7 @@ function useTaskDrag(
       drag.moved = true;
       const node = (e.currentTarget as HTMLElement).parentElement!;
       node.classList.add("held");
-      node.style.translate = dx + "px " + dy + "px";
+      node.style.translate = dx + drag.dx + "px " + (dy + drag.dy) + "px";
     }),
     on("lostpointercapture", (e) => {
       if (drag.pointer !== e.pointerId) return;
@@ -244,4 +292,5 @@ function useTaskDrag(
       if (!e.detail || !drag.moved) open(i);
     }),
   ];
+  return { start, taskEvents };
 }

@@ -1,27 +1,12 @@
 import { useReactive } from "@bgub/fig";
 import { useRouter } from "@bgub/fig-tanstack-router";
 import { createFileRoute } from "@tanstack/solid-router";
-import {
-  ArticleBody,
-  DocumentLinks,
-  Layout,
-  gettingStarted,
-  documentHead,
-  overview,
-} from "../navigation.tsx";
+import { overview, gettingStarted } from "../pages.tsx";
+import { ArticleBody, Layout, documentHead } from "../article.tsx";
 import html from "../generated/articles/overview.json";
 
 export const Route = createFileRoute("/")({
-  head: () => ({
-    links: documentHead(overview),
-    meta: [
-      { title: "What is Fig? · Fig Docs" },
-      {
-        name: "description",
-        content: overview.description,
-      },
-    ],
-  }),
+  head: () => documentHead(overview),
   component: Overview,
 });
 
@@ -36,13 +21,15 @@ function Overview() {
   }, [router]);
   return (
     <Layout page={overview}>
-      <div class="article-top">
-        <div class="eyebrow">Fig documentation</div>
-        <DocumentLinks page={overview} />
-      </div>
       <div class="overview">
-        <img alt="" src="/branch.svg" width="210" height="180" />
-        <h1>{overview.title}</h1>
+        <img
+          class="float-right mb-3 ml-6 h-auto w-[28%] max-tablet:-mt-1 max-tablet:mb-2 max-tablet:ml-2.5 max-tablet:w-[23%]"
+          alt=""
+          src="/branch.svg"
+          width="210"
+          height="180"
+        />
+        <h1 class="max-tablet:text-[clamp(32px,9vw,42px)]">{overview.title}</h1>
         <ArticleBody html={html} />
       </div>
     </Layout>

@@ -1,0 +1,50 @@
+@layer components {
+  @media (max-width: 560px) {
+    .cn-layout h1 {
+      font-size: clamp(31px, 8vw, 39px);
+    }
+  }
+
+  .cn-layout main a:where(:not(.cn-preview *)) {
+    text-decoration: none;
+  }
+  .cn-layout main a:where(:not(.cn-preview *)):hover {
+    text-decoration: underline;
+  }
+}
+
+/* Scroll the results, keeping the filter in view. */
+.cn-layout .docs-sidebar {
+  overflow: visible;
+  padding-bottom: 0;
+}
+#menu .cn-nav {
+  height: min(710px, calc(80dvh - 46px));
+}
+#menu .cn-list {
+  padding-bottom: 0;
+}
+
+/* The registry supplies its own scoped theme and reset. */
+.cn-sample,
+.cn-live {
+  background-image: radial-gradient(#7b3e611b 0.9px, transparent 1px);
+  background-size: 15px 15px;
+  background-position: center;
+}
+.cn-preview {
+  line-height: 1.5;
+}
+.cn-live > * {
+  min-width: 0;
+}
+.cn-live .fig-dialog {
+  max-width: min(100vw - 2rem, 32rem);
+}
+.cn-live:has([data-slot="table"]) {
+  padding-inline: 16px;
+}
+
+.cn-live.dark {
+  background-image: radial-gradient(#ffffff1d 0.9px, transparent 1px);
+}

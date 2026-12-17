@@ -10,11 +10,17 @@ corepack pnpm --filter @bgub/fig-docs dev
 
 Edit the original Markdown or the overview and getting started templates. The allowlist in [content.mjs](./content.mjs) determines which guides, concepts, and library references become public HTML and Markdown. Vite regenerates the ignored files under `src/generated`.
 
+## Components and styling
+
+The gallery at `/components` uses the same demos and registry as [fig-cn](../demo-shadcn). Add new entries to [the catalog](./src/components/catalog.ts) and a thumbnail to [the gallery samples](./src/components/samples.tsx). The gallery test compares the rendered links with the registry.
+
+Use Tailwind classes for the docs UI. [style.css](./src/style.css) defines the docs theme, shared navigation rules and Markdown typography. [build-components.mjs](./build-components.mjs) scopes the registry theme and reset to each preview so they stay independent of the docs.
+
 ## Interactive examples
 
 The docs share the playgrounds in [demo-view-transitions](../demo-view-transitions) and [demo-payload](../demo-payload). Open `/examples/view-transitions` or `/examples/streaming` on the docs server. Streaming uses the same origin for the dashboard, post and weather payloads.
 
-Run `pnpm --filter @bgub/fig-docs test:e2e` to build the docs and exercise both pages in Chromium.
+Run `pnpm --filter @bgub/fig-docs test:e2e` to build the docs and exercise navigation, the catalog and both examples in Chromium.
 
 ## Production
 

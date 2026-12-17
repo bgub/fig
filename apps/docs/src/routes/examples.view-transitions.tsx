@@ -2,7 +2,7 @@ import { on } from "@bgub/fig-dom";
 import { useReactive } from "@bgub/fig";
 import { Link } from "@bgub/fig-tanstack-router";
 import { createFileRoute } from "@tanstack/solid-router";
-import { Modal } from "../navigation.tsx";
+import { Sidebar, sidebarPage } from "../sidebar.tsx";
 import {
   findExample,
   sections,
@@ -11,7 +11,6 @@ import { Glyph } from "../../../demo-view-transitions/src/toolkit/Icon.tsx";
 import { usePlayground } from "../../../demo-view-transitions/src/toolkit/Playground.tsx";
 import "../transitions.css";
 
-const path = "/examples/view-transitions";
 export const Route = createFileRoute("/examples/view-transitions")({
   validateSearch: (search): { demo?: string } =>
     typeof search.demo === "string" ? { demo: search.demo } : {},
@@ -36,10 +35,6 @@ function Transitions() {
   const playground = usePlayground(example);
   useReactive(
     (signal) => {
-      const selected = document.querySelector<HTMLElement>(
-        ".docs-sidebar [aria-current]",
-      );
-      selected?.scrollIntoView({ block: "nearest" });
       signal.addEventListener("abort", () =>
         document.activeViewTransition?.skipTransition(),
       );
@@ -48,15 +43,19 @@ function Transitions() {
   );
 
   const navigation = (
-    <nav class="transition-nav" aria-label="View transition examples">
+    <nav
+      class="transition-nav [&_svg]:size-[17px] [&_svg]:flex-none"
+      aria-label="View transition examples"
+    >
       <h2 class="library-name">View Transitions</h2>
       {Object.entries(sections).map(([group, items]) => (
         <section key={group}>
           <h2>{group}</h2>
           {items.map((item) => (
             <Link
+              class="flex items-center gap-2.5 py-2 max-desktop:min-h-11"
               key={item.id}
-              to={path}
+              to="/examples/view-transitions"
               search={item === findExample() ? {} : { demo: item.id }}
               activeOptions={{ exact: true }}
               mix={on("click", playground.preview)}
@@ -70,15 +69,20 @@ function Transitions() {
     </nav>
   );
   return (
-    <div class="examples-layout">
-      <aside class="docs-sidebar">{navigation}</aside>
-      <Modal id="transition-menu" label="Choose an example">
+    <div
+      class={
+        sidebarPage +
+        " examples-layout max-tablet:px-[19px] min-h-[calc(100dvh-var(--header-height))]"
+      }
+    >
+      <Sidebar label="Choose an example" revealActive>
         {navigation}
-      </Modal>
-      <main id="content" tabindex={-1}>
-        <div class="example-title">
+      </Sidebar>
+      <main class="min-w-0 py-10 max-desktop:pt-7" id="content" tabindex={-1}>
+        <div class="flex flex-wrap items-center justify-between gap-2.5">
           <h1>{example.title}</h1>
           <Link
+            class="flex items-center gap-[7px] text-[14px] font-[550] no-underline hover:underline max-tablet:text-[13px] [&_svg]:size-[17px]"
             to="/$section/$slug"
             params={{ section: "concepts", slug: "view-transitions" }}
           >
@@ -86,7 +90,9 @@ function Transitions() {
             API reference
           </Link>
         </div>
-        <p class="example-intro">{example.description}</p>
+        <p class="mt-[9px] text-[17px]/[1.55] text-subtle max-tablet:text-[16px]">
+          {example.description}
+        </p>
         {playground.panel}
       </main>
       {playground.inspector}

@@ -1,5 +1,5 @@
 import "./playground.css";
-import { ErrorBoundary, lazy, Suspense, useState } from "@bgub/fig";
+import { useMemo, ErrorBoundary, lazy, Suspense, useState } from "@bgub/fig";
 import { on } from "@bgub/fig-dom";
 import { useInspector } from "../Inspector.tsx";
 import { Glyph } from "./Icon.tsx";
@@ -27,6 +27,18 @@ export function usePlayground(example: Example) {
     reset();
     showCode(false);
   }
+  // Keep router updates from replaying the demo’s view transitions.
+  const { capture } = inspector;
+  const demo = useMemo(
+    () => (
+      <Component
+        slow={slow}
+        hidden={code}
+        onTransition={(_, signal, reverse) => capture({ signal, reverse })}
+      />
+    ),
+    [Component, slow, code, capture],
+  );
   const panel = (
     <>
       <div class="controls">
@@ -81,13 +93,7 @@ export function usePlayground(example: Example) {
         </p>
       )}
       <div class="playground" hidden={code} key={example.id}>
-        <Component
-          slow={slow}
-          hidden={code}
-          onTransition={(_, signal, reverse) =>
-            inspector.capture({ signal, reverse })
-          }
-        />
+        {demo}
       </div>
       {code && (
         <ErrorBoundary

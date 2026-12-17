@@ -10,14 +10,23 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as ComponentsRouteImport } from './routes/components'
 import { Route as GettingStartedRouteImport } from './routes/getting-started'
 import { Route as SectionSlugRouteImport } from './routes/$section.$slug'
+import { Route as ComponentsIndexRouteImport } from './routes/components.index'
+import { Route as ComponentsNameRouteImport } from './routes/components.$name'
+import { Route as ComponentsInstallationRouteImport } from './routes/components.installation'
 import { Route as ExamplesStreamingRouteImport } from './routes/examples.streaming'
 import { Route as ExamplesViewTransitionsRouteImport } from './routes/examples.view-transitions'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ComponentsRoute = ComponentsRouteImport.update({
+  id: '/components',
+  path: '/components',
   getParentRoute: () => rootRouteImport,
 } as any)
 const GettingStartedRoute = GettingStartedRouteImport.update({
@@ -29,6 +38,21 @@ const SectionSlugRoute = SectionSlugRouteImport.update({
   id: '/$section/$slug',
   path: '/$section/$slug',
   getParentRoute: () => rootRouteImport,
+} as any)
+const ComponentsIndexRoute = ComponentsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => ComponentsRoute,
+} as any)
+const ComponentsNameRoute = ComponentsNameRouteImport.update({
+  id: '/$name',
+  path: '/$name',
+  getParentRoute: () => ComponentsRoute,
+} as any)
+const ComponentsInstallationRoute = ComponentsInstallationRouteImport.update({
+  id: '/installation',
+  path: '/installation',
+  getParentRoute: () => ComponentsRoute,
 } as any)
 const ExamplesStreamingRoute = ExamplesStreamingRouteImport.update({
   id: '/examples/streaming',
@@ -43,52 +67,75 @@ const ExamplesViewTransitionsRoute = ExamplesViewTransitionsRouteImport.update({
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/components': typeof ComponentsRouteWithChildren
   '/getting-started': typeof GettingStartedRoute
   '/$section/$slug': typeof SectionSlugRoute
+  '/components/$name': typeof ComponentsNameRoute
+  '/components/installation': typeof ComponentsInstallationRoute
   '/examples/streaming': typeof ExamplesStreamingRoute
   '/examples/view-transitions': typeof ExamplesViewTransitionsRoute
+  '/components/': typeof ComponentsIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/getting-started': typeof GettingStartedRoute
   '/$section/$slug': typeof SectionSlugRoute
+  '/components/$name': typeof ComponentsNameRoute
+  '/components/installation': typeof ComponentsInstallationRoute
   '/examples/streaming': typeof ExamplesStreamingRoute
   '/examples/view-transitions': typeof ExamplesViewTransitionsRoute
+  '/components': typeof ComponentsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/components': typeof ComponentsRouteWithChildren
   '/getting-started': typeof GettingStartedRoute
   '/$section/$slug': typeof SectionSlugRoute
+  '/components/$name': typeof ComponentsNameRoute
+  '/components/installation': typeof ComponentsInstallationRoute
   '/examples/streaming': typeof ExamplesStreamingRoute
   '/examples/view-transitions': typeof ExamplesViewTransitionsRoute
+  '/components/': typeof ComponentsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/components'
     | '/getting-started'
     | '/$section/$slug'
+    | '/components/$name'
+    | '/components/installation'
     | '/examples/streaming'
     | '/examples/view-transitions'
+    | '/components/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/getting-started'
     | '/$section/$slug'
+    | '/components/$name'
+    | '/components/installation'
     | '/examples/streaming'
     | '/examples/view-transitions'
+    | '/components'
   id:
     | '__root__'
     | '/'
+    | '/components'
     | '/getting-started'
     | '/$section/$slug'
+    | '/components/$name'
+    | '/components/installation'
     | '/examples/streaming'
     | '/examples/view-transitions'
+    | '/components/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  ComponentsRoute: typeof ComponentsRouteWithChildren
   GettingStartedRoute: typeof GettingStartedRoute
   SectionSlugRoute: typeof SectionSlugRoute
   ExamplesStreamingRoute: typeof ExamplesStreamingRoute
@@ -104,6 +151,13 @@ declare module '@tanstack/solid-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/components': {
+      id: '/components'
+      path: '/components'
+      fullPath: '/components'
+      preLoaderRoute: typeof ComponentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/getting-started': {
       id: '/getting-started'
       path: '/getting-started'
@@ -117,6 +171,27 @@ declare module '@tanstack/solid-router' {
       fullPath: '/$section/$slug'
       preLoaderRoute: typeof SectionSlugRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/components/': {
+      id: '/components/'
+      path: '/'
+      fullPath: '/components/'
+      preLoaderRoute: typeof ComponentsIndexRouteImport
+      parentRoute: typeof ComponentsRoute
+    }
+    '/components/$name': {
+      id: '/components/$name'
+      path: '/$name'
+      fullPath: '/components/$name'
+      preLoaderRoute: typeof ComponentsNameRouteImport
+      parentRoute: typeof ComponentsRoute
+    }
+    '/components/installation': {
+      id: '/components/installation'
+      path: '/installation'
+      fullPath: '/components/installation'
+      preLoaderRoute: typeof ComponentsInstallationRouteImport
+      parentRoute: typeof ComponentsRoute
     }
     '/examples/streaming': {
       id: '/examples/streaming'
@@ -135,8 +210,25 @@ declare module '@tanstack/solid-router' {
   }
 }
 
+interface ComponentsRouteChildren {
+  ComponentsNameRoute: typeof ComponentsNameRoute
+  ComponentsInstallationRoute: typeof ComponentsInstallationRoute
+  ComponentsIndexRoute: typeof ComponentsIndexRoute
+}
+
+const ComponentsRouteChildren: ComponentsRouteChildren = {
+  ComponentsNameRoute: ComponentsNameRoute,
+  ComponentsInstallationRoute: ComponentsInstallationRoute,
+  ComponentsIndexRoute: ComponentsIndexRoute,
+}
+
+const ComponentsRouteWithChildren = ComponentsRoute._addFileChildren(
+  ComponentsRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  ComponentsRoute: ComponentsRouteWithChildren,
   GettingStartedRoute: GettingStartedRoute,
   SectionSlugRoute: SectionSlugRoute,
   ExamplesStreamingRoute: ExamplesStreamingRoute,

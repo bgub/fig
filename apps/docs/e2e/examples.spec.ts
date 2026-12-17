@@ -65,3 +65,51 @@ test("a shared transition URL opens the selected example and its source", async 
     "export function KanbanBoard",
   );
 });
+
+test("a second drag can grab a Kanban card during its move", async ({
+  page,
+}) => {
+  await page.goto("/examples/view-transitions?demo=kanban-board");
+  await page.getByRole("switch", { name: "Slow motion" }).click();
+  const done = page.locator('[data-lane="2"]');
+  const end = (await done.boundingBox())!;
+  await page
+    .getByRole("button", { name: "Move Polish icons to Doing" })
+    .click();
+  await page.waitForFunction(() =>
+    document.documentElement.matches(":active-view-transition-type(move-card)"),
+  );
+  // The transition type is visible before the browser has captured either card.
+  const grab = await page.evaluate(async () => {
+    await document.activeViewTransition!.ready;
+    const { transform } = getComputedStyle(
+      document.documentElement,
+      "::view-transition-group(task-0)",
+    );
+    const { e, f } = new DOMMatrix(transform);
+    return { x: e + 40, y: f + 20 };
+  });
+  await page.mouse.move(grab.x, grab.y);
+  await page.mouse.down();
+  await page.mouse.move(end.x + 60, end.y + 90, { steps: 6 });
+  await expect(page.locator(".held")).toContainText("Polish icons");
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("");
+  await page.mouse.up();
+  await expect(done).toContainText("Polish icons");
+});
+
+test("switching examples keeps the next sidebar link clickable", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 670 });
+  await page.goto("/examples/view-transitions", { waitUntil: "networkidle" });
+  const sidebar = page.locator(".docs-sidebar");
+  await sidebar.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  const next = sidebar.getByRole("link", { name: "Music player" });
+  const box = (await next.boundingBox())!;
+  await sidebar.getByRole("link", { name: "Kanban board" }).click();
+  await expect(page.locator("h1")).toHaveText("Kanban board");
+  // Use the original coordinates so Playwright can't wait out an overlay.
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(page.locator("h1")).toHaveText("Music player");
+});

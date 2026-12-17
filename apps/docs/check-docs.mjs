@@ -90,7 +90,7 @@ for (const { path: route, markdownPath: path } of pages) {
       ),
     );
     assert.ok(html.includes('href="/guides/one-route-migration"'));
-    const prompt = html.match(/<p id="prompt-text">([^<]+)<\/p>/)?.[1];
+    const prompt = html.match(/<p id="prompt-text"[^>]*>([^<]+)<\/p>/)?.[1];
     assert.ok(prompt);
     assert.equal(
       prompt,
@@ -124,17 +124,17 @@ assert.match(
   /Try the interactive examples/,
 );
 const grid = await read(examples, "text/html");
-assert.match(grid, /<h1>Grid to list<\/h1>/);
+assert.match(grid, /<h1\b[^>]*>Grid to list<\/h1>/);
 assert.match(grid, /class="vt-example vt-team"/);
 const board = await read(examples + "?demo=kanban-board", "text/html");
-assert.match(board, /<h1>Kanban board<\/h1>/);
+assert.match(board, /<h1\b[^>]*>Kanban board<\/h1>/);
 assert.match(board, /Polish icons/);
 
 const streaming = "/examples/streaming";
 assert.ok(htmlPages.get("/index.md").includes('href="' + streaming + '"'));
 assert.match(htmlPages.get("/guides/payload.md"), /Try the streaming demo/);
 const demo = await read(streaming, "text/html");
-assert.match(demo, /<h1>Streaming<\/h1>/);
+assert.match(demo, /<h1\b[^>]*>Streaming<\/h1>/);
 assert.doesNotMatch(demo, /fig-streaming\.test/);
 await Promise.all(
   [

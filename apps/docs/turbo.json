@@ -5,6 +5,8 @@
       "inputs": [
         "$TURBO_EXTENDS$",
         "$TURBO_ROOT$/README.md",
+        "$TURBO_ROOT$/apps/demo-shadcn/src/**",
+        "$TURBO_ROOT$/apps/demo-shadcn/scripts/build-registry.mjs",
         "$TURBO_ROOT$/apps/demo-payload/src/**",
         "$TURBO_ROOT$/apps/demo-view-transitions/src/**",
         "$TURBO_ROOT$/apps/demo-view-transitions/public/**",

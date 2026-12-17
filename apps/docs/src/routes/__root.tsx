@@ -1,3 +1,4 @@
+import { DocsMenu } from "../article.tsx";
 import {
   createRootRouteWithContext,
   HeadContent,
@@ -22,10 +23,13 @@ export const Route = createRootRouteWithContext<StartDataContext>()({
     ],
   }),
   notFoundComponent: () => (
-    <main class="missing">
-      <h1>Page not found</h1>
-      <Link to="/">Back to Fig docs</Link>
-    </main>
+    <>
+      <DocsMenu />
+      <main id="content" class="mx-auto max-w-[700px] px-6 py-15">
+        <h1>Page not found</h1>
+        <Link to="/">Back to Fig docs</Link>
+      </main>
+    </>
   ),
 });
 function Document() {
@@ -37,7 +41,10 @@ function Document() {
         <HeadContent />
       </head>
       <body>
-        <a class="skip" href="#content">
+        <a
+          class="fixed -top-25 left-2.5 z-5 bg-white p-2.5 focus:top-2.5"
+          href="#content"
+        >
           Skip to content
         </a>
         <Header />

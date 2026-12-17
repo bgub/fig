@@ -18,6 +18,7 @@
   "dependencies": {
     "@bgub/fig": "workspace:*",
     "@bgub/fig-dom": "workspace:*",
+    "@bgub/fig-headless": "workspace:*",
     "@bgub/fig-server": "workspace:*",
     "@bgub/fig-tanstack-router": "workspace:*",
     "@bgub/fig-tanstack-start": "workspace:*",
@@ -27,6 +28,9 @@
   },
   "devDependencies": {
     "@playwright/test": "catalog:",
+    "@tailwindcss/postcss": "4.3.3",
+    "tailwindcss": "catalog:",
+    "postcss": "catalog:",
     "@types/node": "catalog:node24",
     "esbuild": "0.28.2",
     "vite": "catalog:",
