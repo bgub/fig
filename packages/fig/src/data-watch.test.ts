@@ -331,12 +331,15 @@ describe("watched data resources", () => {
     const store = createRendererDataStore<object, null>({
       getLane: () => null,
       schedule: (subscriber) => {
-        if (starts < 5) read(store, subscriber, resource, []);
+        queueMicrotask(() => {
+          if (starts < 5) read(store, subscriber, resource, []);
+        });
       },
       watchSources: true,
     });
     store.hydrate([{ key: ["throws"], value: "visible" }]);
     read(store, owner, resource, []);
+    await flushMicrotasks();
     await flushMicrotasks();
     await flushMicrotasks();
     expect(starts).toBe(1);
