@@ -149,6 +149,39 @@ describe("navigation broker", () => {
     unregisterFirst();
     unregisterSecond();
   });
+
+  it("does not strand an outer attempt when a nested attempt runs reentrantly", async () => {
+    const router = makeRouter();
+    let releaseInner!: () => void;
+    const innerBlocked = new Promise<void>((resolve) => {
+      releaseInner = resolve;
+    });
+    const unregister = registerNavigationBlocker(router, {
+      blockerFn: async () => {
+        await innerBlocked;
+        return false;
+      },
+      enableBeforeUnload: () => true,
+    });
+    const cancelOuter = vi.fn();
+    const cancelInner = vi.fn();
+    let innerAttempt: ReturnType<typeof runNavigationAttempt> | undefined;
+
+    const outerAttempt = runNavigationAttempt(router, cancelOuter, () => {
+      innerAttempt = runNavigationAttempt(router, cancelInner, () =>
+        router.history.push("/next"),
+      );
+    });
+
+    expect(outerAttempt.isBlockerPending()).toBe(false);
+    expect(innerAttempt?.isBlockerPending()).toBe(true);
+    releaseInner();
+    await waitForPath(router, "/next");
+    expect(innerAttempt?.isBlockerPending()).toBe(false);
+    expect(cancelOuter).not.toHaveBeenCalled();
+    expect(cancelInner).not.toHaveBeenCalled();
+    unregister();
+  });
 });
 
 function makeRouter() {

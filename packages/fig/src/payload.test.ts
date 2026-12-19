@@ -711,6 +711,30 @@ describe("decodePayloadStream", () => {
     expect(root.type).toBe("div");
   });
 
+  it("reveals arrived-but-gated content when aborted after stream EOF", async () => {
+    const { done, onStreamDone } = streamDone();
+    const controller = new AbortController();
+    const source = controlledRowStream();
+    const decode = decodePayloadStream(source.stream, {
+      onStreamDone,
+      prepareAssets: () => new Promise<void>(() => undefined),
+      signal: controller.signal,
+    });
+
+    source.push({
+      for: 0,
+      tag: "assets",
+      value: [{ href: "/slow.css", kind: "stylesheet" }],
+    } as PayloadRow);
+    source.push(model(0, element("div", {})));
+    source.close();
+
+    expect(await done).toEqual({ status: "complete" });
+    controller.abort();
+    const root = (await decode) as FigElement;
+    expect(root.type).toBe("div");
+  });
+
   it("starts client reference loads at row arrival and renders islands", async () => {
     const loads: string[] = [];
     const Widget = (props: { label: string }) =>

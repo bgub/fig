@@ -44,14 +44,16 @@ export function runNavigationAttempt(
     navigate();
     return settledNavigationAttempt;
   }
+  const previousAttempt = broker.pendingAttempt;
   const attempt: NavigationAttempt = { blockersPending: true, onBlocked };
   broker.pendingAttempt = attempt;
   try {
     navigate();
   } finally {
-    if (broker.pendingAttempt === attempt) {
-      broker.pendingAttempt = undefined;
-      attempt.blockersPending = false;
+    const current = broker.pendingAttempt;
+    if (current === attempt) attempt.blockersPending = false;
+    if (current === attempt || current === undefined) {
+      broker.pendingAttempt = previousAttempt;
     }
   }
   return { isBlockerPending: () => attempt.blockersPending };

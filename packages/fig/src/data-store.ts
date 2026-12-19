@@ -932,6 +932,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
     const pending = createPendingLoad<unknown>(null);
     pending.watch = true;
     entry.pending = pending;
+    entry.parkedLoad = null;
     notifyEntryChange(entry);
     scheduleWatchReconcile(entry);
     return pending;
@@ -999,8 +1000,13 @@ export function createRendererDataStore<Owner extends object, Lane>(
     }
     if (entry.subscribers.size > 0) return true;
     // A push-only entry's watch is also its read: anything holding the entry
-    // (an uncommitted read, an awaiting caller, a dependent) holds it open.
-    return source.resource.load === undefined && isHeld(entry);
+    // (an uncommitted read, an awaiting caller, a dependent) holds it open
+    // until it rejects (when reads must wait for explicit invalidation).
+    return (
+      source.resource.load === undefined &&
+      entry.status !== "rejected" &&
+      isHeld(entry)
+    );
   }
 
   function reconcileWatch(entry: Entry<Owner, Lane>): void {
@@ -1045,6 +1051,15 @@ export function createRendererDataStore<Owner extends object, Lane>(
       source.watch(...source.args, context);
     } catch (error) {
       context.fail(error);
+      // Without a visible value the entry rejects into an ErrorBoundary;
+      // retire the dead controller so retrying after invalidation restarts it.
+      // With a visible value, keep the failed generation parked so recommits
+      // do not spin in an endless throw-and-resubscribe loop.
+      if (!entryHasValue(entry) && entry.watchController === controller) {
+        entry.watchController = null;
+        notifyEntryChange(entry);
+        controller.abort(error);
+      }
     }
   }
 
@@ -1135,7 +1150,10 @@ export function createRendererDataStore<Owner extends object, Lane>(
     error: unknown,
     pending: PendingLoad<unknown> | null,
   ): void {
-    if (pending !== null) entry.pending = null;
+    if (pending !== null) {
+      entry.pending = null;
+      entry.parkedLoad = null;
+    }
     if (entryHasValue(entry)) {
       // A failed refresh or watch keeps the stale value visible and live.
       recordRefreshFailure(entry, error);
@@ -1228,6 +1246,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
 
     entry.lane = lane;
     entry.pending = pending as PendingLoad<unknown>;
+    entry.parkedLoad = null;
     entry.status = entryHasValue(entry) ? "refreshing" : "pending";
     // Install the successor before retiring its predecessor: an abort listener
     // can start a newer refresh or dispose the store synchronously.
@@ -1422,6 +1441,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
     const pending = entry.pending;
     entry.valueController = null;
     entry.pending = null;
+    entry.parkedLoad = null;
     abortPending(entry, pending, reason);
     valueController?.abort(reason);
     stopWatch(entry, reason);
@@ -1630,6 +1650,7 @@ function settleFulfilled<Owner extends object, Lane>(
 ): void {
   entry.error = undefined;
   entry.pending = null;
+  entry.parkedLoad = null;
   entry.refreshFailure = null;
   entry.stale = stale;
   entry.status = "fulfilled";
