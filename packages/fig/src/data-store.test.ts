@@ -2225,6 +2225,109 @@ describe("promised transfer forms", () => {
     expect(derivedTransfers).toBe(0);
     store.dispose();
   });
+
+  it("restarts a push-only watch after a synchronous throw and invalidation", async () => {
+    let attempts = 0;
+    const resource = dataResource<[], string>({
+      key: () => ["push-sync-throw"],
+      watch: ({ publish }) => {
+        attempts += 1;
+        if (attempts === 1) throw new Error("boom");
+        publish("recovered");
+      },
+    });
+    const store = createRendererDataStore<object, null>({
+      getLane: () => null,
+      schedule: () => undefined,
+      watchSources: true,
+    });
+
+    const firstReads: FigDataReads = new Map();
+    let pendingPromise: Promise<unknown> | undefined;
+    try {
+      store.readData(resource, [], firstReads);
+    } catch (thrown) {
+      pendingPromise = thrown as Promise<unknown>;
+    }
+    expect(pendingPromise).toBeDefined();
+    await pendingPromise;
+    expect(attempts).toBe(1);
+    expect(store.inspectDataEntries()[0]?.status).toBe("rejected");
+    expect(store.inspectDataEntries()[0]?.watching).toBeUndefined();
+
+    // Discarding the failed render and immediately invalidating + re-reading
+    // in the same turn must restart the watch instead of suspending forever.
+    store.releaseDataReads(firstReads);
+    store.invalidateData(resource);
+
+    const retryReads: FigDataReads = new Map();
+    let retryPromise: Promise<unknown> | undefined;
+    try {
+      store.readData(resource, [], retryReads);
+    } catch (thrown) {
+      retryPromise = thrown as Promise<unknown>;
+    }
+    expect(retryPromise).toBeDefined();
+    await retryPromise;
+    expect(attempts).toBe(2);
+    expect(store.readData(resource, [], retryReads)).toBe("recovered");
+    store.dispose();
+  });
+
+  it("clears a parked load when watch.publish settles the entry before hydration", async () => {
+    const seeds: Array<unknown> = [];
+    let publishValue: ((value: string) => void) | undefined;
+    const holeError = new Error("hole failed");
+    let firstLoad = true;
+    const resource = dataResource<[], string, string>({
+      key: () => ["parked-watch"],
+      load: (context) => {
+        if (firstLoad) {
+          firstLoad = false;
+          loadContextCapabilities(context)?.attributeError(holeError);
+          return "initial";
+        }
+        seeds.push(context.transferred);
+        return context.transferred ?? "loaded";
+      },
+      transfer: (value) => value,
+      watch: ({ publish }) => {
+        publishValue = publish;
+      },
+    });
+    const store = createRendererDataStore<object, null>({
+      getLane: () => null,
+      schedule: () => undefined,
+      watchSources: true,
+    });
+
+    // Establish an active watch via a committed subscriber, then retire the
+    // entry back to pending through an attributed error while the watch stays live.
+    const reads: FigDataReads = new Map();
+    const owner = {};
+    expect(store.readData(resource, [], reads)).toBe("initial");
+    store.commitDataDependencies(owner, null, reads);
+    await Promise.resolve();
+    expect(publishValue).toBeDefined();
+
+    store.invalidateDataError(holeError);
+    store.awaitTransferForms([["parked-watch"]]);
+    const parked = store.refreshData(resource);
+
+    // Watch publishes while the load is parked.
+    publishValue!("from-watch");
+    await expect(parked).resolves.toMatchObject({
+      status: "aborted",
+      reason: "superseded",
+    });
+
+    // A subsequent hydrate() must apply normally instead of being dropped by
+    // the stale parkedLoad closure or leaving an orphaned seed behind.
+    store.hydrate([{ key: ["parked-watch"], value: "from-hydrate" }]);
+    expect(store.inspectDataEntries()[0]?.value).toBe("from-hydrate");
+    expect(seeds).toEqual([]);
+    store.dispose();
+  });
 });
 
 function waitForNextMacrotask(): Promise<void> {

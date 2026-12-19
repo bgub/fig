@@ -204,6 +204,7 @@ class PayloadDecoder {
   // for asset gates that may never settle.
   private gateRelease: Promise<void> | null = null;
   private releaseGates: (() => void) | null = null;
+  private pendingGates = 0;
   private removeAbortListener: () => void = noop;
   private readonly decodeChild = (model: PayloadModel): unknown =>
     this.decodeModel(model);
@@ -236,9 +237,12 @@ class PayloadDecoder {
   }
 
   abort(reason?: unknown): void {
-    if (this.done) return;
-    const error = new PayloadDecodeAbortedError(reason);
     this.releaseGates?.();
+    if (this.done) {
+      this.removeAbortListener();
+      return;
+    }
+    const error = new PayloadDecodeAbortedError(reason);
     void this.reader?.cancel(error).catch(noop);
     this.rejectUnresolved(error);
     this.settle({ status: "aborted" });
@@ -301,7 +305,9 @@ class PayloadDecoder {
     // No more rows can reference this graph. Drop partial definitions on
     // failure as well as completed ones retained by lazy holes.
     this.objectRefs.clear();
-    this.removeAbortListener();
+    // Keep the abort listener while arrived chunks still wait on asset gates
+    // so aborting after EOF still releases them.
+    if (this.pendingGates === 0) this.removeAbortListener();
     notifyObserver(this.options.onStreamDone, result);
   }
 
@@ -327,9 +333,12 @@ class PayloadDecoder {
         this.gateRelease ??= new Promise<void>((resolve) => {
           this.releaseGates = resolve;
         });
-        void Promise.race([Promise.all(gates), this.gateRelease]).then(() =>
-          this.fulfillChunk(chunk, decoded),
-        );
+        this.pendingGates += 1;
+        void Promise.race([Promise.all(gates), this.gateRelease]).then(() => {
+          this.pendingGates -= 1;
+          if (this.done && this.pendingGates === 0) this.removeAbortListener();
+          this.fulfillChunk(chunk, decoded);
+        });
         return;
       }
       case "client": {

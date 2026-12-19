@@ -932,6 +932,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
     const pending = createPendingLoad<unknown>(null);
     pending.watch = true;
     entry.pending = pending;
+    entry.parkedLoad = null;
     notifyEntryChange(entry);
     scheduleWatchReconcile(entry);
     return pending;
@@ -1045,6 +1046,13 @@ export function createRendererDataStore<Owner extends object, Lane>(
       source.watch(...source.args, context);
     } catch (error) {
       context.fail(error);
+      // A watch that threw synchronously never established a live source.
+      // Retire its controller so a retry after invalidation can restart it.
+      if (entry.watchController === controller) {
+        entry.watchController = null;
+        notifyEntryChange(entry);
+        controller.abort(error);
+      }
     }
   }
 
@@ -1135,7 +1143,10 @@ export function createRendererDataStore<Owner extends object, Lane>(
     error: unknown,
     pending: PendingLoad<unknown> | null,
   ): void {
-    if (pending !== null) entry.pending = null;
+    if (pending !== null) {
+      entry.pending = null;
+      entry.parkedLoad = null;
+    }
     if (entryHasValue(entry)) {
       // A failed refresh or watch keeps the stale value visible and live.
       recordRefreshFailure(entry, error);
@@ -1228,6 +1239,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
 
     entry.lane = lane;
     entry.pending = pending as PendingLoad<unknown>;
+    entry.parkedLoad = null;
     entry.status = entryHasValue(entry) ? "refreshing" : "pending";
     // Install the successor before retiring its predecessor: an abort listener
     // can start a newer refresh or dispose the store synchronously.
@@ -1422,6 +1434,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
     const pending = entry.pending;
     entry.valueController = null;
     entry.pending = null;
+    entry.parkedLoad = null;
     abortPending(entry, pending, reason);
     valueController?.abort(reason);
     stopWatch(entry, reason);
@@ -1630,6 +1643,7 @@ function settleFulfilled<Owner extends object, Lane>(
 ): void {
   entry.error = undefined;
   entry.pending = null;
+  entry.parkedLoad = null;
   entry.refreshFailure = null;
   entry.stale = stale;
   entry.status = "fulfilled";

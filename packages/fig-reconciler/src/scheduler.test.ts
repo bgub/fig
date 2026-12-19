@@ -153,6 +153,38 @@ describe("scheduler", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("keeps draining remaining queued tasks after a task callback throws", async () => {
+    const ticks: Array<() => void> = [];
+    vi.stubGlobal("setImmediate", (callback: () => void) => {
+      ticks.push(callback);
+      return 0;
+    });
+    vi.resetModules();
+
+    try {
+      const mod = await import("./scheduler.ts");
+      const calls: string[] = [];
+
+      mod.scheduleCallback(mod.ImmediatePriority, () => {
+        calls.push("throws");
+        throw new Error("boom");
+      });
+      mod.scheduleCallback(mod.ImmediatePriority, () => {
+        calls.push("after");
+      });
+
+      expect(ticks).toHaveLength(1);
+      expect(() => ticks.shift()!()).toThrow("boom");
+      expect(ticks).toHaveLength(1);
+      ticks.shift()!();
+      expect(calls).toEqual(["throws", "after"]);
+      expect(ticks).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  });
 });
 
 it("preserves FIFO ties across continuations and callback preemption", async () => {

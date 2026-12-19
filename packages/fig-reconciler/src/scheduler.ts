@@ -220,7 +220,7 @@ function performWorkUntilDeadline(): void {
   try {
     hasMoreWork = flushWork(startTime);
   } finally {
-    if (hasMoreWork) scheduleHostCallback();
+    if (hasMoreWork || taskQueue.length > 0) scheduleHostCallback();
     else messageLoopRunning = false;
   }
 }
@@ -266,7 +266,13 @@ function runNextTask(queue: Task[]): void {
   const task = queue[0];
   const callback = task.callback;
   task.callback = null;
-  const continuation = callback?.();
+  let continuation: SchedulerCallback | undefined;
+  try {
+    continuation = callback?.();
+  } catch (error) {
+    if (queue[0] === task) queue.shift();
+    throw error;
+  }
   if (typeof continuation === "function") task.callback = continuation;
   // A callback may have inserted more urgent work ahead of itself.
   else if (queue[0] === task) queue.shift();
