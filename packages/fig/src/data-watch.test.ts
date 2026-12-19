@@ -318,18 +318,62 @@ describe("watched data resources", () => {
 
   it("converts a synchronously throwing watch into a failure", async () => {
     const error = new Error("boom");
+    let starts = 0;
     const resource = dataResource<[], string>({
       key: () => ["throws"],
       load: () => "loaded",
       watch: () => {
+        starts += 1;
         throw error;
       },
     });
-    const store = clientStore();
+    const owner = {};
+    const store = createRendererDataStore<object, null>({
+      getLane: () => null,
+      schedule: (subscriber) => {
+        if (starts < 5) read(store, subscriber, resource, []);
+      },
+      watchSources: true,
+    });
     store.hydrate([{ key: ["throws"], value: "visible" }]);
-    read(store, {}, resource, []);
+    read(store, owner, resource, []);
     await flushMicrotasks();
+    await flushMicrotasks();
+    expect(starts).toBe(1);
     expect(store.inspectDataEntries()[0]?.refreshError).toBe(error);
+    store.dispose();
+  });
+
+  it("does not restart a rejected push-only watch while another retainer remains", async () => {
+    let starts = 0;
+    const resource = dataResource<[], string>({
+      key: () => ["push-retained-throw"],
+      watch: () => {
+        starts += 1;
+        throw new Error("boom");
+      },
+    });
+    const store = clientStore();
+    const firstReads: FigDataReads = new Map();
+    const secondReads: FigDataReads = new Map();
+    let pending: Promise<unknown> | undefined;
+    try {
+      store.readData(resource, [], firstReads);
+    } catch (thrown) {
+      pending = thrown as Promise<unknown>;
+    }
+    try {
+      store.readData(resource, [], secondReads);
+    } catch {}
+    await pending;
+    expect(starts).toBe(1);
+
+    // Releasing one retainer while another remains must not auto-retry the
+    // rejected watch without an explicit invalidation.
+    store.releaseDataReads(firstReads);
+    await flushMicrotasks();
+    expect(starts).toBe(1);
+    store.releaseDataReads(secondReads);
     store.dispose();
   });
 

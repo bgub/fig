@@ -1000,8 +1000,13 @@ export function createRendererDataStore<Owner extends object, Lane>(
     }
     if (entry.subscribers.size > 0) return true;
     // A push-only entry's watch is also its read: anything holding the entry
-    // (an uncommitted read, an awaiting caller, a dependent) holds it open.
-    return source.resource.load === undefined && isHeld(entry);
+    // (an uncommitted read, an awaiting caller, a dependent) holds it open
+    // until it rejects (when reads must wait for explicit invalidation).
+    return (
+      source.resource.load === undefined &&
+      entry.status !== "rejected" &&
+      isHeld(entry)
+    );
   }
 
   function reconcileWatch(entry: Entry<Owner, Lane>): void {
@@ -1046,9 +1051,11 @@ export function createRendererDataStore<Owner extends object, Lane>(
       source.watch(...source.args, context);
     } catch (error) {
       context.fail(error);
-      // A watch that threw synchronously never established a live source.
-      // Retire its controller so a retry after invalidation can restart it.
-      if (entry.watchController === controller) {
+      // Without a visible value the entry rejects into an ErrorBoundary;
+      // retire the dead controller so retrying after invalidation restarts it.
+      // With a visible value, keep the failed generation parked so recommits
+      // do not spin in an endless throw-and-resubscribe loop.
+      if (!entryHasValue(entry) && entry.watchController === controller) {
         entry.watchController = null;
         notifyEntryChange(entry);
         controller.abort(error);

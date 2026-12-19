@@ -235,5 +235,5 @@ Each decode creates fresh element objects. Normal keys and reconciliation preser
 | Hole `error` row | That hole rejects into its nearest ErrorBoundary; the root remains published. |
 | Failure after root | Every unresolved hole rejects; completed content remains published. |
 | Client-reference resolution failure | The referencing component rejects into its nearest ErrorBoundary. |
-| Abort or supersession | Remaining rows are ignored, holes cancel, and `onStreamDone` reports aborted. |
+| Abort or supersession | Remaining rows are ignored, holes cancel, and `onStreamDone` reports aborted. Aborting after stream EOF releases arrived-but-gated content without firing `onStreamDone` again. |
 | Late data or asset row | The generation guard ignores it. |
