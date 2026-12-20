@@ -4,6 +4,7 @@ import {
   type FigNode,
   readPromise,
   Suspense,
+  transition,
   useState,
   ViewTransition,
 } from "@bgub/fig";
@@ -1810,6 +1811,83 @@ describe("@bgub/fig-tanstack-router", () => {
       router.stores.setMatches(updated);
     });
     expect(container.textContent).toBe("v2");
+  });
+
+  it("retires a queued urgent pendingMs fallback even when superseded inside an enclosing transition", async () => {
+    let resolveA: (() => void) | undefined;
+    const loaderA = new Promise<string>((resolve) => {
+      resolveA = () => resolve("a");
+    });
+    let resolveB: (() => void) | undefined;
+    const loaderB = new Promise<string>((resolve) => {
+      resolveB = () => resolve("b");
+    });
+    let pendingMounts = 0;
+
+    const rootRoute = createRootRoute({ component: Outlet });
+    const homeRoute = createRoute({
+      component: () => createElement("h1", null, "home"),
+      getParentRoute: () => rootRoute,
+      path: "/",
+    });
+    const routeA = createRoute({
+      component: () => createElement("h1", null, "a"),
+      getParentRoute: () => rootRoute,
+      loader: () => loaderA,
+      path: "a",
+      pendingComponent: () => {
+        pendingMounts += 1;
+        return createElement("h1", null, "loading-a");
+      },
+      pendingMs: 0,
+    });
+    const routeB = createRoute({
+      component: () => createElement("h1", null, "b"),
+      getParentRoute: () => rootRoute,
+      loader: () => loaderB,
+      path: "b",
+    });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([homeRoute, routeA, routeB]),
+    });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    await act(() => root.render(createElement(RouterProvider, { router })));
+    await act(() => waitForRouterIdle(router));
+    expect(container.textContent).toBe("home");
+
+    // Start Nav A (`pendingMs: 0`): once its urgent offer is queued (before it
+    // commits), supersede with Nav B inside an enclosing `transition()`.
+    let navB: Promise<void> | undefined;
+    const originalStartTransition = router.startTransition;
+    router.startTransition = (callback, expected) => {
+      const result = originalStartTransition(callback, expected);
+      if (expected.some((match) => match.routeId === "/a")) {
+        router.startTransition = originalStartTransition;
+        transition(() => {
+          navB = router.navigate({ to: "/b" } as never);
+        });
+      }
+      return result;
+    };
+
+    void router.navigate({ to: "/a" } as never);
+    await waitForCondition(() => navB !== undefined);
+    await act(() => Promise.resolve());
+
+    expect(pendingMounts).toBe(0);
+    expect(container.textContent).toBe("home");
+
+    resolveA?.();
+    resolveB?.();
+    await act(async () => {
+      await navB;
+    });
+    await act(() => waitForRouterIdle(router));
+    expect(container.textContent).toBe("b");
   });
 
   it("commits pendingMs fallback urgently when navigating across routes sharing a pending component", async () => {

@@ -1,4 +1,5 @@
 import { transition, useBeforePaint } from "@bgub/fig";
+import { flushSync } from "@bgub/fig-dom";
 import type { RouterHistory } from "@tanstack/history";
 import {
   _getRenderedMatches,
@@ -131,7 +132,9 @@ export function Transitioner({
         const urgent = pendingUrgent;
         settleTransition(acknowledgement, false);
         if (urgent) {
-          retire(superseded);
+          flushSync(() => {
+            retire(superseded);
+          });
         } else {
           transition(() => {
             retire(superseded);
