@@ -45,11 +45,11 @@ The style item writes `src/styles/fig-cn.css` and adds an import to your global
 stylesheet. If your stylesheet lives outside `src/styles`, adjust that relative
 import. Install the theme once.
 
-You can also omit the `registries` entry and install by URL. Dependencies still
-come from fig-cn.
+You can also omit the `registries` entry and install by URL (include `style.json`
+once for the theme). Dependencies still come from fig-cn.
 
 ```sh
-npx shadcn add https://fig.bgub.dev/r/dialog.json
+npx shadcn add https://fig.bgub.dev/r/style.json https://fig.bgub.dev/r/dialog.json
 ```
 
 ## Local registry
