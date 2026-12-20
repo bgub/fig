@@ -48,9 +48,11 @@ function resolveViewTransitionTypes(
 export function Transitioner({
   committedMatches,
   render,
+  retire,
 }: {
   committedMatches: { current: Array<AnyRouteMatch> | null };
   render: (matches: Array<AnyRouteMatch>) => void;
+  retire: (superseded: Array<AnyRouteMatch>) => void;
 }): null {
   const router = useRouter<AnyRouter>() as TransitionRouter;
   const acknowledgement = (router._rendered ??= []);
@@ -63,6 +65,7 @@ export function Transitioner({
       // that has not committed to the screen (including after supersession),
       // so non-navigation store notifications cannot promote them urgently.
       let liveMatchesDesynced = false;
+      let pendingUrgent = false;
       const startTransition = (
         callback: () => void,
         expected: Array<AnyRouteMatch>,
@@ -70,7 +73,12 @@ export function Transitioner({
         new Promise<boolean>((resolve, reject) => {
           settleTransition(acknowledgement, false);
           liveMatchesDesynced = true;
+          const isPendingOffer = _getRenderedMatches(expected).some(
+            (match) => match.status === "pending",
+          );
+          pendingUrgent = isPendingOffer;
           const settle = (rendered: boolean) => {
+            pendingUrgent = false;
             if (rendered) liveMatchesDesynced = false;
             resolve(rendered);
           };
@@ -84,11 +92,7 @@ export function Transitioner({
               reject(error);
             }
           };
-          if (
-            _getRenderedMatches(expected).some(
-              (match) => match.status === "pending",
-            )
-          ) {
+          if (isPendingOffer) {
             run();
             return;
           }
@@ -116,15 +120,21 @@ export function Transitioner({
       router._cancelTransition = cancelTransition;
 
       // When a new navigation begins while an earlier transition is still
-      // uncommitted (for example suspended in Fig), settle and retire that
-      // pending state update so it cannot commit while the replacement loads.
+      // uncommitted (for example suspended in Fig or an urgent pending offer),
+      // settle and retire that pending state update on the matching lane. If
+      // the earlier navigation already committed during a deferred native
+      // view-transition capture, `retire` observes the updated committed
+      // matches and becomes a no-op instead of bouncing backwards.
       const unsubscribeBeforeLoad = router.subscribe("onBeforeLoad", () => {
-        if (acknowledgement.length === 0) return;
+        const superseded = acknowledgement[0];
+        if (superseded === undefined) return;
+        const urgent = pendingUrgent;
         settleTransition(acknowledgement, false);
-        const committed = committedMatches.current;
-        if (committed !== null) {
+        if (urgent) {
+          retire(superseded);
+        } else {
           transition(() => {
-            render(committed);
+            retire(superseded);
           });
         }
       });
@@ -160,7 +170,7 @@ export function Transitioner({
       );
       return undefined;
     },
-    [acknowledgement, committedMatches, render, router],
+    [acknowledgement, render, retire, router],
   );
 
   useBeforePaint(

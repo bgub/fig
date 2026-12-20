@@ -97,6 +97,19 @@ export function RouterProvider<TRouter extends AnyRouter = RegisteredRouter>({
     },
     [router],
   );
+  const retireMatches = useCallback(
+    (superseded: Array<AnyRouteMatch>) => {
+      setRendered((previous) => {
+        if (previous.router !== router || previous.matches !== superseded) {
+          return previous;
+        }
+        const committed = committedMatches.current;
+        if (committed === null || committed === superseded) return previous;
+        return { matches: committed, router };
+      });
+    },
+    [committedMatches, router],
+  );
 
   for (const key in options) {
     if (!Object.hasOwn(options, key)) continue;
@@ -121,6 +134,7 @@ export function RouterProvider<TRouter extends AnyRouter = RegisteredRouter>({
       : createElement(Transitioner, {
           committedMatches,
           render: renderMatches,
+          retire: retireMatches,
         });
 
   return createElement(

@@ -1634,6 +1634,184 @@ describe("@bgub/fig-tanstack-router", () => {
     }
   });
 
+  it("does not bounce backwards when a deferred native view transition is superseded before its update callback runs", async () => {
+    let resolveSlowB: (() => void) | undefined;
+    const slowB = new Promise<string>((resolve) => {
+      resolveSlowB = () => resolve("b");
+    });
+    const rootRoute = createRootRoute({ component: Outlet });
+    const homeRoute = createRoute({
+      component: () =>
+        createElement(
+          ViewTransition,
+          { default: "auto", name: "page-title" },
+          createElement("h1", null, "home"),
+        ),
+      getParentRoute: () => rootRoute,
+      path: "/",
+    });
+    const routeA = createRoute({
+      component: () =>
+        createElement(
+          ViewTransition,
+          { default: "auto", name: "page-title" },
+          createElement("h1", null, "a"),
+        ),
+      getParentRoute: () => rootRoute,
+      path: "a",
+    });
+    const routeB = createRoute({
+      component: () =>
+        createElement(
+          ViewTransition,
+          { default: "auto", name: "page-title" },
+          createElement("h1", null, "b"),
+        ),
+      getParentRoute: () => rootRoute,
+      loader: () => slowB,
+      path: "b",
+    });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([homeRoute, routeA, routeB]),
+    });
+
+    const swaps: string[] = [];
+    let releaseDeferredUpdate: (() => void) | undefined;
+    let deferNext = false;
+    const nativeViewTransition = vi.fn(
+      (
+        arg:
+          | (() => void | Promise<void>)
+          | {
+              types?: ReadonlyArray<string>;
+              update: () => void | Promise<void>;
+            },
+      ) => {
+        const update = typeof arg === "function" ? arg : arg.update;
+        const before = container.querySelector("h1")?.textContent ?? "";
+        if (deferNext) {
+          deferNext = false;
+          let resolveFinished: (() => void) | undefined;
+          let resolveReady: (() => void) | undefined;
+          const finished = new Promise<void>((resolve) => {
+            resolveFinished = resolve;
+          });
+          const ready = new Promise<void>((resolve) => {
+            resolveReady = resolve;
+          });
+          releaseDeferredUpdate = () => {
+            void Promise.resolve(update()).then(() => {
+              swaps.push(
+                `${before} -> ${container.querySelector("h1")?.textContent ?? ""}`,
+              );
+              resolveReady?.();
+              resolveFinished?.();
+            });
+          };
+          return { finished, ready };
+        }
+        const finished = Promise.resolve(update()).then(() => {
+          swaps.push(
+            `${before} -> ${container.querySelector("h1")?.textContent ?? ""}`,
+          );
+        });
+        return { finished, ready: Promise.resolve() };
+      },
+    );
+    const viewTransitionDocument = document as unknown as {
+      startViewTransition: typeof nativeViewTransition | undefined;
+    };
+    const previousStartViewTransition =
+      viewTransitionDocument.startViewTransition;
+    viewTransitionDocument.startViewTransition = nativeViewTransition;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    try {
+      await act(() => root.render(createElement(RouterProvider, { router })));
+      await act(() => waitForRouterIdle(router));
+      swaps.length = 0;
+
+      // Start Nav A and hold its native view-transition update callback.
+      deferNext = true;
+      void router.navigate({ to: "/a" } as never);
+      await waitForCondition(() => releaseDeferredUpdate !== undefined);
+
+      // Supersede with slow Nav B while A's capture is still pending.
+      const navB = router.navigate({ to: "/b" } as never);
+      await waitForCondition(
+        () => router.stores.location.get().pathname === "/b",
+      );
+
+      // Release A's deferred update callback: A commits, and retirement must
+      // NOT bounce backwards (`a -> home`) while B loads.
+      await act(async () => {
+        releaseDeferredUpdate?.();
+        await Promise.resolve();
+      });
+      expect(container.querySelector("h1")?.textContent).toBe("a");
+      expect(swaps).toEqual(["home -> a"]);
+
+      // Finish B: transitions cleanly from `a -> b`.
+      resolveSlowB?.();
+      await act(async () => {
+        await navB;
+      });
+      await act(() => waitForRouterIdle(router));
+      expect(container.querySelector("h1")?.textContent).toBe("b");
+      expect(swaps).toEqual(["home -> a", "a -> b"]);
+    } finally {
+      viewTransitionDocument.startViewTransition = previousStartViewTransition;
+    }
+  });
+
+  it("settles initial preloaded mount acknowledgement and applies subsequent match updates", async () => {
+    const rootRoute = createRootRoute({ component: Outlet });
+    const homeRoute = createRoute({
+      component: HomeData,
+      getParentRoute: () => rootRoute,
+      loader: () => "v1",
+      path: "/",
+    });
+    function HomeData(): FigNode {
+      const data = homeRoute.useMatch({
+        select: (match) => String(match.loaderData),
+      });
+      return createElement("h1", null, data);
+    }
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([homeRoute]),
+    });
+    let onRenderedCalls = 0;
+    router.subscribe("onRendered", () => {
+      onRenderedCalls += 1;
+    });
+    await router.load();
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    await act(() => root.render(createElement(RouterProvider, { router })));
+    expect(container.textContent).toBe("v1");
+    expect(onRenderedCalls).toBe(1);
+    expect(router._rendered).toEqual([]);
+
+    const updated = router.stores.matches
+      .get()
+      .map((match) =>
+        match.routeId === "/" ? { ...match, loaderData: "v2" } : match,
+      );
+    await act(() => {
+      router.stores.setMatches(updated);
+    });
+    expect(container.textContent).toBe("v2");
+  });
+
   it("commits pendingMs fallback urgently when navigating across routes sharing a pending component", async () => {
     let resolveSecond: (() => void) | undefined;
     const secondLoader = new Promise<string>((resolve) => {
