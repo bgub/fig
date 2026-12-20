@@ -1,3 +1,18 @@
+## @bgub/fig-tanstack-router@2.1.4
+
+### Fix lifecycle and cancellation edge cases found by formal verification
+
+- Release pending payload asset gates when `decodePayloadStream` aborts after stream EOF, and detach the abort listener once all pending gates settle.
+- Retire `watchController` when a value-less data resource's `watch` callback throws synchronously so push-only resources restart cleanly after invalidation without looping when a value is visible, and clear stale `parkedLoad` callbacks whenever an entry's pending load is replaced or settled.
+- Continue draining remaining queued tasks in the reconciler scheduler if a task callback throws.
+- Preserve outer navigation attempt state across reentrant `runNavigationAttempt` calls in the TanStack Router navigation broker.
+
+### Keep route swaps inside the navigation transition and forward view-transition types
+
+- `RouterProvider` now owns the rendered match snapshot in lane-aware Fig state instead of reading live per-match external stores during render. `Matches`, `Outlet`, `Match`, `HeadContent`, `Scripts`, `useMatches`, and route-match hooks (including cross-route `{ from }` reads) all read from that snapshot, while `Transitioner` syncs non-navigation store updates (such as background reloads) only when no transition commit is pending. Urgent updates (such as Router Core's `isFetching` updates during `beforeLoad`) can no longer commit the next route synchronously and skip `<ViewTransition>` morphs or Suspense semantics on cached, preloaded, param-only, or back/forward navigations.
+- Pending UI offered by Router Core after `pendingMs` now commits urgently so routes sharing a `Suspense` boundary reveal their fallback.
+- `viewTransition: { types }` on `navigate`, `<Link>`, and `defaultViewTransition` now resolves transition types and forwards them to Fig's `transition(..., { types })`.
+
 ## @bgub/fig-tanstack-router@2.1.3
 
 ### Improve runtime performance and shrink TanStack adapter bundles
