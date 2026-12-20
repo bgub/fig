@@ -224,7 +224,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "25.2 kB"
+      "limit": "25.5 kB"
     },
     {
       "path": "packages/fig-headless/dist/popup/position.js",

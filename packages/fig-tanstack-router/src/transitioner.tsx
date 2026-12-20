@@ -1,6 +1,7 @@
 import { transition, useBeforePaint } from "@bgub/fig";
 import type { RouterHistory } from "@tanstack/history";
 import {
+  _getRenderedMatches,
   type AnyRouteMatch,
   type AnyRouter,
   getLocationChangeInfo,
@@ -27,21 +28,28 @@ function resolveViewTransitionTypes(
   viewTransition: boolean | ViewTransitionOptions | undefined,
 ): Array<string> | undefined {
   if (!viewTransition || typeof viewTransition !== "object") return undefined;
-  const types =
-    typeof viewTransition.types === "function"
-      ? viewTransition.types(
-          getLocationChangeInfo(
-            router.latestLocation,
-            router.stores.resolvedLocation.get(),
-          ),
-        )
-      : viewTransition.types;
-  return types && types.length > 0 ? types : undefined;
+  try {
+    const types =
+      typeof viewTransition.types === "function"
+        ? viewTransition.types(
+            getLocationChangeInfo(
+              router.latestLocation,
+              router.stores.resolvedLocation.get(),
+            ),
+          )
+        : viewTransition.types;
+    return types && types.length > 0 ? types : undefined;
+  } catch (error) {
+    console.error("Error resolving view transition types", error);
+    return undefined;
+  }
 }
 
 export function Transitioner({
+  committedMatches,
   render,
 }: {
+  committedMatches: { current: Array<AnyRouteMatch> | null };
   render: (matches: Array<AnyRouteMatch>) => void;
 }): null {
   const router = useRouter<AnyRouter>() as TransitionRouter;
@@ -51,23 +59,36 @@ export function Transitioner({
     (signal) => {
       let nextTransitionId = 0;
       let nextTransitionTypes: ReadonlyArray<string> | undefined;
+      // True whenever `router.stores.matches` holds matches from a navigation
+      // that has not committed to the screen (including after supersession),
+      // so non-navigation store notifications cannot promote them urgently.
+      let liveMatchesDesynced = false;
       const startTransition = (
         callback: () => void,
         expected: Array<AnyRouteMatch>,
       ) =>
         new Promise<boolean>((resolve, reject) => {
           settleTransition(acknowledgement, false);
-          acknowledgement.push(expected, resolve);
+          liveMatchesDesynced = true;
+          const settle = (rendered: boolean) => {
+            if (rendered) liveMatchesDesynced = false;
+            resolve(rendered);
+          };
+          acknowledgement.push(expected, settle);
           const run = () => {
             try {
               render(expected);
               callback();
             } catch (error) {
-              if (acknowledgement[1] === resolve) acknowledgement.length = 0;
+              if (acknowledgement[1] === settle) acknowledgement.length = 0;
               reject(error);
             }
           };
-          if (expected.some((match) => match.status === "pending")) {
+          if (
+            _getRenderedMatches(expected).some(
+              (match) => match.status === "pending",
+            )
+          ) {
             run();
             return;
           }
@@ -94,20 +115,35 @@ export function Transitioner({
       router.startViewTransition = startRouterViewTransition;
       router._cancelTransition = cancelTransition;
 
-      // Sync non-navigation store updates (such as background reloads and
-      // `isFetching` toggles) into Fig state. Ignored while a navigation
-      // transition is awaiting commit so uncommitted matches never leak into
-      // urgent renders.
+      // When a new navigation begins while an earlier transition is still
+      // uncommitted (for example suspended in Fig), settle and retire that
+      // pending state update so it cannot commit while the replacement loads.
+      const unsubscribeBeforeLoad = router.subscribe("onBeforeLoad", () => {
+        if (acknowledgement.length === 0) return;
+        settleTransition(acknowledgement, false);
+        const committed = committedMatches.current;
+        if (committed !== null) {
+          transition(() => {
+            render(committed);
+          });
+        }
+      });
+
       const unsubscribeMatches = router.stores.matches.subscribe?.(
         (nextMatches) => {
-          if (acknowledgement.length === 0) render(nextMatches);
+          if (!liveMatchesDesynced && acknowledgement.length === 0) {
+            render(nextMatches);
+          }
         },
       ).unsubscribe;
-      if (acknowledgement.length === 0) render(router.stores.matches.get());
+      if (!liveMatchesDesynced && acknowledgement.length === 0) {
+        render(router.stores.matches.get());
+      }
 
       signal.addEventListener(
         "abort",
         () => {
+          unsubscribeBeforeLoad();
           unsubscribeMatches?.();
           cancelTransition();
           if (router.startTransition === startTransition) {
@@ -124,13 +160,16 @@ export function Transitioner({
       );
       return undefined;
     },
-    [acknowledgement, render, router],
+    [acknowledgement, committedMatches, render, router],
   );
 
   useBeforePaint(
     (signal) => {
       setupScrollRestoration(router);
       const unsubscribe = router.history.subscribe((update: HistoryUpdate) => {
+        if (update.action.type !== "PUSH" && update.action.type !== "REPLACE") {
+          router.shouldViewTransition = undefined;
+        }
         void router.load(update).catch(logRouterLoadError);
       });
       signal.addEventListener("abort", unsubscribe, { once: true });
@@ -165,21 +204,25 @@ export function Transitioner({
         resolvedLocation.state.__TSR_key === location.state.__TSR_key
       ) {
         const matches = router.stores.matches.get();
-        render(matches);
-        acknowledgement.push(matches, (rendered) => {
-          if (rendered) {
-            router.emit({
-              type: "onRendered",
-              ...getLocationChangeInfo(resolvedLocation, resolvedLocation),
-            });
-          }
-        });
+        const emitRendered = () =>
+          router.emit({
+            type: "onRendered",
+            ...getLocationChangeInfo(resolvedLocation, resolvedLocation),
+          });
+        if (committedMatches.current === matches) {
+          emitRendered();
+        } else {
+          render(matches);
+          acknowledgement.push(matches, (rendered) => {
+            if (rendered) emitRendered();
+          });
+        }
       } else if (router.ssr === undefined && !router._tx) {
         void router.load().catch(logRouterLoadError);
       }
       return undefined;
     },
-    [acknowledgement, render, router, router.history],
+    [acknowledgement, committedMatches, render, router, router.history],
   );
 
   return null;

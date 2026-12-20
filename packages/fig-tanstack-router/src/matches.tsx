@@ -7,6 +7,7 @@ import {
   readPromise,
   Suspense,
   useBeforePaint,
+  useCallback,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -70,17 +71,32 @@ export function RouterProvider<TRouter extends AnyRouter = RegisteredRouter>({
   // The route tree and route-match hooks render from one lane-aware Fig state
   // snapshot rather than reading live external stores. Navigations update this
   // state inside Fig transitions; urgent renders keep the committed matches
-  // until the transition commits.
-  const [matches, setMatches] = useState<Array<AnyRouteMatch>>(() =>
-    router.stores.matches.get(),
+  // until the transition commits. Scoping state to router identity ensures
+  // swapping the router prop never renders the old router's matches against
+  // the new route tree.
+  const [rendered, setRendered] = useState<{
+    matches: Array<AnyRouteMatch>;
+    router: AnyRouter;
+  }>(() => ({
+    matches: router.stores.matches.get(),
+    router,
+  }));
+  const matches =
+    rendered.router === router ? rendered.matches : router.stores.matches.get();
+  const committedMatches = useMemo<{ current: Array<AnyRouteMatch> | null }>(
+    () => ({ current: null }),
+    [router],
   );
-  useBeforePaint(() => {
-    const acknowledgement = router._rendered;
-    if (acknowledgement?.[0] === matches) {
-      settleTransition(acknowledgement, true);
-    }
-    return undefined;
-  }, [matches, router]);
+  const renderMatches = useCallback(
+    (nextMatches: Array<AnyRouteMatch>) => {
+      setRendered((previous) =>
+        previous.router === router && previous.matches === nextMatches
+          ? previous
+          : { matches: nextMatches, router },
+      );
+    },
+    [router],
+  );
 
   for (const key in options) {
     if (!Object.hasOwn(options, key)) continue;
@@ -96,13 +112,16 @@ export function RouterProvider<TRouter extends AnyRouter = RegisteredRouter>({
 
   const manifest = router.ssr?.manifest;
   const contextValue = useMemo(
-    () => ({ manifest, ownerDocument, router }),
-    [manifest, ownerDocument, router],
+    () => ({ committedMatches, manifest, ownerDocument, router }),
+    [committedMatches, manifest, ownerDocument, router],
   );
   const transitioner =
     (isServer ?? router.isServer)
       ? createElement(ServerTransitioner)
-      : createElement(Transitioner, { render: setMatches });
+      : createElement(Transitioner, {
+          committedMatches,
+          render: renderMatches,
+        });
 
   return createElement(
     RouterContext,
@@ -117,8 +136,17 @@ const ServerTransitioner =
   (isServer ?? true) ? () => null : (undefined as never);
 
 export function Matches(): FigNode {
-  const router = useRouter<AnyRouter>();
-  const firstRouteId = readRenderedMatches(router)[0]?.routeId;
+  const { committedMatches, router } = readRouterContext();
+  const matches = readRenderedMatches(router);
+  useBeforePaint(() => {
+    if (committedMatches !== undefined) committedMatches.current = matches;
+    const acknowledgement = router._rendered;
+    if (acknowledgement?.[0] === matches) {
+      settleTransition(acknowledgement, true);
+    }
+    return undefined;
+  }, [committedMatches, matches, router]);
+  const firstRouteId = matches[0]?.routeId;
   const content =
     firstRouteId === undefined
       ? null

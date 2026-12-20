@@ -61,6 +61,7 @@ export type RouteMatchResult<
   : TSelected;
 
 interface RouterContextValue {
+  committedMatches?: { current: Array<AnyRouteMatch> | null };
   manifest?: Manifest;
   ownerDocument: Document | undefined;
   router: AnyRouter;
