@@ -54,6 +54,8 @@ The adapter uses Router Core's conditional `isServer` export so browser bundles 
 
 In the browser, each navigation render is scheduled inside a Fig transition. Route loading itself does not keep an ambient transition scope open. The previous route stays visible while the next route loads. If Router Core intentionally publishes pending UI after `pendingMs`, that commit is urgent. The adapter tracks the full async lifetime in `router.state.isTransitioning` and ignores completion from superseded navigation.
 
+Router Core publishes the next matches to its stores before Fig commits a navigation, and some store updates land outside the transition (for example a parent match's context after `beforeLoad`). While a navigation is pending, `Matches`, `Outlet`, and each route's match therefore ignore the live stores. The navigation's transition render uses the matches it was given; an urgent re-render keeps the matches that were on screen when the navigation started. Only the transition commit swaps routes or match data, so Suspense semantics and structural view transitions hold for fresh, cached, preloaded, param-only, and back/forward navigations. Once the navigation settles, routes read the live stores again, including background reloads. Hooks that read the whole router state (`useRouterState`, `useLocation`, `useMatches`) still follow the live stores.
+
 TanStack's document-level view-transition wrapper is disabled. Route animation belongs to Fig's structural `<ViewTransition>` boundaries; the two systems must not nest browser transitions.
 
 A successful navigation reports lifecycle events in this order:

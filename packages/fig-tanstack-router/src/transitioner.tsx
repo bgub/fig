@@ -23,8 +23,12 @@ export function settleTransition(
 
 export function Transitioner({
   render,
+  shownMatches,
 }: {
   render: (matches: Array<AnyRouteMatch>) => void;
+  // Matches on screen when the pending navigation started. A superseding
+  // navigation keeps them: its predecessor never committed.
+  shownMatches: { current: Array<AnyRouteMatch> };
 }): null {
   const router = useRouter<AnyRouter>() as TransitionRouter;
   const acknowledgement = (router._rendered ??= []);
@@ -36,6 +40,9 @@ export function Transitioner({
         expected: Array<AnyRouteMatch>,
       ) =>
         new Promise<boolean>((resolve, reject) => {
+          if (acknowledgement.length === 0) {
+            shownMatches.current = router.stores.matches.get();
+          }
           settleTransition(acknowledgement, false);
           acknowledgement.push(expected, resolve);
           transition(() => {
@@ -81,7 +88,7 @@ export function Transitioner({
       );
       return undefined;
     },
-    [acknowledgement, render, router],
+    [acknowledgement, render, router, shownMatches],
   );
 
   useBeforePaint(
@@ -121,7 +128,10 @@ export function Transitioner({
         resolvedLocation?.href === location.href &&
         resolvedLocation.state.__TSR_key === location.state.__TSR_key
       ) {
-        acknowledgement.push(router.stores.matches.get(), (rendered) => {
+        const matches = router.stores.matches.get();
+        shownMatches.current = matches;
+        render(matches);
+        acknowledgement.push(matches, (rendered) => {
           if (rendered) {
             router.emit({
               type: "onRendered",
@@ -134,7 +144,7 @@ export function Transitioner({
       }
       return undefined;
     },
-    [acknowledgement, router, router.history],
+    [acknowledgement, render, router, router.history, shownMatches],
   );
 
   return null;

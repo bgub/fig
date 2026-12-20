@@ -9,6 +9,9 @@ import { Document, NotFound } from "../app-shell.tsx";
 import { initialThemeResource } from "../data.ts";
 
 export const Route = createRootRouteWithContext<StartDataContext>()({
+  // Like app-level auth or locale context. Router Core publishes it outside
+  // the navigation transition, which the repeated view-transition e2e covers.
+  beforeLoad: () => ({ rootBeforeLoad: true }),
   component: RootDocument,
   head: () => ({
     links: [{ href: styleUrl, precedence: "app", rel: "stylesheet" }],

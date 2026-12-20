@@ -926,6 +926,121 @@ describe("@bgub/fig-tanstack-router", () => {
     }
   });
 
+  it("commits every route swap inside the navigation transition", async () => {
+    // A parent `beforeLoad` makes Router Core publish match context outside the
+    // navigation transition. The urgent re-render it causes must keep showing
+    // the committed route, so the swap still commits (and animates) only with
+    // the transition, whether the next route is fresh, cached, preloaded,
+    // reached by a param change, or reached through history. Revisits serve
+    // the cached match, then show the background reload once it lands.
+    const loads = new Map<string, number>();
+    const rootRoute = createRootRoute({
+      beforeLoad: () => ({ fromRoot: true }),
+      component: Outlet,
+    });
+    const homeRoute = createRoute({
+      component: () =>
+        createElement(
+          ViewTransition,
+          { default: "auto", name: "home-title" },
+          createElement("h1", null, "home"),
+        ),
+      getParentRoute: () => rootRoute,
+      path: "/",
+    });
+    const postRoute = createRoute({
+      component: PostTitle,
+      getParentRoute: () => rootRoute,
+      loader: ({ params }) => {
+        const count = (loads.get(params.slug) ?? 0) + 1;
+        loads.set(params.slug, count);
+        return count === 1
+          ? `post ${params.slug}`
+          : `post ${params.slug} v${count}`;
+      },
+      path: "posts/$slug",
+    });
+    function PostTitle(): FigNode {
+      const title = postRoute.useMatch({
+        select: (match) => String(match.loaderData),
+      });
+      return createElement(
+        ViewTransition,
+        { default: "auto", name: "post-title" },
+        createElement("h1", null, title),
+      );
+    }
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([homeRoute, postRoute]),
+    });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const swaps: string[] = [];
+    const title = () => container.querySelector("h1")?.textContent ?? "";
+    const waitForTitle = (text: string) => waitForTitleIn(container, text);
+    const nativeViewTransition = vi.fn((update: () => void | Promise<void>) => {
+      const before = title();
+      const finished = Promise.resolve(update()).then(() => {
+        swaps.push(`${before} -> ${title()}`);
+      });
+      return { finished, ready: Promise.resolve() };
+    });
+    const viewTransitionDocument = document as unknown as {
+      startViewTransition: typeof nativeViewTransition | undefined;
+    };
+    const previousStartViewTransition =
+      viewTransitionDocument.startViewTransition;
+    viewTransitionDocument.startViewTransition = nativeViewTransition;
+    const errors: unknown[] = [];
+    const root = createRoot(container, {
+      onUncaughtError: (error) => errors.push(error),
+    });
+    mountedRoots.push(root);
+    const go = async (navigate: () => unknown) => {
+      await act(async () => {
+        await navigate();
+      });
+      await act(() => waitForRouterIdle(router));
+    };
+    const toPost = (slug: string) => () =>
+      router.navigate({ params: { slug }, to: "/posts/$slug" } as never);
+
+    try {
+      await act(() => root.render(createElement(RouterProvider, { router })));
+      await act(() => waitForRouterIdle(router));
+      swaps.length = 0;
+
+      await go(toPost("a"));
+      await go(() => router.navigate({ to: "/" } as never));
+      await go(toPost("a"));
+      await act(() => waitForTitle("post a v2"));
+      await go(toPost("b"));
+      await act(() =>
+        router.preloadRoute({
+          params: { slug: "c" },
+          to: "/posts/$slug",
+        } as never),
+      );
+      await go(() => router.navigate({ to: "/" } as never));
+      await go(toPost("c"));
+      await go(() => router.history.back());
+
+      expect(errors).toEqual([]);
+      expect(swaps).toEqual([
+        "home -> post a",
+        "post a -> home",
+        "home -> post a",
+        "post a v2 -> post b",
+        "post b -> home",
+        "home -> post c",
+        "post c -> home",
+      ]);
+    } finally {
+      viewTransitionDocument.startViewTransition = previousStartViewTransition;
+    }
+  });
+
   it("renders a global not-found inside the root outlet", async () => {
     const rootRoute = createRootRoute({
       component: () =>
@@ -1157,6 +1272,19 @@ async function waitForNavigationLifecycle(
         status: router.stores.status.get(),
       },
     )}`,
+  );
+}
+
+async function waitForTitleIn(
+  container: HTMLElement,
+  text: string,
+): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (container.querySelector("h1")?.textContent === text) return;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  throw new Error(
+    `Title did not become ${JSON.stringify(text)}; received ${JSON.stringify(container.querySelector("h1")?.textContent)}.`,
   );
 }
 
