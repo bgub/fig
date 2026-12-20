@@ -1049,3 +1049,64 @@ test("animates the shared homepage title surface in Chromium", async ({
     ),
   ).toBe(1);
 });
+
+test("keeps morphing the shared title across repeated, cached navigations", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const state = window as Window & { __sharedSnapshots?: string[] };
+    const shared = () =>
+      Array.from(document.querySelectorAll<HTMLElement>("*"))
+        .filter(
+          (element) =>
+            element.style.viewTransitionName === "start-vt-page-title",
+        )
+        .map((element) => element.dataset.viewTransitionSurface ?? "")
+        .join(",");
+    state.__sharedSnapshots = [];
+    Object.defineProperty(document, "startViewTransition", {
+      configurable: true,
+      value: (update: () => void | Promise<void>) => {
+        const before = shared();
+        const finished = Promise.resolve(update()).then(() => {
+          state.__sharedSnapshots?.push(`${before}->${shared()}`);
+        });
+        return {
+          finished,
+          ready: Promise.resolve(),
+          updateCallbackDone: finished,
+        };
+      },
+    });
+  });
+
+  const errors = collectBrowserErrors(page);
+  await page.goto("/");
+  const heading = page.getByRole("heading", {
+    level: 1,
+    name: "View transitions",
+  });
+  const home = page
+    .getByRole("navigation")
+    .getByRole("link", { name: "Home", exact: true });
+  for (let round = 0; round < 2; round += 1) {
+    const toPage = page.getByRole("link", { name: "View transitions" }).first();
+    await toPage.click();
+    await expect(heading).toBeVisible();
+    await home.click();
+    await expect(heading).toBeHidden();
+  }
+  await page.waitForTimeout(100);
+  const snapshots = await page.evaluate(
+    () =>
+      (window as Window & { __sharedSnapshots?: string[] }).__sharedSnapshots ??
+      [],
+  );
+  expect(snapshots).toEqual([
+    "home-link->page-title",
+    "page-title->home-link",
+    "home-link->page-title",
+    "page-title->home-link",
+  ]);
+  expect(errors()).toEqual([]);
+});

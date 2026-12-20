@@ -2,7 +2,9 @@
 import {
   createElement,
   type FigNode,
+  readPromise,
   Suspense,
+  transition,
   useState,
   ViewTransition,
 } from "@bgub/fig";
@@ -39,7 +41,9 @@ import {
   useMatches,
   useMatchRoute,
   useParams,
+  useRouteContext,
   useRouterState,
+  useSearch,
 } from "./router.tsx";
 
 enableViewTransitions();
@@ -926,6 +930,1032 @@ describe("@bgub/fig-tanstack-router", () => {
     }
   });
 
+  it("commits every route swap inside the navigation transition", async () => {
+    // A parent `beforeLoad` makes Router Core publish match context outside the
+    // navigation transition. The urgent re-render it causes must keep showing
+    // the committed route, so the swap still commits (and animates) only with
+    // the transition, whether the next route is fresh, cached, preloaded,
+    // reached by a param change, or reached through history. Revisits serve
+    // the cached match, then show the background reload once it lands.
+    const loads = new Map<string, number>();
+    const rootRoute = createRootRoute({
+      beforeLoad: ({ location }) => ({ path: location.pathname }),
+      component: RootShell,
+    });
+    const homeRoute = createRoute({
+      component: HomeTitle,
+      getParentRoute: () => rootRoute,
+      path: "/",
+    });
+    const postRoute = createRoute({
+      component: PostTitle,
+      getParentRoute: () => rootRoute,
+      loader: ({ params }) => {
+        const count = (loads.get(params.slug) ?? 0) + 1;
+        loads.set(params.slug, count);
+        return count === 1
+          ? `post ${params.slug}`
+          : `post ${params.slug} v${count}`;
+      },
+      path: "posts/$slug",
+    });
+    function RootShell(): FigNode {
+      // Cross-route `from` and `useMatches()` must stay in lockstep with the
+      // rendered route snapshot during urgent re-renders.
+      const postFromRoot = useParams<
+        typeof router,
+        "/posts/$slug",
+        true,
+        false
+      >({
+        from: "/posts/$slug",
+        shouldThrow: false,
+      });
+      const activeIds = useMatches({
+        select: (matches) => matches.map((match) => match.routeId).join(","),
+      });
+      return createElement(
+        "div",
+        {
+          "data-active-ids": activeIds,
+          "data-root-post": postFromRoot?.slug ?? "none",
+        },
+        createElement(Outlet),
+      );
+    }
+    function HomeTitle(): FigNode {
+      const rootCtx = useRouteContext<typeof router, "__root__">({
+        from: "__root__",
+      });
+      return createElement(
+        ViewTransition,
+        { default: "auto", name: "home-title" },
+        createElement("h1", { "data-root-path": rootCtx.path }, "home"),
+      );
+    }
+    function PostTitle(): FigNode {
+      const title = postRoute.useMatch({
+        select: (match) => String(match.loaderData),
+      });
+      const rootCtx = useRouteContext<typeof router, "__root__">({
+        from: "__root__",
+      });
+      return createElement(
+        ViewTransition,
+        { default: "auto", name: "post-title" },
+        createElement("h1", { "data-root-path": rootCtx.path }, title),
+      );
+    }
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([homeRoute, postRoute]),
+    });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const swaps: string[] = [];
+    const readSnapshot = () => {
+      const shell = container.querySelector("[data-root-post]");
+      const heading = container.querySelector("h1");
+      return `${heading?.textContent ?? ""}|${heading?.getAttribute("data-root-path") ?? ""}|${shell?.getAttribute("data-root-post") ?? ""}|${shell?.getAttribute("data-active-ids") ?? ""}`;
+    };
+    const waitForTitle = (text: string) => waitForTitleIn(container, text);
+    const nativeViewTransition = vi.fn((update: () => void | Promise<void>) => {
+      const before = readSnapshot();
+      const finished = Promise.resolve(update()).then(() => {
+        swaps.push(`${before} -> ${readSnapshot()}`);
+      });
+      return { finished, ready: Promise.resolve() };
+    });
+    const viewTransitionDocument = document as unknown as {
+      startViewTransition: typeof nativeViewTransition | undefined;
+    };
+    const previousStartViewTransition =
+      viewTransitionDocument.startViewTransition;
+    viewTransitionDocument.startViewTransition = nativeViewTransition;
+    const errors: unknown[] = [];
+    const root = createRoot(container, {
+      onUncaughtError: (error) => errors.push(error),
+    });
+    mountedRoots.push(root);
+    const go = async (navigate: () => unknown) => {
+      await act(async () => {
+        await navigate();
+      });
+      await act(() => waitForRouterIdle(router));
+    };
+    const toPost = (slug: string) => () =>
+      router.navigate({ params: { slug }, to: "/posts/$slug" } as never);
+
+    try {
+      await act(() => root.render(createElement(RouterProvider, { router })));
+      await act(() => waitForRouterIdle(router));
+      swaps.length = 0;
+
+      await go(toPost("a"));
+      await go(() => router.navigate({ to: "/" } as never));
+      await go(toPost("a"));
+      await act(() => waitForTitle("post a v2"));
+      await go(toPost("b"));
+      await act(() =>
+        router.preloadRoute({
+          params: { slug: "c" },
+          to: "/posts/$slug",
+        } as never),
+      );
+      await go(() => router.navigate({ to: "/" } as never));
+      await go(toPost("c"));
+      await go(() => router.history.back());
+
+      expect(errors).toEqual([]);
+      expect(swaps).toEqual([
+        "home|/|none|__root__,/ -> post a|/posts/a|a|__root__,/posts/$slug",
+        "post a|/posts/a|a|__root__,/posts/$slug -> home|/|none|__root__,/",
+        "home|/|none|__root__,/ -> post a|/posts/a|a|__root__,/posts/$slug",
+        "post a v2|/posts/a|a|__root__,/posts/$slug -> post b|/posts/b|b|__root__,/posts/$slug",
+        "post b|/posts/b|b|__root__,/posts/$slug -> home|/|none|__root__,/",
+        "home|/|none|__root__,/ -> post c|/posts/c|c|__root__,/posts/$slug",
+        "post c|/posts/c|c|__root__,/posts/$slug -> home|/|none|__root__,/",
+      ]);
+    } finally {
+      viewTransitionDocument.startViewTransition = previousStartViewTransition;
+    }
+  });
+
+  it("forwards router viewTransition types to Fig transitions", async () => {
+    const observedEventTypes: Array<ReadonlyArray<string>> = [];
+    const rootRoute = createRootRoute({ component: Outlet });
+    const homeRoute = createRoute({
+      component: () =>
+        createElement(
+          ViewTransition,
+          {
+            default: "auto",
+            name: "page-title",
+            onTransition: (event) => {
+              observedEventTypes.push(event.types);
+              return undefined;
+            },
+          },
+          createElement("h1", null, "home"),
+        ),
+      getParentRoute: () => rootRoute,
+      path: "/",
+    });
+    const nextRoute = createRoute({
+      component: NextTitle,
+      getParentRoute: () => rootRoute,
+      path: "next",
+      validateSearch: (search): { tab?: string } => ({
+        tab: typeof search.tab === "string" ? search.tab : undefined,
+      }),
+    });
+    function NextTitle(): FigNode {
+      const tab = useSearch<typeof router, "/next", true, true, string>({
+        from: "/next",
+        select: (search) => search.tab ?? "none",
+      });
+      return createElement(
+        ViewTransition,
+        {
+          default: "auto",
+          name: "page-title",
+          onTransition: (event) => {
+            observedEventTypes.push(event.types);
+            return undefined;
+          },
+        },
+        createElement("h1", null, `next:${tab}`),
+      );
+    }
+    const router = createRouter({
+      defaultViewTransition: { types: ["default-nav"] },
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([homeRoute, nextRoute]),
+    });
+    const nativeTypes: Array<ReadonlyArray<string> | undefined> = [];
+    const nativeViewTransition = vi.fn(
+      (
+        arg:
+          | (() => void | Promise<void>)
+          | {
+              types?: ReadonlyArray<string>;
+              update: () => void | Promise<void>;
+            },
+      ) => {
+        const update = typeof arg === "function" ? arg : arg.update;
+        nativeTypes.push(typeof arg === "function" ? undefined : arg.types);
+        const finished = Promise.resolve(update()).then(() => undefined);
+        return { finished, ready: Promise.resolve() };
+      },
+    );
+    const viewTransitionDocument = document as unknown as {
+      startViewTransition: typeof nativeViewTransition | undefined;
+    };
+    const previousStartViewTransition =
+      viewTransitionDocument.startViewTransition;
+    viewTransitionDocument.startViewTransition = nativeViewTransition;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    try {
+      await act(() => root.render(createElement(RouterProvider, { router })));
+      await act(() => waitForRouterIdle(router));
+      nativeTypes.length = 0;
+      observedEventTypes.length = 0;
+
+      // Uses defaultViewTransition types.
+      await act(() => router.navigate({ to: "/next" } as never));
+      await act(() => waitForRouterIdle(router));
+      expect(router.shouldViewTransition).toBeUndefined();
+
+      // Explicit static types override defaultViewTransition.
+      await act(() =>
+        router.navigate({
+          to: "/",
+          viewTransition: { types: ["back-home"] },
+        } as never),
+      );
+      await act(() => waitForRouterIdle(router));
+
+      // Function types receive location change info.
+      await act(() =>
+        router.navigate({
+          search: { tab: "a" },
+          to: "/next",
+          viewTransition: {
+            types: (info: {
+              fromLocation?: { pathname: string };
+              pathChanged: boolean;
+            }) =>
+              info.pathChanged
+                ? [`from:${info.fromLocation?.pathname ?? "none"}`]
+                : false,
+          },
+        } as never),
+      );
+      await act(() => waitForRouterIdle(router));
+
+      // Returning false omits types.
+      await act(() =>
+        router.navigate({
+          search: { tab: "b" },
+          to: "/next",
+          viewTransition: {
+            types: (info: { pathChanged: boolean }) =>
+              info.pathChanged ? ["path-only"] : false,
+          },
+        } as never),
+      );
+      await act(() => waitForRouterIdle(router));
+
+      // Explicit false overrides defaultViewTransition.
+      await act(() =>
+        router.navigate({ to: "/", viewTransition: false } as never),
+      );
+      await act(() => waitForRouterIdle(router));
+
+      // router.invalidate() sets shouldViewTransition = false and omits defaultViewTransition types.
+      await act(() => router.invalidate());
+      await act(() => waitForRouterIdle(router));
+
+      // Throwing types callback logs and falls back to an untyped commit instead of hanging navigate().
+      const consoleError = vi
+        .spyOn(console, "error")
+        .mockImplementation(() => {});
+      await act(() =>
+        router.navigate({
+          to: "/next",
+          viewTransition: {
+            types: () => {
+              throw new Error("bad types");
+            },
+          },
+        } as never),
+      );
+      await act(() => waitForRouterIdle(router));
+      expect(consoleError).toHaveBeenCalledOnce();
+      expect(container.querySelector("h1")?.textContent).toBe("next:none");
+
+      expect(nativeTypes).toEqual([
+        ["default-nav"],
+        ["back-home"],
+        ["from:/"],
+        undefined,
+        undefined,
+        undefined,
+      ]);
+      expect(observedEventTypes).toEqual([
+        ["default-nav"],
+        ["back-home"],
+        ["from:/"],
+        [],
+        [],
+        [],
+      ]);
+    } finally {
+      viewTransitionDocument.startViewTransition = previousStartViewTransition;
+    }
+  });
+
+  it("retires superseded suspended transitions so they cannot commit while a replacement loads", async () => {
+    let resolveSuspended: (() => void) | undefined;
+    const suspendedPromise = new Promise<void>((resolve) => {
+      resolveSuspended = resolve;
+    });
+    let resolveTarget: (() => void) | undefined;
+    const targetLoader = new Promise<string>((resolve) => {
+      resolveTarget = () => resolve("target");
+    });
+
+    const rootRoute = createRootRoute({
+      beforeLoad: () => ({ fromRoot: true }),
+      component: Outlet,
+    });
+    const homeRoute = createRoute({
+      component: () =>
+        createElement(
+          ViewTransition,
+          { default: "auto", name: "page-title" },
+          createElement("h1", null, "home"),
+        ),
+      getParentRoute: () => rootRoute,
+      path: "/",
+    });
+    const suspendedRoute = createRoute({
+      component: () => {
+        readPromise(suspendedPromise);
+        return createElement(
+          ViewTransition,
+          { default: "auto", name: "page-title" },
+          createElement("h1", null, "suspended"),
+        );
+      },
+      getParentRoute: () => rootRoute,
+      path: "suspended",
+    });
+    const targetRoute = createRoute({
+      component: TargetTitle,
+      getParentRoute: () => rootRoute,
+      loader: () => targetLoader,
+      path: "target",
+    });
+    function TargetTitle(): FigNode {
+      const text = targetRoute.useMatch({
+        select: (match) => String(match.loaderData),
+      });
+      return createElement(
+        ViewTransition,
+        { default: "auto", name: "page-title" },
+        createElement("h1", null, text),
+      );
+    }
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([
+        homeRoute,
+        suspendedRoute,
+        targetRoute,
+      ]),
+    });
+    const transitions: string[] = [];
+    const nativeViewTransition = vi.fn(
+      (
+        arg:
+          | (() => void | Promise<void>)
+          | {
+              types?: ReadonlyArray<string>;
+              update: () => void | Promise<void>;
+            },
+      ) => {
+        const update = typeof arg === "function" ? arg : arg.update;
+        const types = typeof arg === "function" ? [] : (arg.types ?? []);
+        const finished = Promise.resolve(update()).then(() => {
+          transitions.push(
+            `${container.querySelector("h1")?.textContent ?? ""}:${types.join(",")}`,
+          );
+        });
+        return { finished, ready: Promise.resolve() };
+      },
+    );
+    const viewTransitionDocument = document as unknown as {
+      startViewTransition: typeof nativeViewTransition | undefined;
+    };
+    const previousStartViewTransition =
+      viewTransitionDocument.startViewTransition;
+    viewTransitionDocument.startViewTransition = nativeViewTransition;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    try {
+      await act(() => root.render(createElement(RouterProvider, { router })));
+      await act(() => waitForRouterIdle(router));
+      transitions.length = 0;
+      expect(container.textContent).toBe("home");
+
+      // Start Nav 1: Router Core publishes `/suspended` into its live stores
+      // inside `startTransition`, while Fig holds `home` because `/suspended` suspends.
+      void router.navigate({
+        to: "/suspended",
+        viewTransition: { types: ["stale-type"] },
+      } as never);
+      await waitForCondition(
+        () =>
+          router.stores.ids.get().includes("/suspended") &&
+          (router._rendered?.length ?? 0) > 0,
+      );
+      expect(container.textContent).toBe("home");
+
+      // Start Nav 2 while Nav 1 is suspended. Its `beforeLoad` mutates
+      // `isFetching` on live stores and retires Nav 1's pending state update.
+      const nav2 = router.navigate({
+        to: "/target",
+        viewTransition: false,
+      } as never);
+      await waitForCondition(
+        () => router.stores.location.get().pathname === "/target",
+      );
+
+      // Resolving Nav 1's suspended promise BEFORE Nav 2 finishes must NOT
+      // commit or animate `/suspended`.
+      await act(async () => {
+        resolveSuspended?.();
+        await suspendedPromise;
+      });
+      expect(container.textContent).toBe("home");
+      expect(transitions).toEqual([]);
+
+      // When Nav 2 resolves, only `/target` commits, without inheriting Nav 1's types.
+      resolveTarget?.();
+      await act(async () => {
+        await nav2;
+      });
+      await act(() => waitForRouterIdle(router));
+      expect(container.textContent).toBe("target");
+      expect(transitions).toEqual(["target:"]);
+    } finally {
+      viewTransitionDocument.startViewTransition = previousStartViewTransition;
+    }
+  });
+
+  it("animates terminal error navigations that retain pending descendant matches", async () => {
+    const rootRoute = createRootRoute({ component: Outlet });
+    const homeRoute = createRoute({
+      component: () =>
+        createElement(
+          ViewTransition,
+          { default: "auto", name: "page-title" },
+          createElement("h1", null, "home"),
+        ),
+      getParentRoute: () => rootRoute,
+      path: "/",
+    });
+    const parentRoute = createRoute({
+      beforeLoad: () => {
+        throw new Error("blocked parent");
+      },
+      component: Outlet,
+      errorComponent: ({ error }) =>
+        createElement(
+          ViewTransition,
+          { default: "auto", name: "page-title" },
+          createElement(
+            "h1",
+            null,
+            `err:${error instanceof Error ? error.message : String(error)}`,
+          ),
+        ),
+      getParentRoute: () => rootRoute,
+      path: "parent",
+    });
+    const childRoute = createRoute({
+      component: () => createElement("h1", null, "child"),
+      getParentRoute: () => parentRoute,
+      loader: () => "child-data",
+      path: "child",
+    });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([
+        homeRoute,
+        parentRoute.addChildren([childRoute]),
+      ]),
+    });
+    const swaps: string[] = [];
+    const nativeViewTransition = vi.fn(
+      (
+        arg:
+          | (() => void | Promise<void>)
+          | {
+              types?: ReadonlyArray<string>;
+              update: () => void | Promise<void>;
+            },
+      ) => {
+        const update = typeof arg === "function" ? arg : arg.update;
+        const types = typeof arg === "function" ? [] : (arg.types ?? []);
+        const before = container.querySelector("h1")?.textContent ?? "";
+        const finished = Promise.resolve(update()).then(() => {
+          swaps.push(
+            `${before} -> ${container.querySelector("h1")?.textContent ?? ""} [${types.join(",")}]`,
+          );
+        });
+        return { finished, ready: Promise.resolve() };
+      },
+    );
+    const viewTransitionDocument = document as unknown as {
+      startViewTransition: typeof nativeViewTransition | undefined;
+    };
+    const previousStartViewTransition =
+      viewTransitionDocument.startViewTransition;
+    viewTransitionDocument.startViewTransition = nativeViewTransition;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    try {
+      await act(() => root.render(createElement(RouterProvider, { router })));
+      await act(() => waitForRouterIdle(router));
+      swaps.length = 0;
+
+      await act(() =>
+        router.navigate({
+          to: "/parent/child",
+          viewTransition: { types: ["err-nav"] },
+        } as never),
+      );
+      await act(() => waitForRouterIdle(router));
+
+      expect(swaps).toEqual(["home -> err:blocked parent [err-nav]"]);
+    } finally {
+      viewTransitionDocument.startViewTransition = previousStartViewTransition;
+    }
+  });
+
+  it("switches cleanly when the RouterProvider router prop is replaced", async () => {
+    const rootA = createRootRoute({ component: Outlet });
+    const routeA = createRoute({
+      component: () => createElement("h1", null, "router-a"),
+      getParentRoute: () => rootA,
+      path: "a",
+    });
+    const routerA = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/a"] }),
+      routeTree: rootA.addChildren([routeA]),
+    });
+
+    const rootB = createRootRoute({ component: Outlet });
+    const routeB = createRoute({
+      component: () => createElement("h1", null, "router-b"),
+      getParentRoute: () => rootB,
+      path: "b",
+    });
+    const routeB2 = createRoute({
+      component: () => createElement("h1", null, "router-b2"),
+      getParentRoute: () => rootB,
+      path: "b2",
+    });
+    const routerB = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/b"] }),
+      routeTree: rootB.addChildren([routeB, routeB2]),
+    });
+
+    await routerA.load();
+    await routerB.load();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    await act(() =>
+      root.render(createElement(RouterProvider, { router: routerA })),
+    );
+    expect(container.textContent).toBe("router-a");
+
+    await act(() =>
+      root.render(createElement(RouterProvider, { router: routerB })),
+    );
+    expect(container.textContent).toBe("router-b");
+
+    await act(() => routerB.navigate({ to: "/b2" } as never));
+    await act(() => waitForRouterIdle(routerB));
+    expect(container.textContent).toBe("router-b2");
+  });
+
+  it("clears stale shouldViewTransition when a history POP supersedes a loading navigation", async () => {
+    let resolveSlow: (() => void) | undefined;
+    const slowLoader = new Promise<string>((resolve) => {
+      resolveSlow = () => resolve("slow");
+    });
+    const rootRoute = createRootRoute({ component: Outlet });
+    const homeRoute = createRoute({
+      component: () =>
+        createElement(
+          ViewTransition,
+          { default: "auto", name: "page-title" },
+          createElement("h1", null, "home"),
+        ),
+      getParentRoute: () => rootRoute,
+      path: "/",
+    });
+    const midRoute = createRoute({
+      component: () =>
+        createElement(
+          ViewTransition,
+          { default: "auto", name: "page-title" },
+          createElement("h1", null, "mid"),
+        ),
+      getParentRoute: () => rootRoute,
+      path: "mid",
+    });
+    const slowRoute = createRoute({
+      component: () => createElement("h1", null, "slow"),
+      getParentRoute: () => rootRoute,
+      loader: () => slowLoader,
+      path: "slow",
+    });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/", "/mid"] }),
+      routeTree: rootRoute.addChildren([homeRoute, midRoute, slowRoute]),
+    });
+    const nativeTypes: Array<ReadonlyArray<string> | undefined> = [];
+    const nativeViewTransition = vi.fn(
+      (
+        arg:
+          | (() => void | Promise<void>)
+          | {
+              types?: ReadonlyArray<string>;
+              update: () => void | Promise<void>;
+            },
+      ) => {
+        const update = typeof arg === "function" ? arg : arg.update;
+        nativeTypes.push(typeof arg === "function" ? undefined : arg.types);
+        const finished = Promise.resolve(update()).then(() => undefined);
+        return { finished, ready: Promise.resolve() };
+      },
+    );
+    const viewTransitionDocument = document as unknown as {
+      startViewTransition: typeof nativeViewTransition | undefined;
+    };
+    const previousStartViewTransition =
+      viewTransitionDocument.startViewTransition;
+    viewTransitionDocument.startViewTransition = nativeViewTransition;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    try {
+      await act(() => root.render(createElement(RouterProvider, { router })));
+      await act(() => waitForRouterIdle(router));
+      nativeTypes.length = 0;
+
+      // Start slow typed navigation; shouldViewTransition is set before loading completes.
+      void router.navigate({
+        to: "/slow",
+        viewTransition: { types: ["forward-only"] },
+      } as never);
+      await waitForCondition(
+        () => router.stores.location.get().pathname === "/slow",
+      );
+
+      // POP back to `/` (past `/mid`) before `/slow` finishes loading so the
+      // DOM visibly changes from `mid` -> `home` and runs a ViewTransition.
+      await act(async () => {
+        router.history.go(-2);
+        await waitForRouterIdle(router);
+      });
+      expect(container.querySelector("h1")?.textContent).toBe("home");
+      expect(nativeTypes).toEqual([undefined]);
+      resolveSlow?.();
+    } finally {
+      viewTransitionDocument.startViewTransition = previousStartViewTransition;
+    }
+  });
+
+  it("does not bounce backwards when a deferred native view transition is superseded before its update callback runs", async () => {
+    let resolveSlowB: (() => void) | undefined;
+    const slowB = new Promise<string>((resolve) => {
+      resolveSlowB = () => resolve("b");
+    });
+    const rootRoute = createRootRoute({ component: Outlet });
+    const homeRoute = createRoute({
+      component: () =>
+        createElement(
+          ViewTransition,
+          { default: "auto", name: "page-title" },
+          createElement("h1", null, "home"),
+        ),
+      getParentRoute: () => rootRoute,
+      path: "/",
+    });
+    const routeA = createRoute({
+      component: () =>
+        createElement(
+          ViewTransition,
+          { default: "auto", name: "page-title" },
+          createElement("h1", null, "a"),
+        ),
+      getParentRoute: () => rootRoute,
+      path: "a",
+    });
+    const routeB = createRoute({
+      component: () =>
+        createElement(
+          ViewTransition,
+          { default: "auto", name: "page-title" },
+          createElement("h1", null, "b"),
+        ),
+      getParentRoute: () => rootRoute,
+      loader: () => slowB,
+      path: "b",
+    });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([homeRoute, routeA, routeB]),
+    });
+
+    const swaps: string[] = [];
+    let releaseDeferredUpdate: (() => void) | undefined;
+    let deferNext = false;
+    const nativeViewTransition = vi.fn(
+      (
+        arg:
+          | (() => void | Promise<void>)
+          | {
+              types?: ReadonlyArray<string>;
+              update: () => void | Promise<void>;
+            },
+      ) => {
+        const update = typeof arg === "function" ? arg : arg.update;
+        const before = container.querySelector("h1")?.textContent ?? "";
+        if (deferNext) {
+          deferNext = false;
+          let resolveFinished: (() => void) | undefined;
+          let resolveReady: (() => void) | undefined;
+          const finished = new Promise<void>((resolve) => {
+            resolveFinished = resolve;
+          });
+          const ready = new Promise<void>((resolve) => {
+            resolveReady = resolve;
+          });
+          releaseDeferredUpdate = () => {
+            void Promise.resolve(update()).then(() => {
+              swaps.push(
+                `${before} -> ${container.querySelector("h1")?.textContent ?? ""}`,
+              );
+              resolveReady?.();
+              resolveFinished?.();
+            });
+          };
+          return { finished, ready };
+        }
+        const finished = Promise.resolve(update()).then(() => {
+          swaps.push(
+            `${before} -> ${container.querySelector("h1")?.textContent ?? ""}`,
+          );
+        });
+        return { finished, ready: Promise.resolve() };
+      },
+    );
+    const viewTransitionDocument = document as unknown as {
+      startViewTransition: typeof nativeViewTransition | undefined;
+    };
+    const previousStartViewTransition =
+      viewTransitionDocument.startViewTransition;
+    viewTransitionDocument.startViewTransition = nativeViewTransition;
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    try {
+      await act(() => root.render(createElement(RouterProvider, { router })));
+      await act(() => waitForRouterIdle(router));
+      swaps.length = 0;
+
+      // Start Nav A and hold its native view-transition update callback.
+      deferNext = true;
+      void router.navigate({ to: "/a" } as never);
+      await waitForCondition(() => releaseDeferredUpdate !== undefined);
+
+      // Supersede with slow Nav B while A's capture is still pending.
+      const navB = router.navigate({ to: "/b" } as never);
+      await waitForCondition(
+        () => router.stores.location.get().pathname === "/b",
+      );
+
+      // Release A's deferred update callback: A commits, and retirement must
+      // NOT bounce backwards (`a -> home`) while B loads.
+      await act(async () => {
+        releaseDeferredUpdate?.();
+        await Promise.resolve();
+      });
+      expect(container.querySelector("h1")?.textContent).toBe("a");
+      expect(swaps).toEqual(["home -> a"]);
+
+      // Finish B: transitions cleanly from `a -> b`.
+      resolveSlowB?.();
+      await act(async () => {
+        await navB;
+      });
+      await act(() => waitForRouterIdle(router));
+      expect(container.querySelector("h1")?.textContent).toBe("b");
+      expect(swaps).toEqual(["home -> a", "a -> b"]);
+    } finally {
+      viewTransitionDocument.startViewTransition = previousStartViewTransition;
+    }
+  });
+
+  it("settles initial preloaded mount acknowledgement and applies subsequent match updates", async () => {
+    const rootRoute = createRootRoute({ component: Outlet });
+    const homeRoute = createRoute({
+      component: HomeData,
+      getParentRoute: () => rootRoute,
+      loader: () => "v1",
+      path: "/",
+    });
+    function HomeData(): FigNode {
+      const data = homeRoute.useMatch({
+        select: (match) => String(match.loaderData),
+      });
+      return createElement("h1", null, data);
+    }
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([homeRoute]),
+    });
+    let onRenderedCalls = 0;
+    router.subscribe("onRendered", () => {
+      onRenderedCalls += 1;
+    });
+    await router.load();
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    await act(() => root.render(createElement(RouterProvider, { router })));
+    expect(container.textContent).toBe("v1");
+    expect(onRenderedCalls).toBe(1);
+    expect(router._rendered).toEqual([]);
+
+    const updated = router.stores.matches
+      .get()
+      .map((match) =>
+        match.routeId === "/" ? { ...match, loaderData: "v2" } : match,
+      );
+    await act(() => {
+      router.stores.setMatches(updated);
+    });
+    expect(container.textContent).toBe("v2");
+  });
+
+  it("retires a queued urgent pendingMs fallback even when superseded inside an enclosing transition", async () => {
+    let resolveA: (() => void) | undefined;
+    const loaderA = new Promise<string>((resolve) => {
+      resolveA = () => resolve("a");
+    });
+    let resolveB: (() => void) | undefined;
+    const loaderB = new Promise<string>((resolve) => {
+      resolveB = () => resolve("b");
+    });
+    let pendingMounts = 0;
+
+    const rootRoute = createRootRoute({ component: Outlet });
+    const homeRoute = createRoute({
+      component: () => createElement("h1", null, "home"),
+      getParentRoute: () => rootRoute,
+      path: "/",
+    });
+    const routeA = createRoute({
+      component: () => createElement("h1", null, "a"),
+      getParentRoute: () => rootRoute,
+      loader: () => loaderA,
+      path: "a",
+      pendingComponent: () => {
+        pendingMounts += 1;
+        return createElement("h1", null, "loading-a");
+      },
+      pendingMs: 0,
+    });
+    const routeB = createRoute({
+      component: () => createElement("h1", null, "b"),
+      getParentRoute: () => rootRoute,
+      loader: () => loaderB,
+      path: "b",
+    });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([homeRoute, routeA, routeB]),
+    });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    await act(() => root.render(createElement(RouterProvider, { router })));
+    await act(() => waitForRouterIdle(router));
+    expect(container.textContent).toBe("home");
+
+    // Start Nav A (`pendingMs: 0`): once its urgent offer is queued (before it
+    // commits), supersede with Nav B inside an enclosing `transition()`.
+    let navB: Promise<void> | undefined;
+    const originalStartTransition = router.startTransition;
+    router.startTransition = (callback, expected) => {
+      const result = originalStartTransition(callback, expected);
+      if (expected.some((match) => match.routeId === "/a")) {
+        router.startTransition = originalStartTransition;
+        transition(() => {
+          navB = router.navigate({ to: "/b" } as never);
+        });
+      }
+      return result;
+    };
+
+    void router.navigate({ to: "/a" } as never);
+    await waitForCondition(() => navB !== undefined);
+    await act(() => Promise.resolve());
+
+    expect(pendingMounts).toBe(0);
+    expect(container.textContent).toBe("home");
+
+    resolveA?.();
+    resolveB?.();
+    await act(async () => {
+      await navB;
+    });
+    await act(() => waitForRouterIdle(router));
+    expect(container.textContent).toBe("b");
+  });
+
+  it("commits pendingMs fallback urgently when navigating across routes sharing a pending component", async () => {
+    let resolveSecond: (() => void) | undefined;
+    const secondLoader = new Promise<string>((resolve) => {
+      resolveSecond = () => resolve("item 2");
+    });
+    const rootRoute = createRootRoute({ component: Outlet });
+    const itemRoute = createRoute({
+      component: ItemTitle,
+      getParentRoute: () => rootRoute,
+      loader: ({ params }) => (params.id === "1" ? "item 1" : secondLoader),
+      path: "items/$id",
+      pendingMs: 50,
+    });
+    function ItemTitle(): FigNode {
+      const data = itemRoute.useMatch({
+        select: (match) => String(match.loaderData),
+      });
+      return createElement("h1", null, data);
+    }
+    const router = createRouter({
+      defaultPendingComponent: () => createElement("h1", null, "loading"),
+      history: createMemoryHistory({ initialEntries: ["/items/1"] }),
+      routeTree: rootRoute.addChildren([itemRoute]),
+    });
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    await act(() => root.render(createElement(RouterProvider, { router })));
+    await act(() => waitForRouterIdle(router));
+    expect(container.textContent).toBe("item 1");
+
+    const realSetTimeout = globalThis.setTimeout;
+    const yieldToScheduler = () =>
+      new Promise<void>((resolve) => realSetTimeout(resolve, 0));
+    vi.useFakeTimers();
+
+    try {
+      const navigation = router.navigate({
+        params: { id: "2" },
+        to: "/items/$id",
+      } as never);
+      await yieldToScheduler();
+      expect(container.textContent).toBe("item 1");
+
+      await vi.advanceTimersByTimeAsync(50);
+      await vi.runOnlyPendingTimersAsync();
+      await yieldToScheduler();
+      const headings = Array.from(container.querySelectorAll("h1"));
+      expect(
+        headings
+          .filter((heading) => heading.style.display !== "none")
+          .map((heading) => heading.textContent),
+      ).toEqual(["loading"]);
+
+      resolveSecond?.();
+      await Promise.resolve();
+      await vi.runAllTimersAsync();
+      await yieldToScheduler();
+      await navigation;
+      expect(container.textContent).toBe("item 2");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("renders a global not-found inside the root outlet", async () => {
     const rootRoute = createRootRoute({
       component: () =>
@@ -1158,6 +2188,27 @@ async function waitForNavigationLifecycle(
       },
     )}`,
   );
+}
+
+async function waitForTitleIn(
+  container: HTMLElement,
+  text: string,
+): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (container.querySelector("h1")?.textContent === text) return;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  throw new Error(
+    `Title did not become ${JSON.stringify(text)}; received ${JSON.stringify(container.querySelector("h1")?.textContent)}.`,
+  );
+}
+
+async function waitForCondition(predicate: () => boolean): Promise<void> {
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  throw new Error("Condition did not become true.");
 }
 
 async function waitForText(

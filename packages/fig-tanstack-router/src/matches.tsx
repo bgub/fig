@@ -17,7 +17,6 @@ import {
   type AnyRouteMatch,
   type AnyRouter,
   composeSsrBodyScripts,
-  deepEqual,
   isNotFound,
   type RegisteredRouter,
   rootRouteId,
@@ -27,6 +26,7 @@ import { isServer } from "@tanstack/router-core/isServer";
 import { dataStoreFromContext } from "./data-context.ts";
 import {
   MatchContext,
+  MatchesContext,
   readRouterContext,
   RouterContext,
   useRouter,
@@ -38,7 +38,6 @@ import {
   renderRouterHeadTags,
 } from "./route-assets.ts";
 import type { AsyncRouteComponent } from "./route.tsx";
-import { useReadableStore } from "./store.ts";
 import { settleTransition, Transitioner } from "./transitioner.tsx";
 
 declare const __FIG_DEV__: boolean | undefined;
@@ -60,12 +59,58 @@ function getRoute(router: AnyRouter, routeId: string): AnyRoute {
   return route;
 }
 
+function readRenderedMatches(router: AnyRouter): Array<AnyRouteMatch> {
+  return readContext(MatchesContext) ?? router.stores.matches.get();
+}
+
 export function RouterProvider<TRouter extends AnyRouter = RegisteredRouter>({
   ownerDocument,
   router,
   ...options
 }: RouterProviderProps<TRouter>): FigNode {
-  const [, renderMatches] = useState<Array<AnyRouteMatch>>([]);
+  // The route tree and route-match hooks render from one lane-aware Fig state
+  // snapshot rather than reading live external stores. Navigations update this
+  // state inside Fig transitions; urgent renders keep the committed matches
+  // until the transition commits. Scoping state to router identity ensures
+  // swapping the router prop never renders the old router's matches against
+  // the new route tree.
+  const [rendered, setRendered] = useState<{
+    matches: Array<AnyRouteMatch>;
+    router: AnyRouter;
+  }>(() => ({
+    matches: router.stores.matches.get(),
+    router,
+  }));
+  const matches =
+    rendered.router === router ? rendered.matches : router.stores.matches.get();
+  const committedMatches = useMemo<{ current: Array<AnyRouteMatch> | null }>(
+    () => ({ current: null }),
+    [router],
+  );
+  const renderMatches = useCallback(
+    (nextMatches: Array<AnyRouteMatch>) => {
+      setRendered((previous) =>
+        previous.router === router && previous.matches === nextMatches
+          ? previous
+          : { matches: nextMatches, router },
+      );
+    },
+    [router],
+  );
+  const retireMatches = useCallback(
+    (superseded: Array<AnyRouteMatch>) => {
+      setRendered((previous) => {
+        if (previous.router !== router || previous.matches !== superseded) {
+          return previous;
+        }
+        const committed = committedMatches.current;
+        if (committed === null || committed === superseded) return previous;
+        return { matches: committed, router };
+      });
+    },
+    [committedMatches, router],
+  );
+
   for (const key in options) {
     if (!Object.hasOwn(options, key)) continue;
     if ("context" in options) {
@@ -80,19 +125,23 @@ export function RouterProvider<TRouter extends AnyRouter = RegisteredRouter>({
 
   const manifest = router.ssr?.manifest;
   const contextValue = useMemo(
-    () => ({ manifest, ownerDocument, router }),
-    [manifest, ownerDocument, router],
+    () => ({ committedMatches, manifest, ownerDocument, router }),
+    [committedMatches, manifest, ownerDocument, router],
   );
   const transitioner =
     (isServer ?? router.isServer)
       ? createElement(ServerTransitioner)
-      : createElement(Transitioner, { render: renderMatches });
+      : createElement(Transitioner, {
+          committedMatches,
+          render: renderMatches,
+          retire: retireMatches,
+        });
 
   return createElement(
     RouterContext,
     { value: contextValue },
     transitioner,
-    createElement(Matches),
+    createElement(MatchesContext, { value: matches }, createElement(Matches)),
   );
 }
 
@@ -101,17 +150,17 @@ const ServerTransitioner =
   (isServer ?? true) ? () => null : (undefined as never);
 
 export function Matches(): FigNode {
-  const router = useRouter<AnyRouter>();
-  const currentMatches = useReadableStore(router.stores.matches);
-  const acknowledgement = router._rendered;
-  const matches = acknowledgement?.[0] ?? currentMatches;
-  const firstRouteId = matches[0]?.routeId;
+  const { committedMatches, router } = readRouterContext();
+  const matches = readRenderedMatches(router);
   useBeforePaint(() => {
+    if (committedMatches !== undefined) committedMatches.current = matches;
+    const acknowledgement = router._rendered;
     if (acknowledgement?.[0] === matches) {
       settleTransition(acknowledgement, true);
     }
     return undefined;
-  }, [acknowledgement, matches]);
+  }, [committedMatches, matches, router]);
+  const firstRouteId = matches[0]?.routeId;
   const content =
     firstRouteId === undefined
       ? null
@@ -135,38 +184,26 @@ export function Matches(): FigNode {
 function Match({ routeId }: { routeId: string }): FigNode {
   const { manifest, router } = readRouterContext();
   const [manualResetKey, setManualResetKey] = useState(0);
-  const store = router.stores.getMatchStore(routeId);
-  const matchState = useMemo(
-    () => ({
-      controller: undefined as AbortController | undefined,
-      key: 0,
-      match: store.get(),
-      store,
-    }),
-    [],
+  const match = readRenderedMatches(router).find(
+    (candidate) => candidate.routeId === routeId,
   );
-  if (matchState.store !== store) {
-    matchState.store = store;
-    matchState.match = store.get();
-  }
-  const retainMatch = useCallback(
-    (next: AnyRouteMatch | undefined) => {
-      if (next !== undefined) matchState.match = next;
-      return matchState.match;
-    },
-    [matchState],
-  );
-  const match = useReadableStore(store, retainMatch);
   if (match === undefined) {
     throw new Error(`Could not find route match ${JSON.stringify(routeId)}.`);
   }
+  const errorState = useMemo(
+    () => ({
+      controller: undefined as AbortController | undefined,
+      key: 0,
+    }),
+    [],
+  );
   const route = getRoute(router, routeId);
   if (
     match.status === "error" &&
-    matchState.controller !== match.abortController
+    errorState.controller !== match.abortController
   ) {
-    matchState.controller = match.abortController;
-    matchState.key += 1;
+    errorState.controller = match.abortController;
+    errorState.key += 1;
   }
   if (
     __DEV__ &&
@@ -216,17 +253,16 @@ function Match({ routeId }: { routeId: string }): FigNode {
     content = createElement(Suspense, { fallback: pending }, content);
   }
 
-  const matchContextValue = useMemo(() => ({ match, store }), [match, store]);
   const matchContent = createElement(
     MatchContext,
-    { value: matchContextValue },
+    { value: match },
     ErrorComponent || NotFoundComponent
       ? createElement(
           ErrorBoundary,
           {
             key:
               match.status === "error"
-                ? `route-error:${matchState.key}`
+                ? `route-error:${errorState.key}`
                 : `route:${manualResetKey}`,
             fallback: (error) => {
               if (isNotFound(error)) {
@@ -395,9 +431,12 @@ function doNothing(): void {}
 
 export function Outlet(): FigNode {
   const router = useRouter<AnyRouter>();
-  const parentMatch = readContext(MatchContext)?.match;
-  const routeIds = useReadableStore(router.stores.ids);
-  const parentIndex = routeIds.indexOf(parentMatch?.routeId ?? "");
+  const parentMatch = readContext(MatchContext);
+  const matches = readRenderedMatches(router);
+  const parentIndex =
+    parentMatch === null
+      ? -1
+      : matches.findIndex((match) => match.routeId === parentMatch.routeId);
   if (parentMatch?._notFound === true) {
     return renderNotFound(
       router,
@@ -405,8 +444,8 @@ export function Outlet(): FigNode {
       parentMatch,
     );
   }
-  if (parentMatch !== undefined && parentIndex === -1) return null;
-  const childRouteId = routeIds[parentIndex + 1];
+  if (parentMatch !== null && parentIndex === -1) return null;
+  const childRouteId = matches[parentIndex + 1]?.routeId;
   return childRouteId === undefined
     ? null
     : createElement(Match, { routeId: childRouteId });
@@ -414,28 +453,16 @@ export function Outlet(): FigNode {
 
 export function HeadContent(): FigNode {
   const { manifest, ownerDocument, router } = readRouterContext();
-  const selectTags = useCallback(
-    (matches: AnyRouteMatch[]) =>
-      collectRouterHeadTags(router, matches, manifest),
-    [manifest, router],
+  return renderRouterHeadTags(
+    collectRouterHeadTags(router, readRenderedMatches(router), manifest),
+    ownerDocument,
   );
-  const tags = useReadableStore(router.stores.matches, selectTags, deepEqual);
-  return renderRouterHeadTags(tags, ownerDocument);
 }
 
 export function Scripts(): FigNode {
   const { manifest, router } = readRouterContext();
-  const selectTags = useCallback(
-    (matches: AnyRouteMatch[]) =>
-      matches.flatMap(
-        (match) => collectRouteAssets(router, match, manifest).scripts,
-      ),
-    [manifest, router],
-  );
-  const selectedTags = useReadableStore(
-    router.stores.matches,
-    selectTags,
-    deepEqual,
+  const selectedTags = readRenderedMatches(router).flatMap(
+    (match) => collectRouteAssets(router, match, manifest).scripts,
   );
   const tags =
     (isServer ?? router.isServer)

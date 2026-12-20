@@ -147,7 +147,22 @@ describe("router hooks", () => {
     await router.load();
 
     const broadSubscribe = vi.spyOn(router.stores.__store, "subscribe");
-    const matchesSubscribe = vi.spyOn(router.stores.matches, "subscribe");
+    let activeMatchesSubscriptions = 0;
+    const originalMatchesSubscribe = router.stores.matches.subscribe.bind(
+      router.stores.matches,
+    );
+    vi.spyOn(router.stores.matches, "subscribe").mockImplementation(
+      (...args) => {
+        activeMatchesSubscriptions += 1;
+        const subscription = originalMatchesSubscribe(...args);
+        return {
+          unsubscribe: () => {
+            activeMatchesSubscriptions -= 1;
+            subscription.unsubscribe();
+          },
+        };
+      },
+    );
     const locationSubscribe = vi.spyOn(router.stores.location, "subscribe");
     const matchStore = router.stores.getMatchStore("/users/$id");
     const matchSubscribe = vi.spyOn(matchStore, "subscribe");
@@ -159,9 +174,9 @@ describe("router hooks", () => {
 
     expect(container.textContent).toBe("/users/42:42");
     expect(broadSubscribe).not.toHaveBeenCalled();
-    expect(matchesSubscribe).toHaveBeenCalledOnce();
+    expect(activeMatchesSubscriptions).toBe(1);
     expect(locationSubscribe).toHaveBeenCalledOnce();
-    expect(matchSubscribe).toHaveBeenCalledTimes(2);
+    expect(matchSubscribe).not.toHaveBeenCalled();
   });
 
   it("can subscribe to an explicit router outside a provider", async () => {

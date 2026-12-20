@@ -35,13 +35,12 @@ TanStack's generator currently knows only React, Solid, and Vue. The Start integ
 
 Router Core uses top-level atoms and per-match stores as its sources of truth. `router.state` is a compatibility snapshot derived from that graph.
 
-The Fig adapter subscribes each feature to the smallest store available:
+The Fig adapter splits rendered route snapshots from live router status subscriptions:
 
-- `useLocation` and `Link` read the location atom.
-- `Matches` reads the first-match id.
-- `useMatches` reads the match list.
-- Each rendered match provides its exact store to route hooks, keeping those reads valid for the full mounted lifetime while navigation replaces the active match list.
-- Hooks targeting another route use Router Core's cached per-route store.
+- `RouterProvider` owns the rendered match list in lane-aware Fig state. `Matches`, `Outlet`, `Match`, `HeadContent`, `Scripts`, `useMatches`, and route-match hooks (`useMatch`, `useParams`, `useSearch`, `useLoaderDeps`, `useRouteContext`, including cross-route `{ from }` reads) read from that snapshot rather than subscribing to live per-match stores.
+- `Transitioner` subscribes to `router.stores.matches` once to sync non-navigation updates (such as background reloads and `isFetching` changes) when no navigation transition is awaiting commit.
+- `useLocation` and `Link` subscribe to the location atom.
+- `useMatchRoute` subscribes to location, resolved location, and status.
 - Only `useRouterState` subscribes to the aggregate snapshot.
 
 Browser routers use reactive TanStack Store atoms. Server routers use non-reactive stores because the server reads each value once.
@@ -52,9 +51,11 @@ The adapter uses Router Core's conditional `isServer` export so browser bundles 
 
 `RouterProvider` merges supplied options and route context before rendering, so the first loader sees them. Later updates preserve context fields the provider does not replace.
 
-In the browser, each navigation render is scheduled inside a Fig transition. Route loading itself does not keep an ambient transition scope open. The previous route stays visible while the next route loads. If Router Core intentionally publishes pending UI after `pendingMs`, that commit is urgent. The adapter tracks the full async lifetime in `router.state.isTransitioning` and ignores completion from superseded navigation.
+In the browser, each navigation commit updates `RouterProvider`'s match state inside a Fig transition. Route loading itself does not keep an ambient transition scope open. The previous route stays visible while the next route loads. If Router Core intentionally publishes pending UI after `pendingMs`, that state update runs urgently so existing Suspense boundaries reveal their fallback. The adapter tracks the full async lifetime in `router.state.isTransitioning` and ignores completion from superseded navigation.
 
-TanStack's document-level view-transition wrapper is disabled. Route animation belongs to Fig's structural `<ViewTransition>` boundaries; the two systems must not nest browser transitions.
+Because the route tree, route-match hooks, `useMatches`, `HeadContent`, and `Scripts` all render from `RouterProvider`'s lane-aware state rather than live external stores, urgent re-renders (including Router Core `isFetching` updates during `beforeLoad` or loaders) keep showing the committed route tree and match data until the transition commits. Non-navigation updates to `router.stores.matches` are synced into state only while no transition commit is pending, so superseding navigations cannot leak uncommitted matches urgently. Suspense semantics and structural view transitions therefore hold for fresh, cached, preloaded, param-only, cross-route, and back/forward navigations, while background reloads still publish once a navigation settles. Live router status hooks (`useRouterState`, `useLocation`, `useMatchRoute`) continue to follow the live stores.
+
+TanStack's document-level view-transition wrapper is disabled; route animation belongs to Fig's structural `<ViewTransition>` boundaries so the two systems never nest browser transitions. Any navigation transition that updates a `<ViewTransition>` boundary may animate. `viewTransition: { types }` on `navigate`, `<Link>`, or `defaultViewTransition` resolves static arrays or `(locationChangeInfo) => string[] | false` callbacks and forwards non-empty type lists to Fig's `transition(..., { types })`. Passing `viewTransition: false` or returning `false` omits transition types without opting out of Fig transition and Suspense semantics.
 
 A successful navigation reports lifecycle events in this order:
 
