@@ -159,9 +159,9 @@ describe("router hooks", () => {
 
     expect(container.textContent).toBe("/users/42:42");
     expect(broadSubscribe).not.toHaveBeenCalled();
-    expect(matchesSubscribe).toHaveBeenCalledOnce();
+    expect(matchesSubscribe).toHaveBeenCalled();
     expect(locationSubscribe).toHaveBeenCalledOnce();
-    expect(matchSubscribe).toHaveBeenCalledTimes(2);
+    expect(matchSubscribe).not.toHaveBeenCalled();
   });
 
   it("can subscribe to an explicit router outside a provider", async () => {

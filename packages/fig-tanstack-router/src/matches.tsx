@@ -1,6 +1,5 @@
 import {
   assets,
-  createContext,
   createElement,
   ErrorBoundary,
   type FigNode,
@@ -8,7 +7,6 @@ import {
   readPromise,
   Suspense,
   useBeforePaint,
-  useCallback,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -18,17 +16,16 @@ import {
   type AnyRouteMatch,
   type AnyRouter,
   composeSsrBodyScripts,
-  deepEqual,
   isNotFound,
   type RegisteredRouter,
   rootRouteId,
-  type RouterReadableStore,
 } from "@tanstack/router-core";
 import { getScrollRestorationScriptForRouter } from "@tanstack/router-core/scroll-restoration-script";
 import { isServer } from "@tanstack/router-core/isServer";
 import { dataStoreFromContext } from "./data-context.ts";
 import {
   MatchContext,
+  MatchesContext,
   readRouterContext,
   RouterContext,
   useRouter,
@@ -40,7 +37,6 @@ import {
   renderRouterHeadTags,
 } from "./route-assets.ts";
 import type { AsyncRouteComponent } from "./route.tsx";
-import { useReadableStore } from "./store.ts";
 import { settleTransition, Transitioner } from "./transitioner.tsx";
 
 declare const __FIG_DEV__: boolean | undefined;
@@ -62,25 +58,30 @@ function getRoute(router: AnyRouter, routeId: string): AnyRoute {
   return route;
 }
 
+function readRenderedMatches(router: AnyRouter): Array<AnyRouteMatch> {
+  return readContext(MatchesContext) ?? router.stores.matches.get();
+}
+
 export function RouterProvider<TRouter extends AnyRouter = RegisteredRouter>({
   ownerDocument,
   router,
   ...options
 }: RouterProviderProps<TRouter>): FigNode {
-  // State is lane-aware: only the navigation's transition render sees the
-  // next matches. The Transitioner freezes the on-screen matches as each
-  // navigation starts, for urgent renders while it is pending.
-  const [nextMatches, renderMatches] = useState<Array<AnyRouteMatch>>(() =>
+  // The route tree and route-match hooks render from one lane-aware Fig state
+  // snapshot rather than reading live external stores. Navigations update this
+  // state inside Fig transitions; urgent renders keep the committed matches
+  // until the transition commits.
+  const [matches, setMatches] = useState<Array<AnyRouteMatch>>(() =>
     router.stores.matches.get(),
   );
-  const shownMatches = useMemo(
-    () => ({ current: router.stores.matches.get() }),
-    [router],
-  );
-  const navigationMatches = useMemo(
-    () => ({ next: nextMatches, shown: shownMatches }),
-    [nextMatches, shownMatches],
-  );
+  useBeforePaint(() => {
+    const acknowledgement = router._rendered;
+    if (acknowledgement?.[0] === matches) {
+      settleTransition(acknowledgement, true);
+    }
+    return undefined;
+  }, [matches, router]);
+
   for (const key in options) {
     if (!Object.hasOwn(options, key)) continue;
     if ("context" in options) {
@@ -101,20 +102,13 @@ export function RouterProvider<TRouter extends AnyRouter = RegisteredRouter>({
   const transitioner =
     (isServer ?? router.isServer)
       ? createElement(ServerTransitioner)
-      : createElement(Transitioner, {
-          render: renderMatches,
-          shownMatches,
-        });
+      : createElement(Transitioner, { render: setMatches });
 
   return createElement(
     RouterContext,
     { value: contextValue },
     transitioner,
-    createElement(
-      NavigationMatchesContext,
-      { value: navigationMatches },
-      createElement(Matches),
-    ),
+    createElement(MatchesContext, { value: matches }, createElement(Matches)),
   );
 }
 
@@ -122,58 +116,9 @@ export function RouterProvider<TRouter extends AnyRouter = RegisteredRouter>({
 const ServerTransitioner =
   (isServer ?? true) ? () => null : (undefined as never);
 
-// Router Core publishes the next matches to its stores before Fig commits the
-// navigation, and some store updates land outside the transition (for example
-// a parent match's context after `beforeLoad`). While a navigation is pending,
-// the route tree and each route's match therefore never come from the live
-// stores: the transition render uses the navigation's matches, and an urgent
-// re-render keeps the matches that were on screen when it started. Otherwise
-// the urgent render would commit the next route synchronously, skipping
-// Suspense semantics and view transitions.
-const NavigationMatchesContext = createContext<{
-  next: Array<AnyRouteMatch>;
-  shown: { current: Array<AnyRouteMatch> };
-} | null>(null);
-
-function readPendingMatches(router: AnyRouter): Array<AnyRouteMatch> | null {
-  const navigation = readContext(NavigationMatchesContext);
-  const acknowledgement = router._rendered;
-  if (navigation === null || !isNavigationPending(router)) return null;
-  return navigation.next === acknowledgement?.[0]
-    ? navigation.next
-    : navigation.shown.current;
-}
-
-function isNavigationPending(router: AnyRouter): boolean {
-  return (router._rendered?.length ?? 0) > 0;
-}
-
-// Reads a match from the navigation's pinned matches while it is pending and
-// from the live store afterwards. Subscribing to the live store keeps updates
-// that arrive after the navigation settles (such as background reloads).
-function pinMatchStore(
-  router: AnyRouter,
-  store: RouterReadableStore<AnyRouteMatch | undefined>,
-  match: AnyRouteMatch,
-): RouterReadableStore<AnyRouteMatch | undefined> {
-  return {
-    get: () => (isNavigationPending(router) ? match : store.get()),
-    subscribe: store.subscribe.bind(store),
-  };
-}
-
 export function Matches(): FigNode {
   const router = useRouter<AnyRouter>();
-  const currentMatches = useReadableStore(router.stores.matches);
-  const acknowledgement = router._rendered;
-  const matches = readPendingMatches(router) ?? currentMatches;
-  const firstRouteId = matches[0]?.routeId;
-  useBeforePaint(() => {
-    if (acknowledgement?.[0] === matches) {
-      settleTransition(acknowledgement, true);
-    }
-    return undefined;
-  }, [acknowledgement, matches]);
+  const firstRouteId = readRenderedMatches(router)[0]?.routeId;
   const content =
     firstRouteId === undefined
       ? null
@@ -197,48 +142,26 @@ export function Matches(): FigNode {
 function Match({ routeId }: { routeId: string }): FigNode {
   const { manifest, router } = readRouterContext();
   const [manualResetKey, setManualResetKey] = useState(0);
-  const liveStore = router.stores.getMatchStore(routeId);
-  const pendingMatch = readPendingMatches(router)?.find(
-    (match) => match.routeId === routeId,
+  const match = readRenderedMatches(router).find(
+    (candidate) => candidate.routeId === routeId,
   );
-  const store = useMemo(
-    () =>
-      pendingMatch === undefined
-        ? liveStore
-        : pinMatchStore(router, liveStore, pendingMatch),
-    [liveStore, pendingMatch, router],
-  );
-  const matchState = useMemo(
-    () => ({
-      controller: undefined as AbortController | undefined,
-      key: 0,
-      match: store.get(),
-      store,
-    }),
-    [],
-  );
-  if (matchState.store !== store) {
-    matchState.store = store;
-    matchState.match = store.get();
-  }
-  const retainMatch = useCallback(
-    (next: AnyRouteMatch | undefined) => {
-      if (next !== undefined) matchState.match = next;
-      return matchState.match;
-    },
-    [matchState],
-  );
-  const match = useReadableStore(store, retainMatch);
   if (match === undefined) {
     throw new Error(`Could not find route match ${JSON.stringify(routeId)}.`);
   }
+  const errorState = useMemo(
+    () => ({
+      controller: undefined as AbortController | undefined,
+      key: 0,
+    }),
+    [],
+  );
   const route = getRoute(router, routeId);
   if (
     match.status === "error" &&
-    matchState.controller !== match.abortController
+    errorState.controller !== match.abortController
   ) {
-    matchState.controller = match.abortController;
-    matchState.key += 1;
+    errorState.controller = match.abortController;
+    errorState.key += 1;
   }
   if (
     __DEV__ &&
@@ -288,17 +211,16 @@ function Match({ routeId }: { routeId: string }): FigNode {
     content = createElement(Suspense, { fallback: pending }, content);
   }
 
-  const matchContextValue = useMemo(() => ({ match, store }), [match, store]);
   const matchContent = createElement(
     MatchContext,
-    { value: matchContextValue },
+    { value: match },
     ErrorComponent || NotFoundComponent
       ? createElement(
           ErrorBoundary,
           {
             key:
               match.status === "error"
-                ? `route-error:${matchState.key}`
+                ? `route-error:${errorState.key}`
                 : `route:${manualResetKey}`,
             fallback: (error) => {
               if (isNotFound(error)) {
@@ -467,11 +389,12 @@ function doNothing(): void {}
 
 export function Outlet(): FigNode {
   const router = useRouter<AnyRouter>();
-  const parentMatch = readContext(MatchContext)?.match;
-  const liveRouteIds = useReadableStore(router.stores.ids);
-  const routeIds =
-    readPendingMatches(router)?.map((match) => match.routeId) ?? liveRouteIds;
-  const parentIndex = routeIds.indexOf(parentMatch?.routeId ?? "");
+  const parentMatch = readContext(MatchContext);
+  const matches = readRenderedMatches(router);
+  const parentIndex =
+    parentMatch === null
+      ? -1
+      : matches.findIndex((match) => match.routeId === parentMatch.routeId);
   if (parentMatch?._notFound === true) {
     return renderNotFound(
       router,
@@ -479,8 +402,8 @@ export function Outlet(): FigNode {
       parentMatch,
     );
   }
-  if (parentMatch !== undefined && parentIndex === -1) return null;
-  const childRouteId = routeIds[parentIndex + 1];
+  if (parentMatch !== null && parentIndex === -1) return null;
+  const childRouteId = matches[parentIndex + 1]?.routeId;
   return childRouteId === undefined
     ? null
     : createElement(Match, { routeId: childRouteId });
@@ -488,28 +411,16 @@ export function Outlet(): FigNode {
 
 export function HeadContent(): FigNode {
   const { manifest, ownerDocument, router } = readRouterContext();
-  const selectTags = useCallback(
-    (matches: AnyRouteMatch[]) =>
-      collectRouterHeadTags(router, matches, manifest),
-    [manifest, router],
+  return renderRouterHeadTags(
+    collectRouterHeadTags(router, readRenderedMatches(router), manifest),
+    ownerDocument,
   );
-  const tags = useReadableStore(router.stores.matches, selectTags, deepEqual);
-  return renderRouterHeadTags(tags, ownerDocument);
 }
 
 export function Scripts(): FigNode {
   const { manifest, router } = readRouterContext();
-  const selectTags = useCallback(
-    (matches: AnyRouteMatch[]) =>
-      matches.flatMap(
-        (match) => collectRouteAssets(router, match, manifest).scripts,
-      ),
-    [manifest, router],
-  );
-  const selectedTags = useReadableStore(
-    router.stores.matches,
-    selectTags,
-    deepEqual,
+  const selectedTags = readRenderedMatches(router).flatMap(
+    (match) => collectRouteAssets(router, match, manifest).scripts,
   );
   const tags =
     (isServer ?? router.isServer)

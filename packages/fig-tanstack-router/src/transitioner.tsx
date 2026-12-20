@@ -6,6 +6,7 @@ import {
   getLocationChangeInfo,
   setupScrollRestoration,
   trimPathRight,
+  type ViewTransitionOptions,
 } from "@tanstack/router-core";
 import { useRouter } from "./hooks.tsx";
 
@@ -21,31 +22,43 @@ export function settleTransition(
   settle?.(rendered);
 }
 
+function resolveViewTransitionTypes(
+  router: AnyRouter,
+  viewTransition: boolean | ViewTransitionOptions | undefined,
+): Array<string> | undefined {
+  if (!viewTransition || typeof viewTransition !== "object") return undefined;
+  const types =
+    typeof viewTransition.types === "function"
+      ? viewTransition.types(
+          getLocationChangeInfo(
+            router.latestLocation,
+            router.stores.resolvedLocation.get(),
+          ),
+        )
+      : viewTransition.types;
+  return types && types.length > 0 ? types : undefined;
+}
+
 export function Transitioner({
   render,
-  shownMatches,
 }: {
   render: (matches: Array<AnyRouteMatch>) => void;
-  // Matches on screen when the pending navigation started. A superseding
-  // navigation keeps them: its predecessor never committed.
-  shownMatches: { current: Array<AnyRouteMatch> };
 }): null {
   const router = useRouter<AnyRouter>() as TransitionRouter;
   const acknowledgement = (router._rendered ??= []);
 
   useBeforePaint(
     (signal) => {
+      let nextTransitionId = 0;
+      let nextTransitionTypes: ReadonlyArray<string> | undefined;
       const startTransition = (
         callback: () => void,
         expected: Array<AnyRouteMatch>,
       ) =>
         new Promise<boolean>((resolve, reject) => {
-          if (acknowledgement.length === 0) {
-            shownMatches.current = router.stores.matches.get();
-          }
           settleTransition(acknowledgement, false);
           acknowledgement.push(expected, resolve);
-          transition(() => {
+          const run = () => {
             try {
               render(expected);
               callback();
@@ -53,31 +66,54 @@ export function Transitioner({
               if (acknowledgement[1] === resolve) acknowledgement.length = 0;
               reject(error);
             }
-          });
+          };
+          if (expected.some((match) => match.status === "pending")) {
+            run();
+            return;
+          }
+          const types = nextTransitionTypes;
+          nextTransitionTypes = undefined;
+          transition(run, types === undefined ? undefined : { types });
         });
       const cancelTransition = () => settleTransition(acknowledgement, false);
-      const commitWithoutRouterViewTransition = (
-        commit: () => Promise<void>,
-      ) => {
+      const startRouterViewTransition = (commit: () => Promise<void>) => {
+        const viewTransition =
+          router.shouldViewTransition ?? router.options.defaultViewTransition;
         router.shouldViewTransition = undefined;
-        return commit();
+        const types = resolveViewTransitionTypes(router, viewTransition);
+        const token = ++nextTransitionId;
+        nextTransitionTypes = types;
+        return Promise.resolve(commit()).finally(() => {
+          if (nextTransitionId === token) nextTransitionTypes = undefined;
+        });
       };
       const previousStartTransition = router.startTransition;
       const previousStartViewTransition = router.startViewTransition;
       const previousCancelTransition = router._cancelTransition;
       router.startTransition = startTransition;
-      router.startViewTransition = commitWithoutRouterViewTransition;
+      router.startViewTransition = startRouterViewTransition;
       router._cancelTransition = cancelTransition;
+
+      // Sync non-navigation store updates (such as background reloads and
+      // `isFetching` toggles) into Fig state. Ignored while a navigation
+      // transition is awaiting commit so uncommitted matches never leak into
+      // urgent renders.
+      const unsubscribeMatches = router.stores.matches.subscribe?.(
+        (nextMatches) => {
+          if (acknowledgement.length === 0) render(nextMatches);
+        },
+      ).unsubscribe;
+      if (acknowledgement.length === 0) render(router.stores.matches.get());
+
       signal.addEventListener(
         "abort",
         () => {
+          unsubscribeMatches?.();
           cancelTransition();
           if (router.startTransition === startTransition) {
             router.startTransition = previousStartTransition;
           }
-          if (
-            router.startViewTransition === commitWithoutRouterViewTransition
-          ) {
+          if (router.startViewTransition === startRouterViewTransition) {
             router.startViewTransition = previousStartViewTransition;
           }
           if (router._cancelTransition === cancelTransition) {
@@ -88,7 +124,7 @@ export function Transitioner({
       );
       return undefined;
     },
-    [acknowledgement, render, router, shownMatches],
+    [acknowledgement, render, router],
   );
 
   useBeforePaint(
@@ -129,7 +165,6 @@ export function Transitioner({
         resolvedLocation.state.__TSR_key === location.state.__TSR_key
       ) {
         const matches = router.stores.matches.get();
-        shownMatches.current = matches;
         render(matches);
         acknowledgement.push(matches, (rendered) => {
           if (rendered) {
@@ -144,7 +179,7 @@ export function Transitioner({
       }
       return undefined;
     },
-    [acknowledgement, render, router, router.history, shownMatches],
+    [acknowledgement, render, router, router.history],
   );
 
   return null;
