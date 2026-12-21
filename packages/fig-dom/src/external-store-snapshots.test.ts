@@ -58,3 +58,33 @@ it("bounds repeated store changes between render and subscription", async () => 
   await act(() => root.render(h(Loop, null)));
   expect(errors).toEqual([new Error("Maximum update depth exceeded.")]);
 });
+
+it("allows more than 50 separate external store notifications without tripping the guard", async () => {
+  let version = 0;
+  const listeners = new Set<() => void>();
+  function Reader() {
+    const value = useSyncExternalStore(
+      (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      () => version,
+    );
+    return h("span", null, String(value));
+  }
+  const errors: unknown[] = [];
+  const container = document.createElement("div");
+  const root = createRoot(container, {
+    onUncaughtError: (error) => errors.push(error),
+  });
+  roots.push(root);
+  flushSync(() => root.render(h(Reader, null)));
+  for (let i = 1; i <= 60; i += 1) {
+    version = i;
+    await act(() => {
+      for (const listener of listeners) listener();
+    });
+  }
+  expect(errors).toEqual([]);
+  expect(container.textContent).toBe("60");
+});

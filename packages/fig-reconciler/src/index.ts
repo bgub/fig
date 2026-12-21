@@ -6275,7 +6275,15 @@ export function createRenderer<Container, Instance, TextInstance>(
       scheduleParentPath(owner.return, lane);
       scheduleParentPath(owner.alternate?.return ?? null, lane);
     }
+    if (inconsistent) recordStoreRetry(root);
     return inconsistent;
+  }
+
+  function recordStoreRetry(root: R): void {
+    root.consecutiveStoreRetries += 1;
+    if (root.consecutiveStoreRetries > nestedUpdateLimit) {
+      throw new Error("Maximum update depth exceeded.");
+    }
   }
 
   function commitExternalStores(root: R): void {
@@ -6297,10 +6305,8 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     // Store retries can span scheduler callbacks. Count once per commit,
     // regardless of how many readers saw a change.
-    root.consecutiveStoreRetries = retry ? root.consecutiveStoreRetries + 1 : 0;
-    if (root.consecutiveStoreRetries > nestedUpdateLimit) {
-      throw new Error("Maximum update depth exceeded.");
-    }
+    if (retry) recordStoreRetry(root);
+    else root.consecutiveStoreRetries = 0;
   }
 
   function assertExternalStoreCommitParity(node: F | null): void {
