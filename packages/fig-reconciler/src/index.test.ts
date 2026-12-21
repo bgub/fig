@@ -891,6 +891,119 @@ describe("reconciler", () => {
     expect(container.textContent).toBe("new");
   });
 
+  it("bounds repeated stale deferred captures from external store changes", async () => {
+    const renderer = createRenderer(host);
+    const errors: unknown[] = [];
+    const results: string[] = [];
+    let version = 0;
+    let renders = 0;
+    renderer.installCommitCoordinator({
+      name: "deferred-stale-loop",
+      commit(context) {
+        let settled = false;
+        queueMicrotask(() => {
+          if (settled) return;
+          settled = true;
+          results.push(context.runMutation(() => undefined).kind);
+          context.captureFinished();
+        });
+        return {
+          interrupt() {
+            if (settled) return;
+            settled = true;
+            results.push(context.runMutation(() => undefined).kind);
+            context.captureFinished();
+          },
+        };
+      },
+    });
+    function Loop() {
+      renders += 1;
+      const value = useSyncExternalStore(
+        () => () => undefined,
+        () => version,
+      );
+      if (++version > 200) throw new Error("runaway");
+      return createElement("span", null, String(value));
+    }
+    const container = new TestElement("root");
+    const root = renderer.createRoot(container, {
+      onUncaughtError: (error) => errors.push(error),
+    });
+    renderer.flushSync(() => root.render(createElement(Loop)));
+    await waitForHostTurns(60);
+    expect(errors).toEqual([new Error("Maximum update depth exceeded.")]);
+    expect(results.at(-1)).toBe("failed");
+    expect(renders).toBeLessThan(120);
+    renderer.flushSync(() => root.unmount());
+  });
+
+  it("bounds repeated stale ViewTransition captures from external store changes", async () => {
+    const renderer = createRenderer(host);
+    const errors: unknown[] = [];
+    let canceled = 0;
+    let version = 0;
+    let renders = 0;
+    let setShow!: (next: boolean) => void;
+    renderer.installCommitCoordinator(
+      createViewTransitionCommitCoordinator({
+        commit(_container, _options, prepare, mutate, ready, finished) {
+          prepare();
+          let settled = false;
+          queueMicrotask(() => {
+            if (settled) return;
+            settled = true;
+            const res = mutate();
+            if (res.cancelTransition) canceled += 1;
+            ready(!res.cancelTransition);
+            finished();
+          });
+          return {
+            interrupt() {
+              if (settled) return;
+              settled = true;
+              const res = mutate();
+              if (res.cancelTransition) canceled += 1;
+              ready(false);
+              finished();
+            },
+          };
+        },
+        apply() {},
+        restore() {},
+      }),
+    );
+    function Loop() {
+      renders += 1;
+      const value = useSyncExternalStore(
+        () => () => undefined,
+        () => version,
+      );
+      if (++version > 200) throw new Error("runaway");
+      return createElement("span", null, String(value));
+    }
+    function App() {
+      const [show, set] = useState(false);
+      setShow = set;
+      return createElement(
+        ViewTransition,
+        null,
+        show ? createElement(Loop) : createElement("span", null, "idle"),
+      );
+    }
+    const container = new TestElement("root");
+    const root = renderer.createRoot(container, {
+      onUncaughtError: (error) => errors.push(error),
+    });
+    renderer.flushSync(() => root.render(createElement(App)));
+    transition(() => setShow(true));
+    await waitForHostTurns(60);
+    expect(errors).toEqual([new Error("Maximum update depth exceeded.")]);
+    expect(canceled).toBeGreaterThan(0);
+    expect(renders).toBeLessThan(120);
+    renderer.flushSync(() => root.unmount());
+  });
+
   it("keeps a failed mutation terminal and releases its capture", () => {
     const failure = new Error("failed mutation");
     const report = vi.fn();
