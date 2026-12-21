@@ -245,6 +245,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
     for (const cursor of root.attempt.commitIndex) {
       if (cursor.deletions === null) continue;
       if (__DEV__) collected += 1;
+      if (wasHiddenByActivity(cursor)) continue;
       for (const deletion of cursor.deletions) {
         collectDeletedViewTransitionFiber(deletion, collection, true);
       }
@@ -264,6 +265,17 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
         );
       }
     }
+  }
+
+  // The deletion walk starts below the surviving ancestors. An Activity
+  // revealing in this commit still hid its children in the old snapshot.
+  function wasHiddenByActivity(node: PlannerFiber | null): boolean {
+    while (node !== null) {
+      if (node.alternate !== null && isHiddenBoundary(node.alternate))
+        return true;
+      node = node.return;
+    }
+    return false;
   }
 
   function collectDeletedViewTransitionFiber(
