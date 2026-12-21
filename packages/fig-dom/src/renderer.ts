@@ -230,14 +230,45 @@ function clearDomChildren(
   }
 }
 
+const htmlIntegrationEncodingPattern =
+  /^(text\/html|application\/xhtml\+xml)$/i;
+
 function namespaceFor(type: string, parent: Container | Element): string {
   const normalizedType = type.toLowerCase();
   if (normalizedType === "svg") return svgNamespace;
   if (normalizedType === "math") return mathNamespace;
+  if (!isElementNode(parent)) return htmlNamespace;
 
-  return isElementNode(parent) && elementName(parent) !== "foreignobject"
-    ? (parent.namespaceURI ?? htmlNamespace)
-    : htmlNamespace;
+  const parentNamespace = parent.namespaceURI ?? htmlNamespace;
+  const parentName = elementName(parent);
+  if (parentNamespace === svgNamespace) {
+    return parentName === "foreignobject" ||
+      parentName === "desc" ||
+      parentName === "title"
+      ? htmlNamespace
+      : svgNamespace;
+  }
+  if (parentNamespace === mathNamespace) {
+    if (
+      parentName === "mi" ||
+      parentName === "mo" ||
+      parentName === "mn" ||
+      parentName === "ms" ||
+      parentName === "mtext"
+    ) {
+      return normalizedType === "mglyph" || normalizedType === "malignmark"
+        ? mathNamespace
+        : htmlNamespace;
+    }
+    if (
+      parentName === "annotation-xml" &&
+      htmlIntegrationEncodingPattern.test(parent.getAttribute("encoding") ?? "")
+    ) {
+      return htmlNamespace;
+    }
+    return mathNamespace;
+  }
+  return parentNamespace;
 }
 
 function optionLike(element: Element): boolean {

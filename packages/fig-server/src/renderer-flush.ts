@@ -18,6 +18,7 @@ import {
   jsString,
   placeholderId,
   placeholderMarkup,
+  segmentContainerEndMarkup,
   segmentContainerStartMarkup,
   segmentId,
   writeRuntime as writeProtocolRuntime,
@@ -146,6 +147,9 @@ function flushSubtree(request: Request, segment: Segment): void {
   segment.parentFlushed = true;
 
   if (segment.status === "pending" || segment.status === "rendering") {
+    if (segment.insertionContext === "table") {
+      request.write("</tbody></colgroup>");
+    }
     request.write(
       placeholderMarkup(request, ensureSegmentId(request, segment)),
     );
@@ -185,14 +189,22 @@ function flushSuspenseBoundary(
   boundary: SuspenseBoundary,
 ): void {
   boundary.parentFlushed = true;
+  // Bare rows or columns directly inside <table> open implicit <tbody> or
+  // <colgroup> containers in the HTML parser. Closing them before both markers
+  // keeps the markers direct children of <table>; when no container is open the
+  // parser ignores the end tags.
+  const closeTableImplicit =
+    boundary.contentSegment.insertionContext === "table"
+      ? "</tbody></colgroup>"
+      : "";
 
   if (boundary.status === "completed") {
-    request.write(`<!--${SUSPENSE_COMPLETED_MARKER}-->`);
+    request.write(`${closeTableImplicit}<!--${SUSPENSE_COMPLETED_MARKER}-->`);
     for (const completedSegment of boundary.completedSegments) {
       flushSegment(request, completedSegment);
     }
     boundary.completedSegments.length = 0;
-    request.write(`<!--${SUSPENSE_END_MARKER}-->`);
+    request.write(`${closeTableImplicit}<!--${SUSPENSE_END_MARKER}-->`);
     segment.status = "flushed";
     segment.chunks.length = 0;
     return;
@@ -210,19 +222,21 @@ function flushSuspenseBoundary(
       boundary.status === "browser-rendered"
         ? SUSPENSE_BROWSER_MARKER
         : SUSPENSE_CLIENT_MARKER;
-    request.write(`<!--${marker}-->`);
+    request.write(`${closeTableImplicit}<!--${marker}-->`);
     request.write(clientRenderedBoundaryPlaceholderMarkup(request, boundary));
     flushSubtree(request, segment);
-    request.write(`<!--${SUSPENSE_END_MARKER}-->`);
+    request.write(`${closeTableImplicit}<!--${SUSPENSE_END_MARKER}-->`);
     return;
   }
 
   const boundaryIdValue = ensureBoundaryId(request, boundary);
   collectSegmentAssets(request, boundary.contentSegment, null);
-  request.write(`<!--${SUSPENSE_PENDING_PREFIX}${boundaryIdValue}-->`);
+  request.write(
+    `${closeTableImplicit}<!--${SUSPENSE_PENDING_PREFIX}${boundaryIdValue}-->`,
+  );
   request.write(boundaryPlaceholderMarkup(request, boundaryIdValue));
   flushSubtree(request, segment);
-  request.write(`<!--${SUSPENSE_END_MARKER}-->`);
+  request.write(`${closeTableImplicit}<!--${SUSPENSE_END_MARKER}-->`);
 
   if (
     boundary.status === "browser-rendered" ||
@@ -281,9 +295,11 @@ function flushBoundarySegment(
   const blockingIds = flushSegmentAssets(request, segment);
   const id = ensureSegmentId(request, segment);
   boundary.stagedSegmentIds.add(id);
-  request.write(segmentContainerStartMarkup(request, id));
+  request.write(
+    segmentContainerStartMarkup(request, id, segment.insertionContext),
+  );
   flushSegment(request, segment);
-  request.write("</div>");
+  request.write(segmentContainerEndMarkup(segment.insertionContext));
 
   if (segment !== boundary.contentSegment) {
     writeSegmentRevealScript(request, boundary, id, blockingIds);

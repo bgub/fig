@@ -27,6 +27,7 @@ interface TestRuntime {
     segmentId: string,
     metadata?: MetadataSnapshotEntry[],
   ): void;
+  s(placeholderId: string, segmentId: string): void;
   x(
     boundaryId: string,
     digest: string,
@@ -633,6 +634,148 @@ describe("server streaming protocol", () => {
     expect(boundaryPlaceholder.dataset.dgst).toBe("digest-1");
     expect(boundaryPlaceholder.dataset.msg).toBe("Server failed");
     expect(calls).toEqual(["retry"]);
+  });
+
+  it.each([
+    [
+      "tbody",
+      '<table hidden><tbody id="s"><tr><td>Row</td></tr></tbody></table>',
+      "table",
+    ],
+    ["tr", '<table hidden><tr id="s"><td>Cell</td></tr></table>', "table"],
+    [
+      "colgroup",
+      '<table hidden><colgroup id="s"><col span="2"></colgroup></table>',
+      "table",
+    ],
+    [
+      "mtext",
+      '<math aria-hidden="true" style="display:none"><mtext id="s"><span>Note</span></mtext></math>',
+      "math",
+    ],
+  ] as const)(
+    "removes the outer staging wrapper for %s on reveal, partial fill, and error cleanup",
+    (_kind, stagedHtml, wrapperSelector) => {
+      const runtime = installRuntime();
+
+      // Boundary completion (`c`)
+      const root = document.createElement("div");
+      document.body.append(root);
+      createPendingBoundary(root);
+      const stage = document.createElement("div");
+      stage.innerHTML = stagedHtml;
+      document.body.append(stage);
+      runtime.c("b", "s");
+      expect(stage.querySelector(wrapperSelector)).toBeNull();
+      expect(document.getElementById("s")).toBeNull();
+      root.remove();
+      stage.remove();
+
+      // Partial segment (`s`)
+      const partialHost = document.createElement("div");
+      const placeholder = document.createElement("template");
+      placeholder.id = "p";
+      partialHost.append(placeholder);
+      document.body.append(partialHost);
+      const partialStage = document.createElement("div");
+      partialStage.innerHTML = stagedHtml;
+      document.body.append(partialStage);
+      runtime.s("p", "s");
+      expect(partialStage.querySelector(wrapperSelector)).toBeNull();
+      expect(document.getElementById("p")).toBeNull();
+      expect(document.getElementById("s")).toBeNull();
+      expect(partialHost.children.length).toBeGreaterThan(0);
+      partialHost.remove();
+      partialStage.remove();
+
+      // Error cleanup (`x`)
+      const errStage = document.createElement("div");
+      errStage.innerHTML = stagedHtml;
+      document.body.append(errStage);
+      runtime.x("missing-boundary", "", "", ["s"]);
+      expect(errStage.querySelector(wrapperSelector)).toBeNull();
+      expect(document.getElementById("s")).toBeNull();
+      errStage.remove();
+    },
+  );
+
+  it("removes orphaned staged segments without starting view transitions or updating metadata", () => {
+    const startViewTransition = vi.fn();
+    Object.defineProperty(document, "startViewTransition", {
+      configurable: true,
+      value: startViewTransition,
+    });
+    const runtime = installRuntime();
+
+    // Missing boundary for `c` (with nested table staging wrapper + VT name)
+    const stageA = document.createElement("div");
+    stageA.innerHTML =
+      '<table hidden><tbody id="s-a"><tr data-fig-vt-name="row"><td>Row</td></tr></tbody></table>';
+    document.body.append(stageA);
+    runtime.c("missing-b", "s-a", [["title", "title", "Orphaned title"]]);
+    expect(stageA.querySelector("table")).toBeNull();
+    expect(document.getElementById("s-a")).toBeNull();
+    expect(startViewTransition).not.toHaveBeenCalled();
+    expect(document.title).not.toBe("Orphaned title");
+
+    // Missing boundary for `ac`
+    const stageB = document.createElement("div");
+    stageB.innerHTML =
+      '<div hidden id="s-b"><span data-fig-vt-name="x">Hi</span></div>';
+    document.body.append(stageB);
+    runtime.ac("missing-a", "missing-b", "s-b");
+    expect(document.getElementById("s-b")).toBeNull();
+    expect(startViewTransition).not.toHaveBeenCalled();
+
+    // Missing placeholder for `s`
+    const stageC = document.createElement("div");
+    stageC.innerHTML =
+      '<table hidden><tr id="s-c"><td data-fig-vt-name="cell">Cell</td></tr></table>';
+    document.body.append(stageC);
+    runtime.s("missing-p", "s-c");
+    expect(stageC.querySelector("table")).toBeNull();
+    expect(document.getElementById("s-c")).toBeNull();
+    expect(startViewTransition).not.toHaveBeenCalled();
+  });
+
+  it("drops staged content if the boundary is removed while waiting on a pending view transition", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    const { calls, fallback } = createPendingBoundary(root);
+    fallback.setAttribute("data-fig-vt-name", "card");
+    const { completed, segment } = appendCompletedSegment(root);
+    completed.setAttribute("data-fig-vt-name", "card");
+
+    let releasePending!: () => void;
+    const pendingFinished = new Promise<void>((resolve) => {
+      releasePending = resolve;
+    });
+    const viewTransitionDocument = document as unknown as {
+      __figViewTransition?: unknown;
+      startViewTransition?: (update: () => void) => {
+        finished: Promise<unknown>;
+        ready: Promise<unknown>;
+      };
+    };
+    const startViewTransition = vi.fn((update: () => void) => {
+      update();
+      return { finished: Promise.resolve(), ready: Promise.resolve() };
+    });
+    viewTransitionDocument.__figViewTransition = { finished: pendingFinished };
+    viewTransitionDocument.startViewTransition = startViewTransition;
+
+    installRuntime().c("b", "s", [["title", "title", "Removed title"]]);
+    // Remove the entire ancestor subtree while the reveal is waiting.
+    root.remove();
+
+    releasePending();
+    await pendingFinished;
+    await Promise.resolve();
+
+    expect(segment.isConnected).toBe(false);
+    expect(startViewTransition).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+    expect(document.title).not.toBe("Removed title");
   });
 });
 
