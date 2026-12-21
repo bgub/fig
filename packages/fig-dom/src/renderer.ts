@@ -156,7 +156,7 @@ let renderer: FigRenderer<Container, Element> | null = null;
 export function getDomRenderer(): FigRenderer<Container, Element> {
   if (renderer === null) {
     renderer = createRenderer(hostConfig);
-    setEventBatching(renderer.batchedUpdates);
+    setEventBatching(renderer.batchedUpdates, renderer.flushDiscreteUpdates);
     configureDomRefreshScheduler(renderer.scheduleRefresh);
   }
   return renderer;

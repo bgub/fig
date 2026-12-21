@@ -42,6 +42,12 @@ React-only spellings are explicit type errors: `className`, `htmlFor`, `ref`, `d
 
 The type-level suite in `packages/fig-dom/src/jsx-types.test.tsx` pins these rules. If a change accidentally accepts `className`, a misspelled host prop, or an object-valued attribute, typechecking fails.
 
+## Controlled inputs
+
+For text inputs and textareas, `value` controls the live value. For checkboxes and radios, `checked` controls the live selection. For selects, `value` controls the selected options. Handlers see the browser edit. In a microtask after delegated `input` dispatch (or `change` for checkboxes, radios, and selects), Fig commits discrete updates and restores the latest committed prop even if no handler scheduled an update. A radio change also restores controlled peers with the same nonempty name, form owner, and tree.
+
+Fig still checks controlled props on every render, so an input mask can reject an edit by keeping the same value. Matching text is left untouched to preserve the caret. Uncontrolled defaults only initialize the control.
+
 ## Where Attribute Names Come From
 
 The generated vocabulary is intentionally separate from Fig policy:

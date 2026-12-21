@@ -98,11 +98,26 @@ export const continuousEvents = wordSet(
 const nonDelegatedEvents = wordSet(
   "abort beforetoggle blur cancel canplay canplaythrough close durationchange emptied encrypted ended error focus invalid load loadeddata loadedmetadata loadstart mouseenter mouseleave pause play playing pointerenter pointerleave progress ratechange resize scroll scrollend seeked seeking stalled suspend timeupdate toggle volumechange waiting",
 );
+let flushDiscreteUpdates: () => void = () => {};
 let batch: Batch = (callback) => callback();
 let eventHydration: EventHydrationHooks | null = null;
 
-export function setEventBatching(nextBatch: Batch): void {
+export function setEventBatching(nextBatch: Batch, flush: () => void): void {
+  flushDiscreteUpdates = flush;
   batch = nextBatch;
+}
+
+// Let the rest of the delegated handlers observe the native edit. Commit
+// accepted edits before restoring, so a matching value never moves the caret.
+export function afterDiscreteEvent(
+  signal: AbortSignal,
+  restore: () => void,
+): void {
+  queueMicrotask(() => {
+    if (signal.aborted) return;
+    flushDiscreteUpdates();
+    if (!signal.aborted) restore();
+  });
 }
 
 export function installEventHydration(hooks: EventHydrationHooks): void {
