@@ -3,6 +3,7 @@ import {
   ACTIVITY_TEMPLATE_ATTRIBUTE,
   EARLY_EVENT_HANDLER_PROPERTY,
   EARLY_EVENT_QUEUE_PROPERTY,
+  escapeRawText,
   HYDRATION_SKIP_ATTRIBUTE,
   REPLAYABLE_EVENT_TYPES,
   TEXT_SEPARATOR_DATA,
@@ -39,6 +40,7 @@ import {
   elementName,
   isElementNode,
   isEmptyPropValue,
+  isHtmlElement,
   parentOf,
 } from "./tree.ts";
 
@@ -106,7 +108,9 @@ export function attachHydration(): void {
       suppressHydrationWarning?: boolean,
     ) =>
       node.nodeType === 3 &&
-      (suppressHydrationWarning === true || node.nodeValue === text),
+      (suppressHydrationWarning === true ||
+        node.nodeValue === text ||
+        matchesRawText(node, text)),
     // Password managers and other browser extensions can append their own roots
     // before hydration. Html, head, and body are document singletons, so retain
     // an unmatched tail instead of clearing the document and its stylesheets.
@@ -421,4 +425,15 @@ function nextHydratableNode(
     current = current.nextSibling as HydrationNode | null;
   }
   return current as Element | TextLike | null;
+}
+
+// The normal hydration commit restores the original source on the adopted node.
+function matchesRawText(node: Node, text: string): boolean {
+  const parent = node.parentElement;
+  if (!parent || !isHtmlElement(parent)) return false;
+  const type = elementName(parent);
+  return (
+    (type === "script" || type === "style") &&
+    node.nodeValue === escapeRawText(type, text)
+  );
 }

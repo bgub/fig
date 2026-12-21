@@ -116,6 +116,10 @@ When a Suspense primary branch fails, Fig discards all work in that branch, incl
 
 `@bgub/fig-server/html` exports `escapeText`, `escapeAttribute`, `escapeScriptText`, and `escapeScriptJson` for framework-owned companion markup. Script escaping replaces `<` and JavaScript line separators so data cannot end a `<script>` block or change executable source parsing.
 
+## Inline scripts and styles
+
+HTML `script` and `style` children must render to trusted source text. Fig waits for the complete text before writing the element, so separators and streaming markers never become part of the source. HTML entities would change operators like `>` and `&&`. Instead, Fig escapes the first letter of `</style` in CSS and of both `<script` and `</script` in JavaScript, matching ASCII case-insensitively. Hydration recognizes this spelling and restores the original text on commit. This protection prevents HTML breakout and does not sanitize executable code. Explicit `unsafeHTML` bypasses it.
+
 ## Adjacent Text
 
 The browser merges neighboring HTML text into one DOM node, but Fig may have separate text fibers on either side of a component or promise slot. The server inserts `<!--,-->` only where two separate text writes would otherwise touch:
