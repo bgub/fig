@@ -126,6 +126,8 @@ An initially suspended primary may retain partial hook state for retry, but its 
 
 When a fallback preserves an already committed primary, commit releases the original lane ownership of the updates that primary attempted, including pending prefixes and updates already retained in committed rebase history. This makes the complete attempted state eligible for retry without first revealing stale state. Each read retains the lanes of its attempt; updates that render skipped, or that arrived after its read boundaries, retain their priority. Retaining the committed primary does not count as new reads. Render shares its existing forest without mutating committed parent links; commit reparents its immediate children and clears descendant scheduling lanes during the existing hide traversal. Queue history remains available for retry. Discarding a fallback before commit changes neither incoming queue history nor committed rebase history. Skipped queue entries also retain their owner's pending lanes, so an urgent reveal neither publishes half of a transition nor strands its remaining updates.
 
+Updates queued behind a committed Suspense fallback keep their batch lane so a discarded render cannot reveal them independently of visible siblings. If the batch commits another fallback before reaching a hidden queue, its unread updates become eligible for retry when their lane finishes. An explicit hidden Activity still schedules its subtree at offscreen priority.
+
 Every suspension installs two kinds of wake-up:
 
 - A root-level ping is attached during render. If that render is restarted or abandoned, resolving the promise can still revive the suspended lanes.

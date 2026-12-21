@@ -943,6 +943,7 @@ interface FiberRoot<Container, Instance, TextInstance>
   // the state object shared by both fiber generations makes membership
   // generation-agnostic and isolated per root.
   hiddenStates: Set<ActivityState<Instance>>;
+  hiddenPrimaryUpdates: { lane: Lane }[];
   // Active hydration ownership: shell hydration survives restarts until commit,
   // while selective Suspense/Activity scopes live only for that boundary walk.
   hydrationScope: HydrationScope<Container, Instance, TextInstance> | null;
@@ -1246,6 +1247,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       ),
       committedCaughtErrors: [],
       hiddenStates: new Set(),
+      hiddenPrimaryUpdates: [],
       hydrationScope: null,
       hydrationParent: null,
       dehydratedBoundaries: new Map(),
@@ -1480,6 +1482,19 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function markRootCompleted(root: R, remainingLanes: Lanes): void {
     markRootFinished(root, remainingLanes);
+    // A fallback can commit before reaching a hidden sibling's queue. Once
+    // its batch finishes, even that unread update belongs to the next retry.
+    // A discarded render leaves the batch pending and its updates intact.
+    const hidden = root.hiddenPrimaryUpdates;
+    if (hidden.length > 0) {
+      let pending = 0;
+      for (const update of hidden) {
+        if (includesSomeLane(remainingLanes, update.lane))
+          hidden[pending++] = update;
+        else update.lane = NoLane;
+      }
+      hidden.length = pending;
+    }
     const suspended = root.suspendedDataReads;
     if (suspended.length > 0) {
       root.suspendedDataReads = [];
@@ -3373,8 +3388,12 @@ export function createRenderer<Container, Instance, TextInstance>(
     lane: Lane,
   ): void {
     checkUpdatePhase();
-    lane = hiddenSubtreeLane(fiber, lane);
-    (queue.pending ??= []).push({ action, lane });
+    const hidden = hiddenAncestor(fiber);
+    if (hidden !== null && hidden.type !== null) lane = OffscreenLane;
+    const update = { action, lane };
+    if (hidden?.type === null)
+      rootOfOrNull(hidden)?.hiddenPrimaryUpdates.push(update);
+    (queue.pending ??= []).push(update);
     if (includesSomeLane(TransitionLanes, lane)) {
       const root = rootOfOrNull(fiber);
       if (root !== null) {
@@ -3395,17 +3414,23 @@ export function createRenderer<Container, Instance, TextInstance>(
     );
   }
 
-  // Updates inside hidden boundaries are downgraded to the offscreen lane at
-  // schedule time, so normal renders never descend for hidden work and idle
-  // renders prerender it.
-  function hiddenSubtreeLane(node: F, lane: Lane): Lane {
-    if (lane === OffscreenLane) return lane;
-
+  // An explicit hidden Activity owns offscreen prerendering even across
+  // nested Suspense boundaries. A hidden Suspense primary alone must keep
+  // queued updates in the same batch as their visible siblings.
+  function hiddenAncestor(node: F): F | null {
+    let primary: F | null = null;
     for (let parent = node.return; parent !== null; parent = parent.return) {
-      if (fiberActivityState(parent)?.hidden) return OffscreenLane;
+      if (!fiberActivityState(parent)?.hidden) continue;
+      if (parent.type !== null) return parent;
+      primary = parent;
     }
+    return primary;
+  }
 
-    return lane;
+  function hiddenSubtreeLane(node: F, lane: Lane): Lane {
+    return lane === OffscreenLane || hiddenAncestor(node) !== null
+      ? OffscreenLane
+      : lane;
   }
 
   function createFiberId(root: R, fiber: F, localId: number): string {
