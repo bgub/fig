@@ -134,6 +134,37 @@ describe("scheduler", () => {
     await expect(
       act(() => scheduleCallback(NormalPriority, repeat)),
     ).rejects.toThrow("synchronous work flush limit");
+    expect(runs).toBe(1_000);
+  });
+
+  it("bounds branching work even when every chain is shallow", async () => {
+    let calls = 0;
+    function branch(): undefined {
+      // Cap the repro so a missing guard still terminates.
+      if (++calls > 6_000) return;
+      scheduleCallback(NormalPriority, branch);
+      scheduleCallback(NormalPriority, branch);
+    }
+    await expect(
+      act(() => scheduleCallback(NormalPriority, branch)),
+    ).rejects.toThrow("synchronous work flush limit");
+    expect(calls).toBe(10_001); // One initial task and 10,000 follow-ups.
+  });
+
+  it("rejects synchronous loops while awaiting the act callback", async () => {
+    let calls = 0;
+    const pending = act(
+      () =>
+        new Promise<void>((resolve) => {
+          function repeat(): undefined {
+            if (++calls < 2_000) scheduleCallback(NormalPriority, repeat);
+            else resolve();
+          }
+          scheduleCallback(NormalPriority, repeat);
+        }),
+    );
+    await expect(pending).rejects.toThrow("synchronous work flush limit");
+    expect(calls).toBe(1_000);
   });
 
   it("allows the last callback in a chain to cancel deeper work", async () => {
@@ -162,13 +193,13 @@ describe("scheduler", () => {
   it("drains large batches of independent act tasks", async () => {
     let calls = 0;
     await act(() => {
-      for (let i = 0; i < 2_000; i++) {
+      for (let i = 0; i < 10_001; i++) {
         scheduleCallback(NormalPriority, () => {
           calls++;
         });
       }
     });
-    expect(calls).toBe(2_000);
+    expect(calls).toBe(10_001);
   });
 
   it("flushes scheduled work awaited by an async act callback", async () => {

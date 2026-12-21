@@ -60,6 +60,7 @@ let actScopeDepth = 0;
 let actDepth = 0;
 
 const actFlushLimit = 1_000;
+const actFollowUpLimit = 10_000;
 
 export function now(): number {
   return globalThis.performance?.now?.() ?? Date.now();
@@ -193,6 +194,10 @@ async function flushActQueueUntilSettled(queue: Task[]): Promise<void> {
 function flushActQueue(queue: Task[]): void {
   if (actDepth !== 0) return;
 
+  // Branching callbacks can exhaust memory long before reaching the depth
+  // limit. Exclude work queued directly by the caller from this budget.
+  let followUps = 0;
+
   try {
     while (queue.length > 0) {
       const task = queue[0];
@@ -200,7 +205,10 @@ function flushActQueue(queue: Task[]): void {
         // Siblings inherit the same depth. A continuation reuses its task,
         // so advance that task as well as any work scheduled by the callback.
         actDepth = task.actDepth! + 1;
-        if (actDepth > actFlushLimit) {
+        if (
+          actDepth > actFlushLimit ||
+          (actDepth > 1 && ++followUps > actFollowUpLimit)
+        ) {
           throw new Error(
             "act() exceeded the synchronous work flush limit. Check for updates that keep scheduling more work.",
           );

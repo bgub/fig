@@ -149,4 +149,4 @@ While an `act` scope is open, Fig queues scheduler callbacks instead of posting 
 
 This covers renders, effects, updates after awaited code inside the callback, and Suspense retries that ping before `act` finishes. It does not advance arbitrary application timers.
 
-A synchronous chain of more than 1,000 scheduler callbacks causes `act` to reject. Each continuation or task scheduled by a running callback adds one level. Independent tasks at the same level do not count against each other. When the outer scope rejects, Fig discards its remaining callbacks so later updates can schedule work on the same roots.
+A synchronous chain of more than 1,000 scheduler callbacks causes `act` to reject. Each continuation or task scheduled by a running callback adds one level. To bound branching loops, a single synchronous drain also rejects after 10,000 follow-up callbacks across all chains. Tasks queued directly by the caller are exempt from that total. When the outer scope rejects, Fig discards its remaining callbacks so later updates can schedule work on the same roots.

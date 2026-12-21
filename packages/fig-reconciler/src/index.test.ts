@@ -249,6 +249,24 @@ describe("reconciler", () => {
     ).toBe(true);
   });
 
+  it("recovers on the same root after act stops a reactive update loop", async () => {
+    const { createRoot } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+    function Loop() {
+      const [count, setCount] = useState(0);
+      useReactive(() => {
+        if (count < 1_000) setCount(count + 1);
+      }, [count]);
+      return String(count);
+    }
+    await expect(
+      act(() => root.render(createElement(Loop, null))),
+    ).rejects.toThrow("synchronous work flush limit");
+    await act(() => root.render("recovered"));
+    expect(container.textContent).toBe("recovered");
+  });
+
   it("reschedules a root whose pending render was abandoned by act", async () => {
     const { createRoot } = createRenderer(host);
     const container = new TestElement("root");
