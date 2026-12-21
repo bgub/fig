@@ -6658,10 +6658,10 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   // retirePending: hide keeps the tree alive, so retired transition/action
-  // runs must also release their pending slots (the decrement schedules at
-  // the run's lane and downgrades to the offscreen lane like any hidden
-  // update); deletions and root unmount skip the scheduling — the fiber is
-  // going away, so only the abort matters.
+  // runs must also release their pending slots on the offscreen lane so reveal
+  // applies the decrement without joining an unrelated visible batch; deletions
+  // and root unmount skip the scheduling — the fiber is going away, so only the
+  // abort matters.
   // Walks the node AND its siblings (a hiding boundary tears down all of
   // its content children). Deletion teardown must NOT use this: deletion
   // entries' sibling pointers reference kept fibers — it walks each deleted
@@ -6728,7 +6728,7 @@ export function createRenderer<Container, Instance, TextInstance>(
           owner,
           (hook as QueuedHook<PendingRunState>).queue,
           -1,
-          DefaultLane,
+          OffscreenLane,
         );
       }
     }

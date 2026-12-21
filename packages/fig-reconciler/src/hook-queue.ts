@@ -5,7 +5,8 @@ export type StateUpdate<S> = S | ((previous: S) => S);
 
 export interface HookUpdate<S> {
   readonly action: StateUpdate<S>;
-  readonly lane: Lane;
+  // Released to NoLane when a batch commits before reaching a hidden Suspense queue.
+  lane: Lane;
 }
 
 export interface HookQueue<S> {
