@@ -907,6 +907,7 @@ interface FiberRoot<Container, Instance, TextInstance>
   dataStore: FigDataStore;
   contextValues: Map<FigContext<unknown>, unknown>;
   contextStack: ContextStackEntry<Container, Instance, TextInstance>[];
+  consecutiveStoreRetries: number;
   pendingReactiveEffects: Effect[];
   reactiveCallback: ScheduledTask | null;
   suspendedThenables: WeakMap<object, Lanes>;
@@ -1032,7 +1033,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   let needsPostCommitSyncFlush = false;
   let flushingPostCommitSyncWork = false;
   let nestedPostCommitSyncFlushes = 0;
-  const nestedPostCommitSyncFlushLimit = 50;
+  const nestedUpdateLimit = 50;
   let currentCommitEffectPhase: EffectPhase | null = null;
   const hydrationHost = host as HostHydrationConfig<
     Container,
@@ -1226,6 +1227,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       dataStore,
       contextValues: new Map(),
       contextStack: [],
+      consecutiveStoreRetries: 0,
       pendingReactiveEffects: [],
       reactiveCallback: null,
       suspendedThenables: new WeakMap(),
@@ -1422,7 +1424,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     try {
       do {
         nestedPostCommitSyncFlushes += 1;
-        if (nestedPostCommitSyncFlushes > nestedPostCommitSyncFlushLimit) {
+        if (nestedPostCommitSyncFlushes > nestedUpdateLimit) {
           throw new Error("Maximum update depth exceeded.");
         }
         needsPostCommitSyncFlush = false;
@@ -3269,7 +3271,15 @@ export function createRenderer<Container, Instance, TextInstance>(
     getSnapshot: () => T,
     getServerSnapshot?: () => T,
   ): T {
-    if (root.hydrationScope === null) return getSnapshot();
+    if (root.hydrationScope === null) {
+      const value = getSnapshot();
+      if (__DEV__ && !Object.is(value, getSnapshot())) {
+        throw new Error(
+          "The result of getSnapshot should be cached to avoid an infinite loop.",
+        );
+      }
+      return value;
+    }
 
     if (getServerSnapshot === undefined) {
       throw new Error(
@@ -4274,6 +4284,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function clearRootAfterUncaughtError(root: R): void {
+    root.consecutiveStoreRetries = 0;
     root.reactiveCallback?.cancel();
     root.reactiveCallback = null;
     root.pendingReactiveEffects = [];
@@ -6268,15 +6279,27 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function commitExternalStores(root: R): void {
+    let retry = false;
     for (const cursor of root.attempt.commitIndex) {
       if ((cursor.flags & ExternalStoreFlag) === 0) continue;
       // Subscriptions under hidden boundaries are deferred until reveal.
       if (isCommittedHidden(cursor)) continue;
 
       for (const hook of cursor.memoizedState) {
-        if (isExternalStoreHook(hook))
-          commitExternalStore(cursor, hook.memoizedState);
+        if (
+          isExternalStoreHook(hook) &&
+          commitExternalStore(cursor, hook.memoizedState)
+        ) {
+          retry = true;
+        }
       }
+    }
+
+    // Store retries can span scheduler callbacks. Count once per commit,
+    // regardless of how many readers saw a change.
+    root.consecutiveStoreRetries = retry ? root.consecutiveStoreRetries + 1 : 0;
+    if (root.consecutiveStoreRetries > nestedUpdateLimit) {
+      throw new Error("Maximum update depth exceeded.");
     }
   }
 
@@ -6313,7 +6336,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   function commitExternalStore(
     owner: F,
     state: ExternalStoreState<unknown, F>,
-  ): void {
+  ): boolean {
     const instance = state.instance;
 
     if (instance.committedSubscribe !== state.subscribe) {
@@ -6332,15 +6355,17 @@ export function createRenderer<Container, Instance, TextInstance>(
         lane === DefaultLane ? SyncLane : lane,
       );
     });
-    scheduleExternalStoreIfChanged(instance.owner, instance, SyncLane);
+    return scheduleExternalStoreIfChanged(instance.owner, instance, SyncLane);
   }
 
   function scheduleExternalStoreIfChanged(
     owner: F | null,
     instance: ExternalStoreInstance<unknown, F>,
     lane: Lane,
-  ): void {
-    if (owner !== null && snapshotChanged(instance)) scheduleFiber(owner, lane);
+  ): boolean {
+    if (owner === null || !snapshotChanged(instance)) return false;
+    scheduleFiber(owner, lane);
+    return true;
   }
 
   function snapshotChanged(read: {
