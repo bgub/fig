@@ -382,6 +382,45 @@ describe("useOptimistic", () => {
     flushSync(() => root.unmount());
   });
 
+  it("retries the pending optimistic value when its data arrives before settlement", async () => {
+    const data = deferred<string>();
+    const setter = box<StateSetter<string>>();
+    function App() {
+      const [value, set] = useOptimistic("base");
+      setter.current = set;
+      return createElement(
+        "main",
+        null,
+        value === "pending" ? readPromise(data.promise) : value,
+      );
+    }
+
+    const container = new FakeElement("root");
+    const root = createRoot(container as unknown as Element);
+    flushSync(() =>
+      root.render(
+        createElement(
+          Suspense,
+          { fallback: "loading" },
+          createElement(App, null),
+        ),
+      ),
+    );
+    const set = requireValue(setter);
+    await transition(async (_signal, update) => {
+      set("pending");
+      await waitForHostTurns();
+      expect(container.textContent).toContain("loading");
+      update(() => set("ignored while hidden"));
+      data.resolve("loaded");
+      await waitForHostTurns();
+      expect(container.textContent).toBe("loaded");
+    });
+    await waitForHostTurns();
+    expect(container.textContent).toBe("base");
+    flushSync(() => root.unmount());
+  });
+
   it("keeps the optimistic overlay visible while a settling transition suspends under Suspense", async () => {
     const save = deferred<string>();
     const detail = deferred<string>();

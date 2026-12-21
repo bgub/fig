@@ -143,6 +143,8 @@ A nested `transition()` shares the enclosing optimistic scope, so return or awai
 
 Separate transitions own their optimistic updates independently. If a transition suspends under a revealed Suspense boundary, the optimistic value remains visible until the final value commits. That commit removes the transition's updates and rebases any remaining updates on the new value.
 
+If the optimistic value itself suspends and a fallback appears, the boundary retries when the owning scope settles, even if the optimistic data never loads. If the data arrives first, the retry still applies the pending optimistic update.
+
 A failed, superseded, or unchanged run reverts its optimistic updates. Hiding an Activity clears optimistic updates in its subtree, even those from an outside transition. Saved setters ignore updates while hidden or after unmount.
 
 Outside a transition or action, calling the setter throws in development and does nothing in production. `flushSync` drops the enclosing transition scope, so the same rule applies inside its callback. HTML rendering returns `value` unchanged and rejects updates. Payload rendering rejects `useOptimistic` in development alongside other client-only hooks.
