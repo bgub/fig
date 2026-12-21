@@ -1,3 +1,4 @@
+import { explicitStyleName, warnNumericStyle } from "@bgub/fig/internal";
 import { isEmptyPropValue } from "./tree.ts";
 
 declare const __FIG_DEV__: boolean | undefined;
@@ -11,7 +12,7 @@ type StyleTarget = Record<string, unknown> & {
   setProperty: (name: string, value: string) => void;
 };
 
-const warnedStyles = new Set<string>();
+let warnedStringStyle = false;
 const emptyStyle: Record<string, unknown> = {};
 
 export function updateStyle(
@@ -19,9 +20,14 @@ export function updateStyle(
   previous: unknown,
   next: unknown,
 ): void {
-  if (__DEV__ && typeof next === "string" && next !== "") {
-    warnStyle(
-      "string",
+  if (
+    __DEV__ &&
+    !warnedStringStyle &&
+    typeof next === "string" &&
+    next !== ""
+  ) {
+    warnedStringStyle = true;
+    console.error(
       "The style prop must be an object of properties; string styles are ignored.",
     );
   }
@@ -40,14 +46,7 @@ export function updateStyle(
     if (isEmptyPropValue(value)) {
       writeStyle(style, name, "", true);
     } else if (typeof value === "number" || typeof value === "bigint") {
-      if (__DEV__) {
-        warnStyle(
-          `${name}:${typeof value}`,
-          `The style property "${name}" received a ${typeof value} ` +
-            `(${String(value)}); Fig style values must be strings, so this ` +
-            "style is ignored.",
-        );
-      }
+      if (__DEV__) warnNumericStyle(name, value);
     } else {
       writeStyle(style, name, value, false);
     }
@@ -95,16 +94,11 @@ function writeStyle(
   value: unknown,
   clear: boolean,
 ): void {
-  if (name.startsWith("--")) {
-    if (clear) style.removeProperty(name);
-    else style.setProperty(name, String(value));
+  const cssName = explicitStyleName(name);
+  if (cssName !== undefined) {
+    if (clear) style.removeProperty(cssName);
+    else style.setProperty(cssName, String(value));
   } else {
     style[name] = clear ? "" : value;
   }
-}
-
-function warnStyle(key: string, message: string): void {
-  if (warnedStyles.has(key)) return;
-  warnedStyles.add(key);
-  console.error(message);
 }
