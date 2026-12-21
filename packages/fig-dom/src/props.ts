@@ -29,6 +29,12 @@ const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
 const xlinkNamespace = "http://www.w3.org/1999/xlink";
 
+const inputFormProps = ["defaultValue", "defaultChecked", "value", "checked"];
+
+function isOrderedInputProp(name: string, regroup: boolean): boolean {
+  return name === "type" || isFormProp(name) || (regroup && name === "name");
+}
+
 export function updateElement(
   element: Element,
   previousProps: Props,
@@ -41,8 +47,28 @@ export function updateElement(
 
   const type = elementName(element);
   const html = isHtmlElement(element);
+  const input = html && type === "input";
+
+  // Joining a radio group while still checked clears the selected peer.
+  // Keep the radio unnamed until its form owner and checked state are final.
+  const regroup =
+    input &&
+    (previousProps.name != null || nextProps.name != null) &&
+    (previousProps.name !== nextProps.name ||
+      previousProps.form !== nextProps.form ||
+      previousProps.type !== nextProps.type) &&
+    typeof nextProps.type === "string" &&
+    nextProps.type.toLowerCase() === "radio";
+  if (regroup && !options.initial) element.removeAttribute("name");
+
+  // Browsers sanitize input values against the current type and constraints.
+  // Set type first, then finish all attribute changes before writing form state.
+  if (input && previousProps.type !== nextProps.type) {
+    setAttribute(element, "type", nextProps.type);
+  }
 
   for (const name in previousProps) {
+    if (input && isOrderedInputProp(name, regroup)) continue;
     if (!Object.hasOwn(previousProps, name)) continue;
     applyProp(
       element,
@@ -57,6 +83,7 @@ export function updateElement(
   }
 
   for (const name in nextProps) {
+    if (input && isOrderedInputProp(name, regroup)) continue;
     if (!Object.hasOwn(nextProps, name) || Object.hasOwn(previousProps, name)) {
       continue;
     }
@@ -71,6 +98,29 @@ export function updateElement(
       options,
     );
   }
+
+  if (input) {
+    for (const name of inputFormProps) {
+      if (
+        Object.hasOwn(nextProps, name) ||
+        Object.hasOwn(previousProps, name)
+      ) {
+        applyProp(
+          element,
+          type,
+          html,
+          name,
+          previousProps[name],
+          nextProps[name],
+          nextProps,
+          options,
+        );
+      }
+    }
+  }
+
+  if (regroup && nextProps.name != null)
+    setAttribute(element, "name", nextProps.name);
 
   updateSelect(element, type, nextProps, options);
   // Only option updates (value/text) can change which option a parent

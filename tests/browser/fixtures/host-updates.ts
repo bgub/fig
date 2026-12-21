@@ -18,10 +18,19 @@ function render(controlled: boolean): void {
   );
 }
 
+function renderRadio(name: string, checked: boolean, form?: string): void {
+  flushSync(() =>
+    root.render(createElement("input", { type: "radio", checked, name, form })),
+  );
+}
+
 declare global {
   interface Window {
-    hostUpdateFixture: { render: typeof render };
+    hostUpdateFixture: {
+      render: typeof render;
+      renderRadio: typeof renderRadio;
+    };
   }
 }
 
-window.hostUpdateFixture = { render };
+window.hostUpdateFixture = { render, renderRadio };
