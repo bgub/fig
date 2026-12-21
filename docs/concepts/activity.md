@@ -35,6 +35,8 @@ On reveal, Fig includes pending offscreen work in the render and commits it with
 
 ## Server Rendering And Hydration
 
+When an already committed Activity hides before a Suspense boundary inside it hydrates, Fig hides the elements and text between the boundary's markers in place. Revealing before hydration finishes restores the server content. Siblings outside the Activity keep their visibility and node identity.
+
 The server places hidden Activity content inside an inert `<template data-fig-activity>`. Its elements and text do not appear on screen before hydration.
 
 The client leaves that template dehydrated: no fibers, hooks, or hydration work are created until the Activity reveals. At reveal, Fig hydrates against the template contents and moves the same nodes into the live DOM. Node identity is preserved.

@@ -32,8 +32,12 @@ import {
 import {
   enclosingSuspenseBoundaryStart,
   isWithinSuspenseBoundary,
+  refreshSuspenseVisibility,
   removeNode,
   removeSuspenseBoundaryRange,
+  restoreServerDisplay,
+  serverText,
+  setDehydratedSuspenseVisibility,
   suspenseBoundaryFor,
 } from "./suspense-markers.ts";
 import {
@@ -108,7 +112,7 @@ export function attachHydration(): void {
       suppressHydrationWarning?: boolean,
     ) =>
       node.nodeType === 3 &&
-      (suppressHydrationWarning === true || node.nodeValue === text),
+      (suppressHydrationWarning === true || serverText(node) === text),
     canHydrateRawText: (
       instance: Element,
       text: string | null,
@@ -119,7 +123,11 @@ export function attachHydration(): void {
     // an unmatched tail instead of clearing the document and its stylesheets.
     canRetainHydrationTail: (instance: Element) =>
       isDocumentShellName(elementName(instance)),
-    commitHydratedInstance: hydrateElement,
+    commitHydratedInstance: (element: Element, props: Props) => {
+      restoreServerDisplay(element);
+      hydrateElement(element, props);
+    },
+    setDehydratedSuspenseVisibility,
     getActivityBoundary: (node: Element | TextLike) =>
       isElementNode(node) &&
       elementName(node) === "template" &&
@@ -152,7 +160,10 @@ export function attachHydration(): void {
       boundary: Parameters<typeof removeSuspenseBoundaryRange>[0],
       retry: () => void,
     ) => {
-      (boundary.start as RetriableSuspenseMarker).__figRetry = retry;
+      (boundary.start as RetriableSuspenseMarker).__figRetry = () => {
+        refreshSuspenseVisibility(boundary);
+        retry();
+      };
     },
     commitHydratedSuspenseBoundary: (
       boundary: Parameters<typeof removeSuspenseBoundaryRange>[0],
