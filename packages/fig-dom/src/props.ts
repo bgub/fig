@@ -29,6 +29,12 @@ const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
 const xlinkNamespace = "http://www.w3.org/1999/xlink";
 
+const inputFormProps = ["defaultValue", "defaultChecked", "value", "checked"];
+
+function isOrderedInputProp(name: string): boolean {
+  return name === "type" || isFormProp(name);
+}
+
 export function updateElement(
   element: Element,
   previousProps: Props,
@@ -41,8 +47,16 @@ export function updateElement(
 
   const type = elementName(element);
   const html = isHtmlElement(element);
+  const input = html && type === "input";
+
+  // Browsers sanitize input values against the current type and constraints.
+  // Set type first, then finish all attribute changes before writing form state.
+  if (input && previousProps.type !== nextProps.type) {
+    setAttribute(element, "type", nextProps.type);
+  }
 
   for (const name in previousProps) {
+    if (input && isOrderedInputProp(name)) continue;
     if (!Object.hasOwn(previousProps, name)) continue;
     applyProp(
       element,
@@ -57,6 +71,7 @@ export function updateElement(
   }
 
   for (const name in nextProps) {
+    if (input && isOrderedInputProp(name)) continue;
     if (!Object.hasOwn(nextProps, name) || Object.hasOwn(previousProps, name)) {
       continue;
     }
@@ -70,6 +85,26 @@ export function updateElement(
       nextProps,
       options,
     );
+  }
+
+  if (input) {
+    for (const name of inputFormProps) {
+      if (
+        Object.hasOwn(nextProps, name) ||
+        Object.hasOwn(previousProps, name)
+      ) {
+        applyProp(
+          element,
+          type,
+          html,
+          name,
+          previousProps[name],
+          nextProps[name],
+          nextProps,
+          options,
+        );
+      }
+    }
   }
 
   updateSelect(element, type, nextProps, options);
