@@ -1,6 +1,7 @@
 import type { AssetResourceOwner } from "@bgub/fig-reconciler";
 import type { Props } from "@bgub/fig";
 import {
+  sanitizeUrlAttribute,
   VIEW_TRANSITION_CLASS_ATTRIBUTE,
   VIEW_TRANSITION_NAME_ATTRIBUTE,
 } from "@bgub/fig/internal";
@@ -418,10 +419,10 @@ export function setAttribute(
   if (isEmptyPropValue(value)) {
     if (xlink) element.removeAttributeNS(xlinkNamespace, "href");
     else element.removeAttribute(attribute);
-  } else if (xlink) {
-    element.setAttributeNS(xlinkNamespace, attribute, String(value));
   } else {
-    element.setAttribute(attribute, String(value));
+    const text = sanitizeUrlAttribute(attribute, String(value));
+    if (xlink) element.setAttributeNS(xlinkNamespace, attribute, text);
+    else element.setAttribute(attribute, text);
   }
 }
 

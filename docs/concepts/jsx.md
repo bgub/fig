@@ -36,6 +36,8 @@ Each DOM tag maps to `HostProps<ElementType, AttributeNames>`. This gives Fig pr
 
 HTML and SVG use a closed, native attribute vocabulary. Write `class`, `for`, `tabindex`, `stroke-width`, and `xlink:href`. `aria-*` and `data-*` remain open. MathML and dashed custom elements also stay open because their useful attributes are application-defined or poorly covered by upstream sources.
 
+On client mounts, updates, and server renders, Fig replaces `javascript:` URLs in `href`, `src`, `action`, `formaction` (including `formAction`), and SVG `xlink:href` with a URL that throws when used. The scheme check ignores case, leading C0 controls and spaces, and embedded tabs, carriage returns, and line feeds. This check does not sanitize `unsafeHTML` or restrict other schemes.
+
 React-only spellings are explicit type errors: `className`, `htmlFor`, `ref`, `dangerouslySetInnerHTML`, and every `on*` prop. This also rejects native inline-handler attributes. Other invalid values, such as `title={<div />}`, fail because native attributes accept only scalar values.
 
 The type-level suite in `packages/fig-dom/src/jsx-types.test.tsx` pins these rules. If a change accidentally accepts `className`, a misspelled host prop, or an object-valued attribute, typechecking fails.

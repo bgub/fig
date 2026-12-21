@@ -184,3 +184,4 @@ export {
   type TransitionSettlement,
   type TransitionUpdate,
 } from "./transition.ts";
+export { sanitizeUrlAttribute } from "./url.ts";
