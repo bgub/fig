@@ -146,6 +146,7 @@ import {
 import {
   acknowledgeQueue,
   releaseQueueLanes,
+  type HiddenUpdate,
   type HookQueue,
   type HookUpdate,
   type StateUpdate,
@@ -952,6 +953,8 @@ interface FiberRoot<Container, Instance, TextInstance>
   // generation-agnostic and isolated per root.
   hiddenStates: Set<ActivityState<Instance>>;
   hiddenPrimaryUpdates: { lane: Lane }[];
+  // Only retain lane markers, never the queued actions or their fibers.
+  hiddenUpdates: HiddenUpdate[];
   // Active hydration ownership: shell hydration survives restarts until commit,
   // while selective Suspense/Activity scopes live only for that boundary walk.
   hydrationScope: HydrationScope<Container, Instance, TextInstance> | null;
@@ -1257,6 +1260,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       committedCaughtErrors: [],
       hiddenStates: new Set(),
       hiddenPrimaryUpdates: [],
+      hiddenUpdates: [],
       hydrationScope: null,
       hydrationParent: null,
       hydratingRawText: null,
@@ -1495,13 +1499,32 @@ export function createRenderer<Container, Instance, TextInstance>(
     // A fallback can commit before reaching a hidden sibling's queue. Once
     // its batch finishes, even that unread update belongs to the next retry.
     // A discarded render leaves the batch pending and its updates intact.
-    const hidden = root.hiddenPrimaryUpdates;
+    const hiddenPrimary = root.hiddenPrimaryUpdates;
+    if (hiddenPrimary.length > 0) {
+      let pending = 0;
+      for (const update of hiddenPrimary) {
+        if (includesSomeLane(remainingLanes, update.lane))
+          hiddenPrimary[pending++] = update;
+        else update.lane = NoLane;
+      }
+      hiddenPrimary.length = pending;
+    }
+    // Release only the hidden updates that preceded this render if its
+    // lane was reused while rendering. Later updates belong to the next batch.
+    const hidden = root.hiddenUpdates;
     if (hidden.length > 0) {
       let pending = 0;
-      for (const update of hidden) {
-        if (includesSomeLane(remainingLanes, update.lane))
-          hidden[pending++] = update;
-        else update.lane = NoLane;
+      for (const marker of hidden) {
+        if (
+          includesSomeLane(remainingLanes, marker.lane) &&
+          (marker.interleaved ||
+            !includesSomeLane(root.renderLanes, marker.lane))
+        ) {
+          hidden[pending++] = marker;
+        } else {
+          marker.lane = NoLane;
+          marker.interleaved = false;
+        }
       }
       hidden.length = pending;
     }
@@ -1765,6 +1788,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     if (root.wip === null) {
       root.renderLanes = nextLanes;
+      for (const marker of root.hiddenUpdates) marker.interleaved = false;
       resetContextStack(root);
       root.finishedWork = createWorkInProgress(root.current, {
         children: null,
@@ -3432,16 +3456,29 @@ export function createRenderer<Container, Instance, TextInstance>(
     let newBaseState = state;
     let replay: HookUpdate<S>[] | null = null;
     for (const update of updates) {
+      // A reveal adds OffscreenLane, but it must not pull in a later
+      // batch whose visible updates are still pending. Rebase that update
+      // onto its original lane so it runs with the rest of the batch.
+      const marker = update.hiddenUpdate;
+      const lane =
+        marker !== undefined &&
+        marker.lane !== NoLane &&
+        includesSomeLane(renderLanes, OffscreenLane) &&
+        (marker.interleaved || includesSomeLane(root.pendingLanes, marker.lane))
+          ? marker.lane
+          : update.lane;
       if (
-        update.lane !== NoLane &&
-        !includesSomeLane(renderLanes, update.lane)
+        lane !== NoLane &&
+        (marker?.interleaved || !includesSomeLane(renderLanes, lane))
       ) {
-        owner.lanes |= update.lane;
+        owner.lanes |= lane;
         if (replay === null) {
           newBaseState = state;
           replay = [];
         }
-        replay.push(update);
+        replay.push(
+          lane === update.lane ? update : { action: update.action, lane },
+        );
       } else {
         state = applyStateUpdate(state, update.action);
         if (replay !== null)
@@ -3468,11 +3505,24 @@ export function createRenderer<Container, Instance, TextInstance>(
     lane: Lane,
   ): void {
     checkUpdatePhase();
+    const requestedLane = lane;
     const hidden = hiddenAncestor(fiber);
     if (hidden !== null && hidden.type !== null) lane = OffscreenLane;
-    const update = { action, lane };
-    if (hidden?.type === null)
-      rootOfOrNull(hidden)?.hiddenPrimaryUpdates.push(update);
+    const update: HookUpdate<S> = { action, lane };
+    if (hidden !== null) {
+      const root = rootOfOrNull(hidden);
+      if (root !== null) {
+        if (hidden.type === null) {
+          root.hiddenPrimaryUpdates.push(update);
+        } else if (requestedLane !== OffscreenLane) {
+          update.hiddenUpdate = {
+            lane: requestedLane,
+            interleaved: root.wip !== null,
+          };
+          root.hiddenUpdates.push(update.hiddenUpdate);
+        }
+      }
+    }
     (queue.pending ??= []).push(update);
     if (includesSomeLane(TransitionLanes, lane)) {
       const root = rootOfOrNull(fiber);
