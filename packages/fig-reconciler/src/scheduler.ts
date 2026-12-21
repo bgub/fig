@@ -9,6 +9,7 @@ export type PriorityLevel = 1 | 2 | 3 | 4 | 5;
 export type SchedulerCallback = () => SchedulerCallback | undefined;
 
 export interface ScheduledTask {
+  discarded?: boolean;
   cancel(): void;
 }
 
@@ -31,6 +32,8 @@ const priorityTimeouts: Record<PriorityLevel, number> = {
 const frameInterval = 5;
 
 interface Task {
+  actDepth?: number;
+  handle?: ScheduledTask;
   callback: SchedulerCallback | null;
   expirationTime: number;
 }
@@ -54,7 +57,7 @@ let needsPaint = false;
 let startTime = -1;
 let actQueue: Task[] | null = null;
 let actScopeDepth = 0;
-let flushingActQueue = false;
+let actDepth = 0;
 
 const actFlushLimit = 1_000;
 
@@ -84,9 +87,8 @@ export function scheduleCallback(
 
   const queue = actQueue ?? taskQueue;
   pushTask(queue, task);
-  if (actQueue === null) requestHostCallback();
 
-  return {
+  const handle: ScheduledTask = {
     cancel() {
       // Synchronous flushes often cancel the task they just scheduled.
       if (task.callback !== null && queue[queue.length - 1] === task)
@@ -94,6 +96,13 @@ export function scheduleCallback(
       task.callback = null;
     },
   };
+  if (actQueue === null) {
+    requestHostCallback();
+  } else {
+    task.actDepth = actDepth;
+    task.handle = handle;
+  }
+  return handle;
 }
 
 /** Act. */
@@ -119,6 +128,15 @@ export async function act<T>(
   } finally {
     actScopeDepth = previousActScopeDepth;
     actQueue = previousActQueue;
+    // Only the outer scope owns the queue. After a rejection, roots must
+    // be able to replace callbacks that will never run.
+    if (previousActQueue === null) {
+      for (const task of queue) {
+        task.callback = null;
+        task.handle!.discarded = true;
+      }
+      queue.length = 0;
+    }
   }
 }
 
@@ -166,29 +184,35 @@ async function flushActQueueUntilSettled(queue: Task[]): Promise<void> {
     if (hasActWork(queue)) continue;
 
     await waitForActMacrotask();
-    if (!hasActWork(queue)) {
-      queue.length = 0;
-      return;
-    }
+    if (!hasActWork(queue)) return;
   }
 
   throw new Error("act() exceeded the scheduled work flush limit.");
 }
 
 function flushActQueue(queue: Task[]): void {
-  if (flushingActQueue) return;
+  if (actDepth !== 0) return;
 
-  flushingActQueue = true;
   try {
     while (queue.length > 0) {
-      if (queue[0].callback !== null) {
+      const task = queue[0];
+      if (task.callback !== null) {
+        // Siblings inherit the same depth. A continuation reuses its task,
+        // so advance that task as well as any work scheduled by the callback.
+        actDepth = task.actDepth! + 1;
+        if (actDepth > actFlushLimit) {
+          throw new Error(
+            "act() exceeded the synchronous work flush limit. Check for updates that keep scheduling more work.",
+          );
+        }
+        task.actDepth = actDepth;
         needsPaint = false;
         startTime = now();
       }
       runNextTask(queue);
     }
   } finally {
-    flushingActQueue = false;
+    actDepth = 0;
   }
 }
 

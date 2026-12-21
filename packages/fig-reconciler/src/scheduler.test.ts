@@ -112,6 +112,65 @@ describe("scheduler", () => {
     expect(calls).toEqual(["first", "second", "third"]);
   });
 
+  it("rejects act when synchronous tasks keep scheduling themselves", async () => {
+    let calls = 0;
+    function repeat(): undefined {
+      // Bound the repro so a missing guard fails instead of hanging the suite.
+      if (++calls < 2_000) scheduleCallback(NormalPriority, repeat);
+    }
+
+    await expect(
+      act(() => scheduleCallback(NormalPriority, repeat)),
+    ).rejects.toThrow("act() exceeded the synchronous work flush limit");
+
+    expect(calls).toBe(1_000);
+  });
+
+  it("bounds a task that keeps returning a continuation", async () => {
+    let runs = 0;
+    function repeat(): typeof repeat | undefined {
+      return ++runs < 2_000 ? repeat : undefined;
+    }
+    await expect(
+      act(() => scheduleCallback(NormalPriority, repeat)),
+    ).rejects.toThrow("synchronous work flush limit");
+  });
+
+  it("allows the last callback in a chain to cancel deeper work", async () => {
+    let calls = 0;
+    function repeat(): undefined {
+      const next = scheduleCallback(NormalPriority, repeat);
+      if (++calls === 1_000) next.cancel();
+    }
+    await act(() => scheduleCallback(NormalPriority, repeat));
+    expect(calls).toBe(1_000);
+  });
+
+  it("keeps the outer queue when a nested act rejects", async () => {
+    const callback = vi.fn(() => undefined);
+    await act(async () => {
+      await expect(
+        act(() => {
+          scheduleCallback(NormalPriority, callback);
+          throw new Error("nested");
+        }),
+      ).rejects.toThrow("nested");
+    });
+    expect(callback).toHaveBeenCalledTimes(1);
+  });
+
+  it("drains large batches of independent act tasks", async () => {
+    let calls = 0;
+    await act(() => {
+      for (let i = 0; i < 2_000; i++) {
+        scheduleCallback(NormalPriority, () => {
+          calls++;
+        });
+      }
+    });
+    expect(calls).toBe(2_000);
+  });
+
   it("flushes scheduled work awaited by an async act callback", async () => {
     const calls: string[] = [];
 

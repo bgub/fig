@@ -48,7 +48,12 @@ import type {
   FigDevtoolsRootSnapshot,
 } from "./devtools.ts";
 import { createRenderer, type HostConfig } from "./index.ts";
-import { requestPaint } from "./scheduler.ts";
+import {
+  act,
+  ImmediatePriority,
+  requestPaint,
+  scheduleCallback,
+} from "./scheduler.ts";
 import { waitForHostTurns } from "./test-utils.ts";
 import { createViewTransitionCommitCoordinator } from "./view-transitions.ts";
 
@@ -224,6 +229,45 @@ afterEach(() => {
 });
 
 describe("reconciler", () => {
+  it("drains independent roots scheduled by one reactive effect", async () => {
+    const { createRoot } = createRenderer(host);
+    const containers = Array.from(
+      { length: 1_001 },
+      () => new TestElement("root"),
+    );
+    const roots = containers.map((container) => createRoot(container));
+    function App() {
+      useReactive(() => {
+        for (const root of roots) root.render("ready");
+      }, []);
+      return null;
+    }
+    const parent = createRoot(new TestElement("parent"));
+    await act(() => parent.render(createElement(App, null)));
+    expect(
+      containers.every((container) => container.textContent === "ready"),
+    ).toBe(true);
+  });
+
+  it("reschedules a root whose pending render was abandoned by act", async () => {
+    const { createRoot } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+    let runs = 0;
+    function repeat(): undefined {
+      if (++runs < 3_000) scheduleCallback(ImmediatePriority, repeat);
+    }
+    await expect(
+      act(() => {
+        root.render("pending");
+        scheduleCallback(ImmediatePriority, repeat);
+      }),
+    ).rejects.toThrow("synchronous work flush limit");
+    expect(container.textContent).toBe("");
+    await act(() => root.render("recovered"));
+    expect(container.textContent).toBe("recovered");
+  });
+
   it.each([
     [false, false],
     [false, true],
