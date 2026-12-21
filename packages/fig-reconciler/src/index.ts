@@ -654,7 +654,8 @@ interface RunInstance {
 interface OptimisticQueue<S> {
   dispatch: StateSetter<S>;
   entries: { action: StateUpdate<S>; scope: ActiveTransitionScope }[];
-  // Only a committed, visible owner can acquire abort listeners.
+  // Suspense disables dispatch but keeps settlement listeners for retry.
+  live: boolean;
   listeners: Map<ActiveTransitionScope, () => void> | null;
 }
 
@@ -2869,6 +2870,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   function createOptimisticQueue<S>(fiber: F): OptimisticQueue<S> {
     const queue: OptimisticQueue<S> = {
       entries: [],
+      live: false,
       listeners: null,
       dispatch(action) {
         if (renderingFiber !== null) {
@@ -2886,15 +2888,17 @@ export function createRenderer<Container, Instance, TextInstance>(
           }
           return;
         }
-        const { listeners } = queue;
-        if (listeners === null || scope.signal.aborted) return;
+        if (!queue.live || scope.signal.aborted) return;
+        const listeners = (queue.listeners ??= new Map());
 
         queue.entries.push({ scope, action });
         if (!listeners.has(scope)) {
           const onAbort = () => {
             listeners.delete(scope);
             const lane = scope.cancelled ? DefaultLane : scope.lane;
-            scheduleFiber(fiber, hiddenSubtreeLane(fiber, lane));
+            // A retained Suspense primary must retry on the settling lane
+            // even when the optimistic value's promise never resolves.
+            scheduleFiber(fiber, lane);
           };
           listeners.set(scope, onAbort);
           scope.signal.addEventListener("abort", onAbort, { once: true });
@@ -6012,7 +6016,7 @@ export function createRenderer<Container, Instance, TextInstance>(
             owner.lanes = NoLanes;
             owner.childLanes = NoLanes;
           }
-          deactivateFiberHooks(owner);
+          deactivateFiberHooks(owner, cursor.type === null);
         });
         continue;
       }
@@ -6125,7 +6129,7 @@ export function createRenderer<Container, Instance, TextInstance>(
           const optimistic = hook as OptimisticHookNode;
           const { queue, retired } = optimistic;
           hidden ??= isCommittedHidden(owner);
-          if (!hidden) queue.listeners ??= new Map();
+          queue.live = !hidden;
           if (retired !== null) {
             queue.entries = queue.entries.filter(
               ({ scope }) => !retired.has(scope),
@@ -6190,7 +6194,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
           if (hook.kind === OptimisticHook) {
             const { queue } = hook as OptimisticHookNode;
-            if ((queue.listeners !== null) !== visible) {
+            if (queue.live !== visible) {
               throw new Error(
                 "Fig internal parity error: an optimistic hook was not " +
                   "published by the commit index.",
@@ -6654,14 +6658,15 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   // This pass invokes no user code. Controllers stay attached until cleanup
   // so their signals and pending slots are retired exactly once as before.
-  function deactivateFiberHooks(owner: F): boolean {
+  function deactivateFiberHooks(owner: F, retainOptimistic = false): boolean {
     if ((owner.flags & LiveHookStaticFlag) !== 0) {
       for (const hook of owner.memoizedState) {
         const instance = liveHookInstance(hook);
         if (instance !== null) instance.live = false;
         if (hook.kind === OptimisticHook) {
           const queue = (hook as OptimisticHookNode).queue;
-          if (queue.listeners !== null) {
+          queue.live = false;
+          if (!retainOptimistic && queue.listeners !== null) {
             for (const [scope, listener] of queue.listeners) {
               scope.signal.removeEventListener("abort", listener);
             }
