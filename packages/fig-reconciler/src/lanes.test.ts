@@ -5,6 +5,7 @@ import {
   currentTransitionScope,
   DefaultLane,
   DeferredLane,
+  entangleDeferredLane,
   getEntangledLanes,
   getHighestPriorityLane,
   getHighestPriorityLanes,
@@ -335,6 +336,44 @@ describe("lanes", () => {
     markRootFinished(laneRoot, TransitionLane2);
     markRootUpdated(laneRoot, TransitionLane1);
     expect(getEntangledLanes(laneRoot, TransitionLane2)).toBe(TransitionLane2);
+  });
+
+  it("entangles DeferredLane one-way and clears completed originating edges", () => {
+    const laneRoot = root();
+    markRootUpdated(laneRoot, DefaultLane);
+    markRootUpdated(laneRoot, DeferredLane);
+    entangleDeferredLane(laneRoot, DefaultLane);
+
+    expect(getEntangledLanes(laneRoot, DeferredLane)).toBe(
+      DefaultLane | DeferredLane,
+    );
+    expect(getEntangledLanes(laneRoot, DefaultLane)).toBe(DefaultLane);
+
+    markRootSuspended(laneRoot, DefaultLane);
+    expect(getNextLanes(laneRoot)).toBe(DefaultLane | DeferredLane);
+
+    markRootFinished(laneRoot, DeferredLane);
+    expect(getEntangledLanes(laneRoot, DeferredLane)).toBe(DeferredLane);
+  });
+
+  it("preserves originating pings when an entangled deferred render suspends", () => {
+    const laneRoot = root();
+    markRootUpdated(laneRoot, DefaultLane);
+    markRootUpdated(laneRoot, DeferredLane);
+    entangleDeferredLane(laneRoot, DefaultLane);
+
+    markRootSuspended(laneRoot, DefaultLane);
+    markRootPinged(laneRoot, DefaultLane);
+    markRootSuspended(laneRoot, DefaultLane | DeferredLane);
+
+    expect(laneRoot.suspendedLanes).toBe(DefaultLane | DeferredLane);
+    expect(laneRoot.pingedLanes).toBe(DefaultLane);
+    expect(getNextLanes(laneRoot)).toBe(DefaultLane);
+
+    // Suspending the originating lane directly still clears its own ping.
+    markRootSuspended(laneRoot, DefaultLane);
+    expect(laneRoot.pingedLanes).toBe(NoLanes);
+    expect(getNextLanes(laneRoot)).toBe(NoLanes);
   });
 });
 
