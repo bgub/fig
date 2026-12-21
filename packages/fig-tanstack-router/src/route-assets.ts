@@ -1,5 +1,7 @@
 import {
   assets,
+  useBeforePaint,
+  useState,
   createElement,
   type FigAssetResource,
   type FigNode,
@@ -11,6 +13,7 @@ import {
 } from "@bgub/fig/internal";
 import {
   appendUniqueUserTags,
+  DEV_STYLES_ATTR,
   getAssetCrossOrigin,
   getScriptPreloadAttrs,
   resolveManifestCssLink,
@@ -249,6 +252,10 @@ export function renderRouterHeadTags(
   const resources: FigAssetResource[] = [];
   const nodes: FigNode[] = [];
   for (const tag of tags) {
+    if (isDevStylesLink(tag)) {
+      nodes.push(createElement(DevStylesLink, { tag }));
+      continue;
+    }
     const resource = resourceFromTag(tag);
     if (resource === null || assetResourceDestination(resource) !== "head") {
       nodes.push(renderPositionedRouterTag(tag, ownerDocument));
@@ -257,6 +264,21 @@ export function renderRouterHeadTags(
     }
   }
   return resources.length === 0 ? nodes : assets(resources, nodes);
+}
+
+function isDevStylesLink(tag: RouterManagedTag): boolean {
+  return tag.tag === "link" && tag.attrs?.[DEV_STYLES_ATTR] === true;
+}
+
+// Vite owns CSS after hydration. Keeping Start's initial snapshot would
+// let declarations deleted during HMR keep applying from the older sheet.
+function DevStylesLink({ tag }: { tag: RouterManagedTag }): FigNode {
+  const [hydrated, setHydrated] = useState(false);
+  useBeforePaint(() => {
+    setHydrated(true);
+    return undefined;
+  }, []);
+  return hydrated ? null : renderPositionedRouterTag(tag);
 }
 
 export function renderPositionedRouterTag(
@@ -333,7 +355,7 @@ function collectTag(
   resources: FigAssetResource[],
   positioned: RouterManagedTag[],
 ): void {
-  const resource = resourceFromTag(tag);
+  const resource = isDevStylesLink(tag) ? null : resourceFromTag(tag);
   if (resource === null) positioned.push(tag);
   else resources.push(resource);
 }
