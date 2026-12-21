@@ -95,6 +95,8 @@ TanStack's server router stores are non-reactive. Adapter reads therefore use th
 
 Within each match, authored links and manifest stylesheets are discovered before generated module preloads. Render-blocking CSS therefore begins loading before the route's JavaScript dependency hints without changing authored stylesheet order.
 
+Start's development SSR stylesheet carries `DEV_STYLES_ATTR`. `HeadContent` keeps this link in place through hydration and then removes it so Vite can update CSS without stale declarations from the initial snapshot. Ordinary manifest stylesheets remain match-owned asset resources.
+
 `HeadContent` owns title, meta, JSON-LD, inline styles, and synchronous head scripts. `Scripts` owns synchronous body scripts and Start bootstrap output. Tags Fig cannot represent remain in their declared position with the private no-hoist marker. When Start builds side-effect CSS imports with `server.build.inlineCss`, the server style carries TanStack's hydration marker and the client's empty manifest placeholder adopts its text. Hydration therefore retains the inlined CSS instead of replacing it with an empty style. `hydrateStart` scopes that adoption to the container's document; standalone roots targeting a non-global document pass it to `RouterProvider` as `ownerDocument`.
 
 During SSR, `Scripts` takes Router Core's initial hydration tags once. Bootstrap tags precede the positioned body scripts, and the hydration stream boundary follows them. Router Core inserts late hydration records only after that boundary. Client renders do not consume server hydration tags.

@@ -1,11 +1,75 @@
 // @vitest-environment happy-dom
 import { createElement } from "@bgub/fig";
 import { flushSync, hydrateRoot } from "@bgub/fig-dom";
+import { DEV_STYLES_ATTR } from "@tanstack/router-core";
 import type { AnyRouteMatch, AnyRouter, Manifest } from "@tanstack/router-core";
 import { describe, expect, it } from "vitest";
 import { collectRouteAssets, renderRouterHeadTags } from "./route-assets.ts";
 
 describe("TanStack route asset translation", () => {
+  it("retires Start's development stylesheet after hydration while keeping route CSS", () => {
+    const href = "data:text/css,/*dev-styles*/";
+    const { links, resources } = collectRouteAssets(
+      { options: {} } as unknown as AnyRouter,
+      { routeId: "__root__" } as AnyRouteMatch,
+      {
+        routes: {
+          __root__: { css: [{ href, [DEV_STYLES_ATTR]: true }, "/app.css"] },
+        },
+      },
+    );
+    expect(resources).toMatchObject([{ kind: "stylesheet", href: "/app.css" }]);
+    expect(links).toMatchObject([{ attrs: { href, [DEV_STYLES_ATTR]: true } }]);
+
+    document.head.innerHTML = `<link rel="stylesheet" href="${href}" ${DEV_STYLES_ATTR}>`;
+    const errors: unknown[] = [];
+    const root = flushSync(() =>
+      hydrateRoot(document.head, renderRouterHeadTags(links), {
+        onRecoverableError: (error) => errors.push(error),
+      }),
+    );
+    try {
+      expect(errors).toEqual([]);
+      expect(document.head.querySelector("link")).toBeNull();
+      flushSync(() => root.render(renderRouterHeadTags(links)));
+      expect(document.head.querySelector("link")).toBeNull();
+
+      // Shifting the retired dev link past newly added non-hoisted head tags
+      // must keep its instance mounted instead of re-inserting the stale sheet.
+      let reinserted = 0;
+      const appendChild = document.head.appendChild.bind(document.head);
+      const insertBefore = document.head.insertBefore.bind(document.head);
+      document.head.appendChild = ((node: Node) => {
+        if ((node as Element).hasAttribute?.(DEV_STYLES_ATTR)) reinserted += 1;
+        return appendChild(node);
+      }) as typeof document.head.appendChild;
+      document.head.insertBefore = ((node: Node, before: Node | null) => {
+        if ((node as Element).hasAttribute?.(DEV_STYLES_ATTR)) reinserted += 1;
+        return insertBefore(node, before);
+      }) as typeof document.head.insertBefore;
+      try {
+        flushSync(() =>
+          root.render(
+            renderRouterHeadTags([
+              { tag: "link", attrs: { rel: "icon", href: "/favicon.ico" } },
+              ...links,
+            ]),
+          ),
+        );
+      } finally {
+        document.head.appendChild = appendChild;
+        document.head.insertBefore = insertBefore;
+      }
+      expect(reinserted).toBe(0);
+      expect(
+        document.head.querySelector(`link[${DEV_STYLES_ATTR}]`),
+      ).toBeNull();
+    } finally {
+      root.unmount();
+      document.head.replaceChildren();
+    }
+  });
+
   it("adopts server-rendered inline CSS into the hydration placeholder", () => {
     const css = ".app { color: rebeccapurple; }";
     document.head.innerHTML = `<style data-tsr-inline-css>${css}</style>`;

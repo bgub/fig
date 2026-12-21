@@ -1,5 +1,7 @@
 import {
   assets,
+  useBeforePaint,
+  useState,
   createElement,
   type FigAssetResource,
   type FigNode,
@@ -11,6 +13,7 @@ import {
 } from "@bgub/fig/internal";
 import {
   appendUniqueUserTags,
+  DEV_STYLES_ATTR,
   getAssetCrossOrigin,
   getScriptPreloadAttrs,
   resolveManifestCssLink,
@@ -22,6 +25,10 @@ import {
 } from "@tanstack/router-core";
 
 import { isServer } from "@tanstack/router-core/isServer";
+
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
 interface RouteAssets {
   resources: FigAssetResource[];
@@ -249,6 +256,10 @@ export function renderRouterHeadTags(
   const resources: FigAssetResource[] = [];
   const nodes: FigNode[] = [];
   for (const tag of tags) {
+    if (__DEV__ && isDevStylesLink(tag)) {
+      nodes.push(createElement(DevStylesLink, { key: DEV_STYLES_ATTR, tag }));
+      continue;
+    }
     const resource = resourceFromTag(tag);
     if (resource === null || assetResourceDestination(resource) !== "head") {
       nodes.push(renderPositionedRouterTag(tag, ownerDocument));
@@ -257,6 +268,20 @@ export function renderRouterHeadTags(
     }
   }
   return resources.length === 0 ? nodes : assets(resources, nodes);
+}
+
+function isDevStylesLink(tag: RouterManagedTag): boolean {
+  return tag.tag === "link" && tag.attrs?.[DEV_STYLES_ATTR] === true;
+}
+
+// Vite owns CSS after hydration. Keeping Start's initial snapshot would
+// let declarations deleted during HMR keep applying from the older sheet.
+function DevStylesLink({ tag }: { tag: RouterManagedTag }): FigNode {
+  const [hydrated, setHydrated] = useState(false);
+  useBeforePaint(() => {
+    setHydrated(true);
+  }, []);
+  return hydrated ? null : renderPositionedRouterTag(tag);
 }
 
 export function renderPositionedRouterTag(
@@ -333,7 +358,8 @@ function collectTag(
   resources: FigAssetResource[],
   positioned: RouterManagedTag[],
 ): void {
-  const resource = resourceFromTag(tag);
+  const resource =
+    __DEV__ && isDevStylesLink(tag) ? null : resourceFromTag(tag);
   if (resource === null) positioned.push(tag);
   else resources.push(resource);
 }
