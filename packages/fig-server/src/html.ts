@@ -1,5 +1,5 @@
 import type { Props } from "@bgub/fig";
-import { isPortal } from "@bgub/fig/internal";
+import { isPortal, sanitizeUrlAttribute } from "@bgub/fig/internal";
 import { escapeAttribute, escapeText } from "./escaping.ts";
 
 export {
@@ -208,7 +208,7 @@ function emptyValue(value: unknown): boolean {
 }
 
 function serializeAttribute(name: string, value: string): string {
-  return ` ${name}="${escapeAttribute(value)}"`;
+  return ` ${name}="${escapeAttribute(sanitizeUrlAttribute(name, value))}"`;
 }
 
 function serializeStyle(value: unknown): string {
