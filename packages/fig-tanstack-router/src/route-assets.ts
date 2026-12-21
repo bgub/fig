@@ -26,6 +26,10 @@ import {
 
 import { isServer } from "@tanstack/router-core/isServer";
 
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
+
 interface RouteAssets {
   resources: FigAssetResource[];
   links: RouterManagedTag[];
@@ -252,8 +256,8 @@ export function renderRouterHeadTags(
   const resources: FigAssetResource[] = [];
   const nodes: FigNode[] = [];
   for (const tag of tags) {
-    if (isDevStylesLink(tag)) {
-      nodes.push(createElement(DevStylesLink, { tag }));
+    if (__DEV__ && isDevStylesLink(tag)) {
+      nodes.push(createElement(DevStylesLink, { key: DEV_STYLES_ATTR, tag }));
       continue;
     }
     const resource = resourceFromTag(tag);
@@ -276,7 +280,6 @@ function DevStylesLink({ tag }: { tag: RouterManagedTag }): FigNode {
   const [hydrated, setHydrated] = useState(false);
   useBeforePaint(() => {
     setHydrated(true);
-    return undefined;
   }, []);
   return hydrated ? null : renderPositionedRouterTag(tag);
 }
@@ -355,7 +358,8 @@ function collectTag(
   resources: FigAssetResource[],
   positioned: RouterManagedTag[],
 ): void {
-  const resource = isDevStylesLink(tag) ? null : resourceFromTag(tag);
+  const resource =
+    __DEV__ && isDevStylesLink(tag) ? null : resourceFromTag(tag);
   if (resource === null) positioned.push(tag);
   else resources.push(resource);
 }

@@ -33,6 +33,37 @@ describe("TanStack route asset translation", () => {
       expect(document.head.querySelector("link")).toBeNull();
       flushSync(() => root.render(renderRouterHeadTags(links)));
       expect(document.head.querySelector("link")).toBeNull();
+
+      // Shifting the retired dev link past newly added non-hoisted head tags
+      // must keep its instance mounted instead of re-inserting the stale sheet.
+      let reinserted = 0;
+      const appendChild = document.head.appendChild.bind(document.head);
+      const insertBefore = document.head.insertBefore.bind(document.head);
+      document.head.appendChild = ((node: Node) => {
+        if ((node as Element).hasAttribute?.(DEV_STYLES_ATTR)) reinserted += 1;
+        return appendChild(node);
+      }) as typeof document.head.appendChild;
+      document.head.insertBefore = ((node: Node, before: Node | null) => {
+        if ((node as Element).hasAttribute?.(DEV_STYLES_ATTR)) reinserted += 1;
+        return insertBefore(node, before);
+      }) as typeof document.head.insertBefore;
+      try {
+        flushSync(() =>
+          root.render(
+            renderRouterHeadTags([
+              { tag: "link", attrs: { rel: "icon", href: "/favicon.ico" } },
+              ...links,
+            ]),
+          ),
+        );
+      } finally {
+        document.head.appendChild = appendChild;
+        document.head.insertBefore = insertBefore;
+      }
+      expect(reinserted).toBe(0);
+      expect(
+        document.head.querySelector(`link[${DEV_STYLES_ATTR}]`),
+      ).toBeNull();
     } finally {
       root.unmount();
       document.head.replaceChildren();
