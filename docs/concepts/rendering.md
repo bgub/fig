@@ -131,6 +131,8 @@ Every suspension installs two kinds of wake-up:
 - A root-level ping is attached during render. If that render is restarted or abandoned, resolving the promise can still revive the suspended lanes.
 - A targeted boundary retry is recorded during render but attached only after commit, when the boundary fiber is known to be current.
 
+If a `useDeferredValue` placeholder suspends before commit, the deferred render also processes the pending updates that produced it. This dependency is one-way. The original lanes can retry the placeholder independently, and suspending on the final value preserves any pending ping for the placeholder.
+
 Wake-up listeners run through a native promise reaction in the async context where they were attached, including for custom thenables that invoke callbacks in the resolver’s context. Fulfillment and rejection both schedule one retry, without adopting the settlement value. Notification takes a microtask; it does not run synchronously inside the thenable’s resolver. This preserves the originating interaction context when the retry schedules work.
 
 If an inner Suspense fallback also suspends, the surviving outer boundary inherits the discarded inner boundary's retry promises. Resolving either the primary content or its fallback can then retry the outer boundary; listeners never target an uncommitted inner fiber. Error-boundary capture still discards retries from its failed subtree.

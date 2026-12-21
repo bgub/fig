@@ -165,6 +165,7 @@ import {
   DefaultHydrationLane,
   DefaultLane,
   DeferredLane,
+  entangleDeferredLane,
   getEntangledLanes,
   getHighestPriorityLane,
   getLaneSchedulerPriority,
@@ -3003,7 +3004,10 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     if (!Object.is(next, value)) {
       if (isTransitionOrDeferredRender(root)) next = value;
-      else scheduleFiber(fiber, DeferredLane);
+      else {
+        entangleDeferredLane(root, root.renderLanes);
+        scheduleFiber(fiber, DeferredLane);
+      }
     }
 
     writeHook(createHook(DeferredValueHook, next));

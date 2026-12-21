@@ -231,7 +231,12 @@ export function markRootFinished(root: LaneRoot, remainingLanes: Lanes): void {
 
 export function markRootSuspended(root: LaneRoot, lanes: Lanes): void {
   root.suspendedLanes |= lanes;
-  root.pingedLanes &= ~lanes;
+  // A deferred attempt reads the originating updates but skips their
+  // placeholder. Suspending on the final value cannot consume its ping.
+  const attempted = includesSomeLane(lanes, DeferredLane)
+    ? DeferredLane
+    : lanes;
+  root.pingedLanes &= ~attempted;
 
   for (
     let remaining = lanes;
@@ -246,6 +251,14 @@ export function markRootSuspended(root: LaneRoot, lanes: Lanes): void {
 
 export function markRootPinged(root: LaneRoot, lanes: Lanes): void {
   root.pingedLanes |= root.suspendedLanes & lanes;
+}
+
+// A deferred render needs the updates that produced its placeholder if that
+// render suspended before commit. Keep the dependency one-way so a ping can
+// retry the placeholder alone. markRootFinished drops completed dependencies.
+export function entangleDeferredLane(root: LaneRoot, lanes: Lanes): void {
+  root.entangledLanes |= DeferredLane;
+  root.entanglements[laneToIndex(DeferredLane)] |= lanes;
 }
 
 export function markRootEntangled(root: LaneRoot, lanes: Lanes): void {
