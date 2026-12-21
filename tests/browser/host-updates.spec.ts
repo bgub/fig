@@ -36,6 +36,37 @@ for (const development of [true, false]) {
       }
     });
 
+    for (const group of ["name", "form"] as const) {
+      test(`unchecking a radio while changing its ${group} preserves the destination selection`, async ({
+        page,
+      }) => {
+        const errors = collectBrowserErrors(page);
+        await page.setContent(`
+          <form id="first"></form>
+          <form id="second"><input type="radio" name="destination" checked></form>
+          <div id="root"></div>
+        `);
+        await page.addScriptTag({ content: fixture });
+        await page.evaluate((group) => {
+          window.hostUpdateFixture.renderRadio(
+            group === "name" ? "original" : "destination",
+            true,
+            group === "form" ? "first" : "second",
+          );
+        }, group);
+        const peer = page.locator("#second input");
+        const moving = page.locator("#root input");
+        await expect(peer).toBeChecked();
+        await expect(moving).toBeChecked();
+        await page.evaluate(() =>
+          window.hostUpdateFixture.renderRadio("destination", false, "second"),
+        );
+        await expect(moving).not.toBeChecked();
+        expect(await peer.isChecked()).toBe(true);
+        expect(errors()).toEqual([]);
+      });
+    }
+
     test("releasing select control preserves selection when an option value changes", async ({
       page,
     }) => {
