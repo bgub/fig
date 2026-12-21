@@ -299,6 +299,186 @@ describe("reconciler", () => {
     flushSync(() => root.unmount());
   });
 
+  it("preserves a ready useDeferredValue placeholder when a ViewTransition-parked retry commits", async () => {
+    const gate = deferred<string>();
+    const final = deferred<string>();
+    let parked = true;
+    let resumeParked: (() => void) | null = null;
+    let deferredRenders = 0;
+
+    const renderer = createRenderer(host);
+    renderer.installCommitCoordinator(
+      createViewTransitionCommitCoordinator({
+        commit: (_container, _options, prepare, mutate, ready, finished) => {
+          prepare();
+          mutate();
+          ready(true);
+          finished();
+          return "committed";
+        },
+        apply() {},
+        restore() {},
+        suspend(_container, _options, onFinished) {
+          if (!parked) return false;
+          resumeParked = onFinished;
+          return true;
+        },
+      }),
+    );
+
+    function DeferredChild() {
+      deferredRenders += 1;
+      const value = useDeferredValue<string | Promise<string>>(
+        final.promise,
+        "Initial",
+      );
+      return createElement(
+        "span",
+        null,
+        typeof value === "string" ? value : readPromise(value),
+      );
+    }
+
+    function Primary() {
+      const ready = readPromise(gate.promise);
+      return createElement(
+        "div",
+        null,
+        createElement("span", null, `${ready}|`),
+        createElement(DeferredChild, null),
+      );
+    }
+
+    const container = new TestElement("root");
+    const root = renderer.createRoot(container);
+    renderer.flushSync(() =>
+      root.render(
+        createElement(
+          Suspense,
+          { fallback: createElement("span", null, "Loading") },
+          createElement(Primary, null),
+        ),
+      ),
+    );
+    expect(container.textContent).toBe("Loading");
+
+    gate.resolve("ReadySibling");
+    await waitForHostTurns();
+    expect(resumeParked).not.toBeNull();
+    expect(container.textContent).toBe("Loading");
+
+    const rendersWhileParked = deferredRenders;
+    await waitForHostTurns();
+    expect(deferredRenders).toBe(rendersWhileParked);
+
+    parked = false;
+    resumeParked!();
+    await waitForHostTurns();
+    expect(container.textContent).toBe("ReadySibling|Initial");
+
+    final.resolve("Final");
+    await waitForHostTurns();
+    expect(container.textContent).toBe("ReadySibling|Final");
+    renderer.flushSync(() => root.unmount());
+  });
+
+  it("preserves a boundaryless useDeferredValue placeholder parked by a commit coordinator", async () => {
+    const initial = deferred<string>();
+    const final = deferred<string>();
+    let parked = true;
+    let resumeParked: (() => void) | null = null;
+
+    const renderer = createRenderer(host);
+    renderer.installCommitCoordinator({
+      name: "park-deferred-default-test",
+      suspend(_root, resume) {
+        if (!parked) return false;
+        resumeParked = resume;
+        return true;
+      },
+      commit: () => false,
+    });
+
+    function App() {
+      const value = useDeferredValue(final.promise, initial.promise);
+      return createElement("span", null, readPromise(value));
+    }
+
+    const container = new TestElement("root");
+    const root = renderer.createRoot(container);
+    root.render(createElement(App, null));
+    await waitForHostTurns();
+    expect(container.textContent).toBe("");
+
+    // Resolve initial after suspension so DeferredLane was entangled with DefaultLane.
+    initial.resolve("Initial");
+    await waitForHostTurns();
+    expect(resumeParked).not.toBeNull();
+    expect(container.textContent).toBe("");
+
+    parked = false;
+    resumeParked!();
+    await waitForHostTurns();
+    expect(container.textContent).toBe("Initial");
+
+    final.resolve("Final");
+    await waitForHostTurns();
+    expect(container.textContent).toBe("Final");
+    renderer.flushSync(() => root.unmount());
+  });
+
+  it("does not preserve an unrelated committed Suspense boundary when an urgent update entangles DeferredLane", async () => {
+    const initialHeader = deferred<string>();
+    const detail2 = deferred<string>();
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+
+    function DeferredHeader() {
+      const value = useDeferredValue<string | Promise<string>>(
+        "FinalHeader",
+        initialHeader.promise,
+      );
+      return createElement(
+        "span",
+        null,
+        typeof value === "string" ? value : readPromise(value),
+      );
+    }
+
+    function Detail({ page }: { page: number }) {
+      const text = page === 1 ? "Detail1" : readPromise(detail2.promise);
+      return createElement("span", null, `|${text}`);
+    }
+
+    function App({ page }: { page: number }) {
+      return createElement(
+        "div",
+        null,
+        page === 1
+          ? createElement("span", null, "Header1")
+          : createElement(DeferredHeader, null),
+        createElement(
+          Suspense,
+          { fallback: createElement("span", null, "|LoadingDetail") },
+          createElement(Detail, { page }),
+        ),
+      );
+    }
+
+    flushSync(() => root.render(createElement(App, { page: 1 })));
+    expect(container.textContent).toBe("Header1|Detail1");
+
+    root.render(createElement(App, { page: 2 }));
+    await waitForHostTurns();
+    expect(container.textContent).toBe("FinalHeader|LoadingDetail");
+
+    detail2.resolve("Detail2");
+    await waitForHostTurns();
+    expect(container.textContent).toBe("FinalHeader|Detail2");
+    flushSync(() => root.unmount());
+  });
+
   it.each([false, true])(
     "preserves retry context with a committed boundary: %s",
     async (withBoundary) => {

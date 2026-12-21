@@ -960,6 +960,7 @@ interface FiberRoot<Container, Instance, TextInstance>
 const RootParkedCommitFlag = 1 << 0;
 const RootDehydratedRetryFlag = 1 << 1;
 const RootNeedsHydrationCompletionFlag = 1 << 2;
+const RootDeferredAttemptFlag = 1 << 3;
 
 interface ContextStackEntry<Container, Instance, TextInstance> {
   context: FigContext<unknown>;
@@ -1566,6 +1567,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       if (isThenable(error)) {
         const suspendedLanes = root.renderLanes;
         const readyLanes = root.coalescedReadyLanes;
+        const deferredAttempt = (root.flags & RootDeferredAttemptFlag) !== 0;
         holdSuspendedDataReads(
           root,
           root.current,
@@ -1573,7 +1575,9 @@ export function createRenderer<Container, Instance, TextInstance>(
           readKeys(root.attempt),
         );
         resetRootWork(root);
-        markRootSuspended(root, suspendedLanes & ~readyLanes);
+        const newlySuspended = suspendedLanes & ~readyLanes;
+        if (deferredAttempt) entangleDeferredLane(root, newlySuspended);
+        markRootSuspended(root, newlySuspended);
         attachPing(root, error, suspendedLanes);
         scheduleRoot(root);
         return;
@@ -1689,7 +1693,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       const readyLanes = root.renderLanes;
       // The parked lanes have already rendered. Look beyond them for new work
       // instead of repeatedly selecting the same ready tree until commit.
-      const candidate = getNextLanes(root, NoLanes, readyLanes);
+      const candidate = getParkedCommitCandidate(root, readyLanes);
       if (candidate === NoLanes && root.finishedWork !== null) {
         if (!retryInconsistentStores(root)) {
           finishAndCommit(root, !interruptedCapture);
@@ -1791,6 +1795,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     root.finishedWork = null;
     root.renderLanes = NoLanes;
     root.coalescedReadyLanes = NoLanes;
+    root.flags &= ~RootDeferredAttemptFlag;
     clearRootCallback(root);
     rollback(root.attempt);
     // Keep shell hydration active across render restarts until first commit;
@@ -3005,7 +3010,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     if (!Object.is(next, value)) {
       if (isTransitionOrDeferredRender(root)) next = value;
       else {
-        entangleDeferredLane(root, root.renderLanes);
+        root.flags |= RootDeferredAttemptFlag;
         scheduleFiber(fiber, DeferredLane);
       }
     }
@@ -4124,13 +4129,26 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
   }
 
+  function getParkedCommitCandidate(root: R, readyLanes: Lanes): Lanes {
+    const candidate = getNextLanes(root, NoLanes, readyLanes);
+    if (candidate === NoLanes) return NoLanes;
+    if (
+      getHighestPriorityLane(candidate) < getHighestPriorityLane(readyLanes) ||
+      (includesOnlyTransitions(readyLanes) &&
+        includesOnlyTransitions(candidate))
+    ) {
+      return candidate;
+    }
+    return NoLanes;
+  }
+
   function parkCoordinatedCommit(root: R): void {
     root.flags |= RootParkedCommitFlag;
     root.coalescedReadyLanes = NoLanes;
     // The scheduler callback that carried this attempt is spent; clear it so
     // the coordinator's resume callback (or a newer update) is not deduped.
     clearRootCallback(root);
-    if (getNextLanes(root, NoLanes, root.renderLanes) !== NoLanes) {
+    if (getParkedCommitCandidate(root, root.renderLanes) !== NoLanes) {
       scheduleRoot(root);
     }
   }
@@ -5453,7 +5471,8 @@ export function createRenderer<Container, Instance, TextInstance>(
     return (
       boundary.alternate !== null &&
       fiberSuspenseState(boundary.alternate) === null &&
-      isTransitionOrDeferredRender(root)
+      (includesOnlyTransitions(root.renderLanes) ||
+        root.renderLanes === DeferredLane)
     );
   }
 

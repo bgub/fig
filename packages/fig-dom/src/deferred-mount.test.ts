@@ -61,3 +61,45 @@ it("commits the initial value if its data resolves during the deferred render", 
   expect(initial).toBe("Initial");
   expect(container.textContent).toBe("Final");
 });
+
+it("preserves a default-lane preview ping that arrives while the deferred render yields", async () => {
+  const first = deferred<string>();
+  const last = deferred<string>();
+  let resolved = false;
+  function ResolveInitial({ value }: { value: string }) {
+    if (value === "Initial") readPromise(first.promise);
+    else if (!resolved) {
+      resolved = true;
+      first.resolve("A");
+      // Exceed the concurrent frame budget so the deferred render yields and
+      // first's ping microtask lands before FinalReader suspends.
+      const deadline = performance.now() + 10;
+      while (performance.now() < deadline) {
+        // Yield after this fiber completes.
+      }
+    }
+    return h("span", null, value);
+  }
+  function FinalReader({ value }: { value: string }) {
+    if (value === "Final") readPromise(last.promise);
+    return null;
+  }
+  function App() {
+    const value = useDeferredValue("Final", "Initial");
+    return h(
+      "div",
+      null,
+      h(ResolveInitial, { value }),
+      h(FinalReader, { value }),
+    );
+  }
+  const container = new FakeElement("root");
+  const root = createRoot(container as unknown as Element);
+  root.render(h(App, null));
+  await waitForHostTurns(30);
+  expect(container.textContent).toBe("Initial");
+  last.resolve("B");
+  await waitForHostTurns(30);
+  expect(container.textContent).toBe("Final");
+  root.unmount();
+});
