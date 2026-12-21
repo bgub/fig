@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { createElement as h } from "@bgub/fig";
+import { assets, createElement as h, script, stylesheet } from "@bgub/fig";
 import { afterEach, expect, it } from "vitest";
 import { act } from "./act.ts";
 import { createRoot, type FigRoot, flushSync } from "./index.ts";
@@ -7,6 +7,7 @@ import { createRoot, type FigRoot, flushSync } from "./index.ts";
 const roots: FigRoot[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) flushSync(() => root.unmount());
+  document.head.replaceChildren();
   document.body.replaceChildren();
 });
 function mount() {
@@ -75,4 +76,23 @@ it("blocks disguised javascript: URLs in SVG xlink:href on both renderers", asyn
   const html = await renderToHtml(svg);
   expect(html).toContain('xlink:href="' + blockedUrl + '"');
   expect(html).toContain('data-url="' + disguisedUrl + '"');
+});
+
+it("blocks javascript: URLs in client and server asset resources", async () => {
+  const { renderToHtml } = await import("@bgub/fig-server");
+  const { root } = mount();
+  const view = assets(
+    [script(disguisedUrl), stylesheet(disguisedUrl)],
+    h("div", null, "ok"),
+  );
+  await act(() => root.render(view));
+  expect(document.head.querySelector("script")?.getAttribute("src")).toBe(
+    blockedUrl,
+  );
+  expect(document.head.querySelector("link")?.getAttribute("href")).toBe(
+    blockedUrl,
+  );
+  const html = await renderToHtml(view);
+  expect(html).toContain('src="' + blockedUrl + '"');
+  expect(html).toContain('href="' + blockedUrl + '"');
 });

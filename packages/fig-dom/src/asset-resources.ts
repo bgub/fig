@@ -9,6 +9,7 @@ import {
   assetResourceHostProps,
   assetResourceKey,
   isFigAssetResource,
+  sanitizeUrlAttribute,
 } from "@bgub/fig/internal";
 import type { AssetResourceOwner } from "@bgub/fig-reconciler";
 import { attachSubtree, detachSubtree } from "./attachment.ts";
@@ -564,7 +565,10 @@ function createDeliveryResourceElement(resource: FigAssetResource): Element {
   const props = assetResourceHostProps(resource);
   for (const name in props) {
     const value = props[name];
-    element.setAttribute(name, value === true ? "" : value);
+    element.setAttribute(
+      name,
+      value === true ? "" : sanitizeUrlAttribute(name, value),
+    );
   }
   return element;
 }
