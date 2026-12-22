@@ -9,6 +9,7 @@ import { updateBind } from "./bind.ts";
 import { eventDescriptorsFromProps } from "./event-descriptor.ts";
 import { updateEvents } from "./events.ts";
 import {
+  controlEvents,
   type HostUpdateOptions,
   hydratedFormAttributeName,
   isFormProp,
@@ -42,13 +43,14 @@ export function updateElement(
   nextProps: Props,
   options: HostUpdateOptions & { assetOwner?: AssetResourceOwner } = {},
 ): void {
-  if ("mix" in previousProps || "mix" in nextProps) {
-    updateEvents(element, eventDescriptorsFromProps(nextProps));
-  }
-
   const type = elementName(element);
   const html = isHtmlElement(element);
   const input = html && type === "input";
+  const formControl =
+    input || (html && (type === "textarea" || type === "select"));
+  if (!formControl && ("mix" in previousProps || "mix" in nextProps)) {
+    updateEvents(element, eventDescriptorsFromProps(nextProps));
+  }
 
   // Joining a radio group while still checked clears the selected peer.
   // Keep the radio unnamed until its form owner and checked state are final.
@@ -124,6 +126,18 @@ export function updateElement(
     setAttribute(element, "name", nextProps.name);
 
   updateSelect(element, type, nextProps, options);
+  // Choose the restoration event after applying the control's native type and state.
+  if (formControl) {
+    updateEvents(
+      element,
+      controlEvents(
+        element,
+        type,
+        nextProps,
+        eventDescriptorsFromProps(nextProps),
+      ),
+    );
+  }
   // Only option updates (value/text) can change which option a parent
   // select's stored value matches; skip the ancestor walk for everything
   // else.

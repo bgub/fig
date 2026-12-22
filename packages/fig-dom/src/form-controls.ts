@@ -1,4 +1,6 @@
 import type { Props } from "@bgub/fig";
+import type { NativeEventDescriptor } from "./event-descriptor.ts";
+import { afterDiscreteEvent } from "./events.ts";
 import { setAttribute } from "./props.ts";
 import { elementName, isElementNode, isEmptyPropValue } from "./tree.ts";
 
@@ -16,6 +18,93 @@ interface SelectState {
 }
 
 const selectStates = new WeakMap<Element, SelectState>();
+
+const controlledInputs = new WeakMap<Element, Props>();
+
+const restoreInput: NativeEventDescriptor = {
+  slot: "fig:restore",
+  type: "input",
+  callback(event, signal) {
+    const control = event.currentTarget as
+      | HTMLInputElement
+      | HTMLTextAreaElement;
+    afterDiscreteEvent(signal, () => {
+      const props = controlledInputs.get(control);
+      if (props)
+        updateFormControl(
+          control,
+          control.localName,
+          "value",
+          props.value,
+          props,
+          {},
+        );
+    });
+  },
+};
+
+// A toggle fires click, input, then change. Wait for change so handlers
+// for all three can read the browser's checked state.
+const restoreChecked: NativeEventDescriptor = {
+  slot: "fig:restore",
+  type: "change",
+  callback(event, signal) {
+    const input = event.currentTarget as HTMLInputElement;
+    afterDiscreteEvent(signal, () => {
+      restoreCheck(input);
+      if (input.type !== "radio" || !input.name) return;
+      const tree = input.getRootNode() as ParentNode;
+      for (const peer of tree.querySelectorAll<HTMLInputElement>(
+        "input[type=radio]",
+      )) {
+        if (
+          peer !== input &&
+          peer.name === input.name &&
+          peer.form === input.form
+        )
+          restoreCheck(peer);
+      }
+    });
+  },
+};
+
+const restoreSelect: NativeEventDescriptor = {
+  slot: "fig:restore",
+  type: "change",
+  callback(event, signal) {
+    const select = event.currentTarget as HTMLSelectElement;
+    afterDiscreteEvent(signal, () => {
+      const state = selectStates.get(select);
+      if (state?.controlled) applySelectValue(select, state.selectedValues);
+    });
+  },
+};
+
+function restoreCheck(input: HTMLInputElement): void {
+  const checked = controlledInputs.get(input)?.checked;
+  if (checked !== undefined && input.checked !== checked)
+    input.checked = checked === true;
+}
+
+export function controlEvents(
+  element: Element,
+  tag: string,
+  props: Props,
+  events: readonly NativeEventDescriptor[],
+): readonly NativeEventDescriptor[] {
+  if (tag === "select") {
+    return isEmptyPropValue(props.value) ? events : [restoreSelect, ...events];
+  }
+  const { type } = element as HTMLInputElement;
+  const toggle = type === "checkbox" || type === "radio";
+  const controlled = toggle
+    ? props.checked !== undefined
+    : !isEmptyPropValue(props.value);
+  if (controlled) controlledInputs.set(element, props);
+  else controlledInputs.delete(element);
+  if (!controlled && (type !== "radio" || !props.name)) return events;
+  return [toggle ? restoreChecked : restoreInput, ...events];
+}
 
 export function isFormProp(name: string): boolean {
   return isValueProp(name) || name === "checked" || name === "defaultChecked";

@@ -572,6 +572,8 @@ export type HydrationTargetResult = "none" | "hydrated" | "blocked";
 
 /** Describes Fig renderer. */
 export interface FigRenderer<Container, Instance = unknown> {
+  /** Commit pending discrete events before restoring native control state. */
+  flushDiscreteUpdates(this: void): void;
   batchedUpdates<T>(this: void, callback: () => T): T;
   createRoot(
     this: void,
@@ -1402,7 +1404,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
   }
 
-  function flushSyncWork(mode: "sync" | "forced"): void {
+  function flushSyncWork(mode: "sync" | "forced", discreteOnly = false): void {
     if (commitDepth > 0) {
       needsPostCommitSyncFlush = true;
       return;
@@ -1411,11 +1413,15 @@ export function createRenderer<Container, Instance, TextInstance>(
     // Save/restore rather than force false: a nested flushSync (e.g. unmount()
     // from a commit-phase effect) must not clear the flag while an outer flush is
     // still running, or the outer flush's uncaught errors get misrouted.
+    // Discrete post-event flushes run from a microtask rather than explicit
+    // flushSync(), so they must route uncaught errors to onUncaughtError instead
+    // of rethrowing synchronously.
     const previousFlushingSyncWork = flushingSyncWork;
-    flushingSyncWork = true;
+    if (!discreteOnly) flushingSyncWork = true;
     try {
       for (const root of pendingRoots) {
         if (root.pendingCapture && mode !== "forced") continue;
+        if (discreteOnly && root.callbackPriority !== SyncLane) continue;
         if (root.pendingLanes !== NoLanes) {
           root.callback?.cancel();
           clearRootCallback(root);
@@ -6034,6 +6040,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   return {
     batchedUpdates,
+    flushDiscreteUpdates: () => flushSyncWork("sync", true),
     createRoot,
     hydrateRoot,
     hydrateTarget,
