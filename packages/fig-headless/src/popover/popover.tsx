@@ -92,14 +92,22 @@ export function usePopover(options: PopoverOptions = {}): PopoverParts {
     if (node) state.sync?.(node);
     const previous = state.panel;
     state.panel = open ? node : null;
+    const target = open ? node : previous;
+    if (!target) return;
+    const { activeElement, body } = target.ownerDocument;
     if (open) {
-      if (node !== previous)
-        node?.querySelector<HTMLElement>("[autofocus]")?.focus();
-    } else if (previous) {
-      const { activeElement, body } = previous.ownerDocument;
-      if (activeElement === body || containsPopup(previous, activeElement))
-        registry.anchor()?.focus();
-    }
+      if (
+        node !== previous &&
+        popup.requested() &&
+        !containsPopup(target, activeElement) &&
+        (!target.showPopover ||
+          !activeElement ||
+          activeElement === body ||
+          registry.anchor()?.contains(activeElement))
+      )
+        target.querySelector<HTMLElement>("[autofocus]")?.focus();
+    } else if (activeElement === body || containsPopup(target, activeElement))
+      registry.anchor()?.focus();
   });
   return {
     open,

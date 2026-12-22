@@ -24,12 +24,16 @@ export function usePopupParts(
     registry.sync(popup.getOpen(), `--fig-popover-${CSS.escape(id)}`);
     const panel = registry.popup();
     // Observe the destination even when the portal is a sibling of the
-    // parent panel in both the DOM and the Fig tree.
-    if (dismissOnFocusOut && popup.open && panel) {
+    // parent panel in both the DOM and the Fig tree, including while a
+    // native popovertarget open is still pending commit.
+    if (dismissOnFocusOut && panel) {
       panel.ownerDocument.addEventListener(
         "focusin",
         (event) => {
-          if (!containsPopup(panel, event.target as Element, registry.anchor()))
+          if (
+            popup.isOpen() &&
+            !containsPopup(panel, event.target as Element, registry.anchor())
+          )
             popup.requestOpen(false, event);
         },
         { signal },
