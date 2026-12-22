@@ -187,7 +187,7 @@ export function normalizeDataResourceKey(key: DataResourceKey): string {
       "Data resource keys must be arrays starting with a string.",
     );
   }
-  return encodeKeyValue(key, "key");
+  return __DEV__ ? encodeKeyValueDev(key, "key") : encodeValue(key);
 }
 
 /** Creates renderer data store. */
@@ -1492,7 +1492,7 @@ function fingerprintFor<TArgs extends unknown[], TValue>(
   args: TArgs,
 ): string | null {
   if (resource.debugArgs !== undefined) {
-    return encodeKeyValue(resource.debugArgs(...args), "debugArgs");
+    return encodeKeyValueDev(resource.debugArgs(...args), "debugArgs");
   }
   try {
     return encodeValue(args);
@@ -1529,19 +1529,16 @@ function warn(message: string): void {
   if (typeof console !== "undefined") console.warn(message);
 }
 
-function encodeKeyValue(value: unknown, root: string): string {
-  if (__DEV__) {
-    try {
-      return encodeValue(value);
-    } catch (error) {
-      const path = findInvalidKeyPath(value, root);
-      if (path !== null && error instanceof Error) {
-        throw new Error(`${error.message.slice(0, -1)} at ${path}.`);
-      }
-      throw error;
+function encodeKeyValueDev(value: unknown, root: string): string {
+  try {
+    return encodeValue(value);
+  } catch (error) {
+    const path = findInvalidKeyPath(value, root);
+    if (path !== null && error instanceof Error) {
+      throw new Error(`${error.message.slice(0, -1)} at ${path}.`);
     }
+    throw error;
   }
-  return encodeValue(value);
 }
 
 function findInvalidKeyPath(value: unknown, path: string): string | null {
