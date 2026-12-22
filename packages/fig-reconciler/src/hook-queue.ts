@@ -13,14 +13,14 @@ export interface HookUpdate<S> {
   readonly action: StateUpdate<S>;
   // Released to NoLane when a batch commits before reaching a hidden Suspense queue.
   lane: Lane;
+  // The render attempt in progress when this update was dispatched. That
+  // attempt must not read it, or siblings rendered earlier would tear.
+  attempt?: number;
 }
 
 export interface HookQueue<S> {
   transitionLanes: Lanes;
   pending: HookUpdate<S>[] | null;
-  // Updates dispatched while a concurrent render is yielded; flushed into
-  // `pending` once that render finishes or is reset so siblings cannot tear.
-  interleaved?: HookUpdate<S>[] | null;
   // Absolute position of the first pending update.
   offset: number;
   dispatch: StateSetter<S> | null;

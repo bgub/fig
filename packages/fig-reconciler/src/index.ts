@@ -783,6 +783,8 @@ interface ActivityState<Instance> {
   // fallback so idle retries don't spin; remember parked offscreen work so the
   // next reveal merges OffscreenLane without promoting skipped transitions.
   parkedOffscreen: boolean;
+  // The render attempt whose commit last hid this Suspense primary.
+  hiddenByAttempt?: number;
 }
 
 type BoundaryState<Container, Instance, TextInstance> =
@@ -967,10 +969,15 @@ interface FiberRoot<Container, Instance, TextInstance>
   // Hidden Suspense primary updates (interleaved === undefined) and hidden
   // Activity lane markers (interleaved is boolean).
   hiddenUpdates: HiddenUpdate[];
-  // Queues holding updates interleaved during a yielded concurrent render.
-  interleavedQueues: {
+  // Identifies the current render attempt.
+  attemptId: number;
+  // Updates dispatched during that attempt. Marking their fibers waits for its
+  // outcome: the attempt must neither re-render them nor owe their lanes, and a
+  // committed reveal changes the lane of updates in a hidden Activity.
+  interleaved: {
     fiber: Fiber<Container, Instance, TextInstance>;
     queue: HookQueue<unknown>;
+    update: HookUpdate<unknown>;
   }[];
   // Active hydration ownership: shell hydration survives restarts until commit,
   // while selective Suspense/Activity scopes live only for that boundary walk.
@@ -1079,9 +1086,12 @@ export function createRenderer<Container, Instance, TextInstance>(
     TextInstance
   >;
   const activityHydrationHost = host as ActivityHydrationHostConfig;
-  let activityHostConfig: ActivityVisibilityHostConfig | null = null;
-  let validatedActivityHydration = false;
-  let validatedHoistedAssets = false;
+  const activityHost = host as ActivityVisibilityHostConfig;
+  const singletonHost = host as HostSingletonConfig<
+    Container,
+    Instance,
+    TextInstance
+  >;
   let commitMutationSource: F | null = null;
   let commitHasHidden = false;
   let publishingRoot: R | null = null;
@@ -1189,7 +1199,16 @@ export function createRenderer<Container, Instance, TextInstance>(
       );
     }
 
-    if (hydrating) requireHydrationHostConfig();
+    if (__DEV__ && hydrating) {
+      requireHost(
+        "Hydration is",
+        "getFirstHydratableChild",
+        "getNextHydratableSibling",
+        "canHydrateInstance",
+        "canHydrateTextInstance",
+        "clearContainer",
+      );
+    }
 
     const root = createFiberRoot(container, options);
     roots.set(container as object, root);
@@ -1278,7 +1297,8 @@ export function createRenderer<Container, Instance, TextInstance>(
       committedCaughtErrors: [],
       hiddenStates: new Set(),
       hiddenUpdates: [],
-      interleavedQueues: [],
+      attemptId: 0,
+      interleaved: [],
       hydrationScope: null,
       hydrationParent: null,
       hydratingRawText: null,
@@ -1820,6 +1840,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     if (root.wip === null) {
       root.renderLanes = nextLanes;
+      root.attemptId += 1;
       for (const marker of root.hiddenUpdates)
         if (marker.interleaved) marker.interleaved = false;
       resetContextStack(root);
@@ -1879,76 +1900,6 @@ export function createRenderer<Container, Instance, TextInstance>(
     else pendingRoots.delete(root);
   }
 
-  function isHidingSuspensePrimary(node: F): boolean {
-    return (
-      node.tag === ActivityTag &&
-      node.type === null &&
-      (node.flags & VisibilityFlag) !== 0 &&
-      isHiddenBoundary(node)
-    );
-  }
-
-  function markInterleavedAncestors(
-    parent: F | null,
-    lanes: Lanes,
-    respectHidingPrimary: boolean,
-  ): void {
-    for (; parent !== null; parent = parent.return) {
-      if (
-        respectHidingPrimary &&
-        (isHidingSuspensePrimary(parent) ||
-          (parent.alternate !== null &&
-            isHidingSuspensePrimary(parent.alternate)))
-      ) {
-        return;
-      }
-      markChildLanes(parent, lanes);
-    }
-  }
-
-  // kind: 0 = not revealed, 1 = revealed outside explicit hidden Activity (or
-  // inside a hiding Suspense primary whose retry lanes visitVisibilityChanges
-  // will collect), 2 = revealed inside an already-hidden Suspense primary.
-  function collectRevealedFibers(
-    node: F | null,
-    revealed: Map<F, 1 | 2>,
-    kind: 0 | 1 | 2 = 0,
-  ): void {
-    for (let cursor = node; cursor !== null; cursor = cursor.sibling) {
-      if (
-        kind === 0 &&
-        ((cursor.flags & AdoptedFlag) !== 0 ||
-          !hasAnyFlag(cursor, VisibilityFlag))
-      ) {
-        continue;
-      }
-      let nextKind = kind;
-      if (isHiddenBoundary(cursor)) {
-        if (cursor.type !== null) continue;
-        if (kind > 0 && !isHidingSuspensePrimary(cursor)) nextKind = 2;
-      } else if (
-        kind === 0 &&
-        (cursor.flags & VisibilityFlag) !== 0 &&
-        cursor.type !== null
-      ) {
-        nextKind = 1;
-      }
-      if (kind > 0) {
-        revealed.set(cursor, kind as 1 | 2);
-        if (cursor.alternate !== null)
-          revealed.set(cursor.alternate, kind as 1 | 2);
-        const suspense =
-          cursor.tag === SuspenseTag ? fiberSuspenseState(cursor) : null;
-        if (suspense?.kind === "fallback" && suspense.primaryChild !== null) {
-          collectRevealedFibers(suspense.primaryChild, revealed, 2);
-        }
-      }
-      if (nextKind > 0 || (cursor.subtreeFlags & VisibilityFlag) !== 0) {
-        collectRevealedFibers(cursor.child, revealed, nextKind);
-      }
-    }
-  }
-
   function entangleQueueTransition<S>(
     root: R,
     queue: HookQueue<S>,
@@ -1961,82 +1912,60 @@ export function createRenderer<Container, Instance, TextInstance>(
     markRootEntangled(root, queue.transitionLanes);
   }
 
-  function flushInterleavedQueues(
-    root: R,
-    finishedWork: F | null,
-    collected?: Set<HookUpdate<unknown>>,
-  ): Lanes {
-    const entries = root.interleavedQueues;
+  function flushInterleaved(root: R): Lanes {
+    const entries = root.interleaved;
     if (entries.length === 0) return NoLanes;
-    root.interleavedQueues = [];
-    const respectHidingPrimary = finishedWork !== null;
+    root.interleaved = [];
     let flushedLanes = NoLanes;
-    let rebasedOffscreen = false;
-    let revealed: Map<F, 1 | 2> | null | undefined;
-    for (const { fiber, queue } of entries) {
-      const interleaved = queue.interleaved;
-      if (interleaved == null) continue;
-      queue.interleaved = null;
-      if (queue.pending === null) queue.pending = interleaved;
-      else queue.pending.push(...interleaved);
-      let lanes = NoLanes;
-      let revealedKind: 0 | 1 | 2 | undefined;
-      for (const update of interleaved) {
-        const marker = update.hiddenUpdate;
-        if (
-          finishedWork !== null &&
-          marker !== undefined &&
-          marker.lane !== NoLane
-        ) {
-          if (revealed === undefined) {
-            if (hasAnyFlag(finishedWork, VisibilityFlag)) {
-              revealed = new Map();
-              collectRevealedFibers(finishedWork.child, revealed);
-            } else {
-              revealed = null;
-            }
-          }
-          revealedKind ??= revealed?.get(fiber) ?? 0;
-          if (revealedKind !== 0) {
-            const requestedLane = marker.lane;
-            marker.lane = NoLane;
-            marker.interleaved = false;
-            update.hiddenUpdate = undefined;
-            update.lane = requestedLane;
-            rebasedOffscreen = true;
-            markRootPending(root, requestedLane);
-            if (isSyncLane(requestedLane)) needsPostCommitSyncFlush = true;
-            entangleQueueTransition(root, queue, requestedLane);
-            if (revealedKind === 2 && !root.hiddenUpdates.includes(update)) {
-              root.hiddenUpdates.push(update);
-            }
-          }
+    for (const { fiber, queue, update } of entries) {
+      const marker = update.hiddenUpdate;
+      flushedLanes |= update.lane | (marker?.lane ?? NoLane);
+      // Deletion cuts the fiber's path to the root, which is not a reveal.
+      if (
+        rootOfOrNull(fiber) === null &&
+        (fiber.alternate === null || rootOfOrNull(fiber.alternate) === null)
+      ) {
+        // A dead marker would hold back other hidden Activities.
+        if (marker !== undefined) marker.lane = NoLane;
+        continue;
+      }
+      if (marker !== undefined && marker.lane !== NoLane) {
+        const hidden = hiddenAncestor(fiber);
+        if (hidden === null || hidden.type === null) {
+          // The attempt revealed this Activity: restore the requested lane.
+          // Completion re-adds OffscreenLane from the tree if work remains.
+          root.pendingLanes &= ~OffscreenLane;
+          update.lane = marker.lane;
+          update.hiddenUpdate = undefined;
+          marker.lane = NoLane;
+          if (hidden !== null) root.hiddenUpdates.push(update);
+          markRootPending(root, update.lane);
+          if (isSyncLane(update.lane)) needsPostCommitSyncFlush = true;
+          entangleQueueTransition(root, queue, update.lane);
         }
-        lanes |= update.lane;
-        flushedLanes |= update.lane | (update.hiddenUpdate?.lane ?? NoLane);
-        collected?.add(update);
       }
-      if (lanes !== NoLanes) {
-        markLanes(fiber, lanes);
-        markInterleavedAncestors(fiber.return, lanes, respectHidingPrimary);
-        markInterleavedAncestors(
-          fiber.alternate?.return ?? null,
-          lanes,
-          respectHidingPrimary,
-        );
+      markInterleaved(root, fiber, update.lane);
+      if (fiber.alternate !== null) {
+        markInterleaved(root, fiber.alternate, update.lane);
       }
-    }
-    if (
-      rebasedOffscreen &&
-      finishedWork !== null &&
-      !includesSomeLane(
-        finishedWork.lanes | finishedWork.childLanes,
-        OffscreenLane,
-      )
-    ) {
-      root.pendingLanes &= ~OffscreenLane;
     }
     return flushedLanes;
+  }
+
+  function markInterleaved(root: R, fiber: F, lane: Lane): void {
+    for (let parent = fiber.return; parent !== null; parent = parent.return) {
+      const state = fiberActivityState(parent);
+      if (state?.hiddenByAttempt === root.attemptId) {
+        // This commit hid a Suspense primary: its forest keeps no lanes, and
+        // its boundary already has any that must retry.
+        if (lane === OffscreenLane) state.parkedOffscreen = true;
+        return;
+      }
+    }
+    fiber.lanes |= lane;
+    for (let parent = fiber.return; parent !== null; parent = parent.return) {
+      markChildLanes(parent, lane);
+    }
   }
 
   function resetRootWork(root: R): Lanes {
@@ -2047,7 +1976,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     root.flags &= ~RootDeferredAttemptFlag;
     clearRootCallback(root);
     rollback(root.attempt);
-    const flushedLanes = flushInterleavedQueues(root, null);
+    const flushedLanes = flushInterleaved(root);
     // Keep shell hydration active across render restarts until first commit;
     // selective Suspense/Activity scopes belong only to the discarded attempt.
     if (root.hydrationScope !== null && root.hydrationScope.kind !== "shell") {
@@ -2178,6 +2107,13 @@ export function createRenderer<Container, Instance, TextInstance>(
         } else if (node.stateNode === null) {
           singleton =
             host.resolveSingletonInstance?.(type, hostParent(node)) ?? null;
+          if (__DEV__ && singleton !== null) {
+            requireHost(
+              "Host singletons are",
+              "acquireSingletonInstance",
+              "releaseSingletonInstance",
+            );
+          }
         }
       }
 
@@ -2605,42 +2541,19 @@ export function createRenderer<Container, Instance, TextInstance>(
     return null;
   }
 
-  // These are renderer contracts even in production. Keep a short capability
-  // error when development diagnostics are stripped.
-  function unsupported(feature: string): never {
-    throw new Error(feature + " is not supported by this renderer.");
-  }
-
-  function requireHydrationHostConfig(): void {
-    if (
-      host.getFirstHydratableChild === undefined ||
-      host.getNextHydratableSibling === undefined ||
-      host.canHydrateInstance === undefined ||
-      host.canHydrateTextInstance === undefined ||
-      host.clearContainer === undefined
-    ) {
-      unsupported("Hydration");
-    }
-  }
-
-  function requireSingletonHostConfig(): HostSingletonConfig<
-    Container,
-    Instance,
-    TextInstance
-  > {
-    if (
-      host.resolveSingletonInstance === undefined ||
-      host.acquireSingletonInstance === undefined ||
-      host.releaseSingletonInstance === undefined
-    ) {
-      if (__DEV__)
+  // Development-only check that a renderer implements every host method a
+  // feature needs. Production trusts the host config.
+  function requireHost(
+    feature: string,
+    ...methods: (keyof HostConfig<Container, Instance, TextInstance>)[]
+  ): void {
+    for (const method of methods) {
+      if (host[method] === undefined) {
         throw new Error(
-          "Host singleton support requires resolve, acquire, and release hooks.",
+          `${feature} not supported by this renderer: missing ${method}.`,
         );
-      unsupported("Host singleton");
+      }
     }
-
-    return host as HostSingletonConfig<Container, Instance, TextInstance>;
   }
 
   // The message and the recoverable-error fields derive from two facts: what
@@ -2754,7 +2667,14 @@ export function createRenderer<Container, Instance, TextInstance>(
     );
     if (instance === null) return false;
 
-    requireHoistedAssetHostConfig();
+    if (__DEV__) {
+      requireHost(
+        "Hoisted assets are",
+        "commitHoistedInstance",
+        "removeHoistedInstance",
+        "updateHoistedInstance",
+      );
+    }
     node.stateNode = instance;
     node.flags |= HoistedStaticFlag | OutOfBandStaticFlag;
     // The resource lives out-of-band, so leave the hydration cursor for the
@@ -2765,20 +2685,6 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function isHoistedFiber(node: F): boolean {
     return (node.flags & HoistedStaticFlag) !== 0;
-  }
-
-  function requireHoistedAssetHostConfig(): void {
-    if (validatedHoistedAssets) return;
-
-    if (
-      host.commitHoistedInstance === undefined ||
-      host.removeHoistedInstance === undefined ||
-      host.updateHoistedInstance === undefined
-    ) {
-      throw new Error("Hoisted assets are not supported by this renderer.");
-    }
-
-    validatedHoistedAssets = true;
   }
 
   function renderFunction(node: F, root: R): void {
@@ -2986,7 +2892,13 @@ export function createRenderer<Container, Instance, TextInstance>(
       if (host.getActivityBoundary === undefined) return false;
       const boundary = host.getActivityBoundary(next);
       if (boundary === null) return false;
-      requireActivityHydrationHostConfig();
+      if (__DEV__) {
+        requireHost(
+          "Activity hydration is",
+          "getFirstActivityHydratable",
+          "commitHydratedActivityBoundary",
+        );
+      }
       activity.dehydrated = { boundary, idPath: hydrationIdPath(root, node) };
       end = boundary;
     } else {
@@ -3057,23 +2969,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       recovery: "suspense",
       source: "server",
     });
-  }
-
-  function requireActivityHydrationHostConfig(): void {
-    if (validatedActivityHydration) return;
-
-    if (
-      host.getFirstActivityHydratable === undefined ||
-      host.commitHydratedActivityBoundary === undefined
-    ) {
-      if (__DEV__)
-        throw new Error(
-          "Activity hydration requires getActivityBoundary, getFirstActivityHydratable, and commitHydratedActivityBoundary.",
-        );
-      unsupported("Activity hydration");
-    }
-
-    validatedActivityHydration = true;
   }
 
   function enterHydrationScope(
@@ -3638,9 +3533,12 @@ export function createRenderer<Container, Instance, TextInstance>(
     recordQueuedHook(root.attempt, hook, committed);
     if (pending !== null) {
       const start = hook.readThrough - queue.offset;
-      if (start < pending.length) {
-        const unread = start === 0 ? pending : pending.slice(start);
-        hook.readThrough = queue.offset + pending.length;
+      // Leave updates that arrived during this attempt for the next one.
+      let end = pending.length;
+      while (end > start && pending[end - 1].attempt === root.attemptId) end--;
+      if (start < end) {
+        const unread = pending.slice(start, end);
+        hook.readThrough = queue.offset + end;
         updates = updates === null ? unread : updates.concat(unread);
       }
     }
@@ -3726,29 +3624,23 @@ export function createRenderer<Container, Instance, TextInstance>(
       }
     }
     if (root !== null) entangleQueueTransition(root, queue, lane);
+    (queue.pending ??= []).push(update);
     if (
       root !== null &&
       root.finishedWork !== null &&
       root.current !== root.finishedWork &&
       publishingRoot !== root
     ) {
-      // Keep updates dispatched while a render is in progress or awaiting a
-      // deferred/parked commit out of `queue.pending` until commit or reset,
-      // preserving FIFO order and letting commit rebase hidden reveals cleanly.
-      if (queue.interleaved == null) {
-        queue.interleaved = [update];
-        root.interleavedQueues.push({
-          fiber,
-          queue: queue as HookQueue<unknown>,
-        });
-      } else {
-        queue.interleaved.push(update);
-      }
+      update.attempt = root.attemptId;
+      root.interleaved.push({
+        fiber,
+        queue: queue as HookQueue<unknown>,
+        update: update as HookUpdate<unknown>,
+      });
       markRootPending(root, lane);
       scheduleOrBatchRoot(root);
       return;
     }
-    (queue.pending ??= []).push(update);
     scheduleFiber(fiber, lane);
   }
 
@@ -4414,6 +4306,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         if (commitHasHidden) {
           visitVisibilityChanges(root, finishedWork.child, false);
         }
+        flushInterleaved(root);
         if (__DEV__) assertPlacedHostCommitParity(finishedWork.child, false);
         // Root hydration recovery clears the old document before placement.
         // Wait until the replacement <head> exists before acquiring assets.
@@ -4438,20 +4331,9 @@ export function createRenderer<Container, Instance, TextInstance>(
     try {
       // A coordinator may defer this transaction. Publish hook instances
       // and run before-layout effects only when its host mutation begins.
-      let interleavedUpdates: Set<HookUpdate<unknown>> | undefined;
-      if (root.interleavedQueues.length > 0) {
-        interleavedUpdates = commitHasHidden ? new Set() : undefined;
-        flushInterleavedQueues(root, finishedWork, interleavedUpdates);
-      }
       commitLiveHookInstances(root);
       if (commitHasHidden) {
-        visitVisibilityChanges(
-          root,
-          finishedWork.child,
-          true,
-          false,
-          interleavedUpdates,
-        );
+        visitVisibilityChanges(root, finishedWork.child, true);
       }
       if (__DEV__) assertLiveHookInstanceParity(finishedWork.child);
       if (hasDeletions) {
@@ -4902,7 +4784,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     if (isHost(node)) {
       if (isSingletonFiber(node)) {
         if (node.committedProps === null) {
-          requireSingletonHostConfig().acquireSingletonInstance(
+          singletonHost.acquireSingletonInstance(
             node.stateNode as Instance,
             node.props,
           );
@@ -5356,10 +5238,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       for (let child = node.child; child !== null; child = child.sibling) {
         remove(child, instance);
       }
-      requireSingletonHostConfig().releaseSingletonInstance(
-        instance,
-        node.committedProps!,
-      );
+      singletonHost.releaseSingletonInstance(instance, node.committedProps!);
       return;
     }
 
@@ -6386,28 +6265,11 @@ export function createRenderer<Container, Instance, TextInstance>(
     return node.tag === ActivityTag && activityHidden(node.props);
   }
 
-  function requireActivityHostConfig(): ActivityVisibilityHostConfig {
-    if (activityHostConfig !== null) return activityHostConfig;
-
-    if (
-      host.hideInstance === undefined ||
-      host.unhideInstance === undefined ||
-      host.hideTextInstance === undefined ||
-      host.unhideTextInstance === undefined
-    ) {
-      unsupported("Activity");
-    }
-
-    activityHostConfig = host as ActivityVisibilityHostConfig;
-    return activityHostConfig;
-  }
-
   function visitVisibilityChanges(
     root: R,
     node: F | null,
     prepare: boolean,
     hidden = false,
-    interleavedUpdates?: ReadonlySet<HookUpdate<unknown>>,
   ): void {
     for (let cursor = node; cursor !== null; cursor = cursor.sibling) {
       if (
@@ -6422,6 +6284,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       const changed = (cursor.flags & VisibilityFlag) !== 0;
       if (prepare && changed && boundaryHidden && cursor.child !== null) {
         const state = cursor.boundaryState as ActivityState<Instance>;
+        if (cursor.type === null) state.hiddenByAttempt = root.attemptId;
         const suspenseState =
           cursor.type === null && cursor.return !== null
             ? fiberSuspenseState(cursor.return)
@@ -6456,7 +6319,6 @@ export function createRenderer<Container, Instance, TextInstance>(
                 root,
                 owner,
                 collectRetry && !nestedHidden,
-                interleavedUpdates,
               );
               deactivateFiberHooks(owner, true);
               if (collectRetry && nestedHidden) {
@@ -6514,7 +6376,6 @@ export function createRenderer<Container, Instance, TextInstance>(
           cursor.child,
           prepare,
           hidden || boundaryHidden,
-          interleavedUpdates,
         );
       }
     }
@@ -6524,7 +6385,6 @@ export function createRenderer<Container, Instance, TextInstance>(
     root: R,
     owner: F,
     collectRetry: boolean,
-    interleavedUpdates?: ReadonlySet<HookUpdate<unknown>>,
   ): Lanes {
     let retryLanes = NoLanes;
     for (const hook of owner.memoizedState) {
@@ -6536,17 +6396,11 @@ export function createRenderer<Container, Instance, TextInstance>(
         continue;
       }
       const queued = hook as QueuedHook;
-      retryLanes |= trackHiddenUpdates(
-        root,
-        queued.baseQueue,
-        collectRetry,
-        interleavedUpdates,
-      );
+      retryLanes |= trackHiddenUpdates(root, queued.baseQueue, collectRetry);
       retryLanes |= trackHiddenUpdates(
         root,
         queued.queue.pending,
         collectRetry,
-        interleavedUpdates,
       );
     }
     return retryLanes;
@@ -6556,7 +6410,6 @@ export function createRenderer<Container, Instance, TextInstance>(
     root: R,
     updates: readonly HookUpdate<unknown>[] | null,
     collectRetry: boolean,
-    interleavedUpdates?: ReadonlySet<HookUpdate<unknown>>,
   ): Lanes {
     if (updates === null) return NoLanes;
     let retryLanes = NoLanes;
@@ -6564,7 +6417,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       if (update.lane !== NoLane && update.lane !== OffscreenLane) {
         if (
           includesSomeLane(root.renderLanes, update.lane) &&
-          !interleavedUpdates?.has(update)
+          update.attempt !== root.attemptId
         ) {
           // This commit includes the update even if rendering suspended before
           // reading it. Release it now: a later update can keep its lane pending.
@@ -6579,7 +6432,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         lane !== NoLane &&
         lane !== OffscreenLane &&
         (update.hiddenUpdate?.interleaved ||
-          interleavedUpdates?.has(update) ||
+          update.attempt === root.attemptId ||
           (!includesSomeLane(root.renderLanes, lane) &&
             includesSomeLane(root.pendingLanes, lane)))
       ) {
@@ -6609,7 +6462,15 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function setHostVisibility(node: F, hidden: boolean): void {
-    const activityHost = requireActivityHostConfig();
+    if (__DEV__) {
+      requireHost(
+        "Activity is",
+        "hideInstance",
+        "unhideInstance",
+        "hideTextInstance",
+        "unhideTextInstance",
+      );
+    }
     if (node.tag === HostTag) {
       if (hidden) activityHost.hideInstance(node.stateNode as Instance);
       else activityHost.unhideInstance(node.stateNode as Instance, node.props);

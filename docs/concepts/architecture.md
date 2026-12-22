@@ -33,6 +33,8 @@ Fast Refresh crosses that package boundary through `RefreshAdapter`: the runtime
 
 `createRenderer` is the reconciler's main stateful module. Rendering, hydration, Suspense, commit, and effects stay together because they share one host configuration and the same fiber rules.
 
+Hydration, Activity, hoisted assets, and host singletons need groups of optional `HostConfig` methods. Development builds throw an error naming the missing method when an app uses a feature its renderer only partly implements. Production builds trust the host configuration.
+
 Smaller internal modules should hide a complete rule or state machine: hook queues, lanes, scheduling, traversal, host-content interpretation, lazy data-store installation, render journal rollback, commit coordination, refresh, or DevTools snapshots. We do not split the kernel into callback layers merely to shorten one file.
 
 Fiber flags remain the source of truth for commit work. Completion summarizes descendant flags so commit can skip clean branches. Fiber-local work may also enter a sparse commit index for speed.
