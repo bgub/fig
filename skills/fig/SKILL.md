@@ -153,10 +153,10 @@ npx shadcn@latest add @fig-cn/style @fig-cn/button @fig-cn/dialog
 
 The style item writes `src/styles/fig-cn.css` and adds `@import "./fig-cn.css";` to `src/styles/globals.css`. Adjust the relative import if your global stylesheet lives outside `src/styles`.
 
-To skip the `registries` entry, install by URL.
+To skip the `registries` entry, install by URL (include `style.json` once for the theme).
 
 ```sh
-npx shadcn@latest add https://fig.bgub.dev/r/dialog.json
+npx shadcn@latest add https://fig.bgub.dev/r/style.json https://fig.bgub.dev/r/dialog.json
 ```
 
 Both paths resolve transitive registry dependencies from fig-cn and automatically install `@bgub/fig-headless@alpha` for the dialog while headless is in alpha.
