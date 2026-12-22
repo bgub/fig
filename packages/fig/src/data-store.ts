@@ -30,9 +30,6 @@ import {
 import { readBrowser } from "./hooks.ts";
 import { isThenable } from "./thenables.ts";
 
-export { attachDataStore, isDataStoreController } from "./data.ts";
-export type { DataStore, DataStoreHost } from "./data.ts";
-
 declare const __FIG_DEV__: boolean | undefined;
 
 /**
@@ -578,6 +575,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
         throw until.reason;
       }
       if (disposed) continue;
+      clearTimer(entry);
       retainPreload(entry);
       if (until !== undefined) {
         // A cached or hydrated entry returns at once, so acquiring the
@@ -640,6 +638,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
   ): void {
     if (disposed || resource.load === undefined) return;
     const entry = entryFor(resource, args, true);
+    clearTimer(entry);
     retainPreload(entry);
     if (entry.pending !== null) return;
     if (entry.status === "fulfilled" && !entry.stale) return;
@@ -1147,17 +1146,20 @@ export function createRendererDataStore<Owner extends object, Lane>(
       },
       hydrate: (rows) => {
         if (disposed || controller.signal.aborted) return;
+        const foreign: Array<[FigDataHydrationEntry, string]> = [];
         for (const hydrated of rows) {
-          if (disposed || controller.signal.aborted) return;
           const storeKey = normalizeDataResourceKey(hydrated.key);
-          if (storeKey === entry.canonicalKey) {
-            if (__DEV__) {
-              warn(
-                `Data rows targeting the loading key ${entry.canonicalKey} were skipped: a loader cannot hydrate its own entry.`,
-              );
-            }
-            continue;
+          if (storeKey !== entry.canonicalKey) {
+            foreign.push([hydrated, storeKey]);
           }
+        }
+        if (__DEV__ && foreign.length !== rows.length) {
+          warn(
+            `Data rows targeting the loading key ${entry.canonicalKey} were skipped: a loader cannot hydrate its own entry.`,
+          );
+        }
+        for (const [hydrated, storeKey] of foreign) {
+          if (disposed || controller.signal.aborted) return;
           hydrateOne(hydrated, storeKey, true);
         }
       },

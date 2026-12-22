@@ -2408,6 +2408,85 @@ describe("promised transfer forms", () => {
       vi.useRealTimers();
     }
   });
+
+  it("cancels a running inactive timer on preloadData and ensureData when preloadRetentionMs is Infinity", async () => {
+    vi.useFakeTimers();
+    const preloadRes = dataResource<[], string>({
+      key: () => ["infinite-preload-cancel"],
+      load: () => "preloaded",
+    });
+    const ensureRes = dataResource<[], string>({
+      key: () => ["infinite-ensure-cancel"],
+      load: () => "ensured",
+    });
+    const store = createRendererDataStore<object, null>({
+      getLane: () => null,
+      schedule: () => undefined,
+      preloadRetentionMs: Number.POSITIVE_INFINITY,
+      inactiveRetentionMs: 100,
+    });
+    try {
+      // Sync load schedules the 100ms inactive timer since preloadRetentionMs is Infinity.
+      store.preloadData(preloadRes);
+      await store.ensureData(ensureRes);
+
+      await vi.advanceTimersByTimeAsync(60);
+      store.preloadData(preloadRes);
+      expect(await store.ensureData(ensureRes)).toBe("ensured");
+
+      // Past the original 100ms window, both entries must still be retained.
+      await vi.advanceTimersByTimeAsync(60);
+      const keys = store.inspectDataEntries().map((e) => e.canonicalKey);
+      expect(keys).toContain('["infinite-preload-cancel"]');
+      expect(keys).toContain('["infinite-ensure-cancel"]');
+    } finally {
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("validates all loader hydrate keys before writing and warns once per batch on self-key rows", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let batchError: unknown;
+    const resource = dataResource<[], string>({
+      key: () => ["loader-batch-self"],
+      load: (context) => {
+        const caps = loadContextCapabilities(context)!;
+        try {
+          caps.hydrate([
+            { key: ["loader-batch-valid"], value: "should-not-write" },
+            { key: ["loader-batch-invalid", Number.NaN], value: "bad" },
+          ]);
+        } catch (error) {
+          batchError = error;
+        }
+        caps.hydrate([
+          { key: ["loader-batch-self"], value: "skip-1" },
+          { key: ["loader-batch-self"], value: "skip-2" },
+          { key: ["loader-batch-foreign"], value: "applied" },
+        ]);
+        return "own-value";
+      },
+    });
+    const store = createRendererDataStore<object, null>({
+      getLane: () => null,
+      schedule: () => undefined,
+    });
+    try {
+      expect(await store.ensureData(resource)).toBe("own-value");
+      expect(batchError).toBeInstanceOf(Error);
+      const entries = new Map(
+        store.inspectDataEntries().map((e) => [e.canonicalKey, e.value]),
+      );
+      expect(entries.has('["loader-batch-valid"]')).toBe(false);
+      expect(entries.get('["loader-batch-foreign"]')).toBe("applied");
+      expect(entries.get('["loader-batch-self"]')).toBe("own-value");
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+      store.dispose();
+    }
+  });
 });
 
 function waitForNextMacrotask(): Promise<void> {
