@@ -6,7 +6,7 @@ import {
   useBeforePaint,
   type FigNode,
 } from "@bgub/fig";
-import { flushSync, hydrateRoot, readBrowser } from "./index.ts";
+import { createRoot, flushSync, hydrateRoot, readBrowser } from "./index.ts";
 import { expect, it, vi } from "vitest";
 import { renderToStream, renderToDocumentStream } from "@bgub/fig-server";
 import { deferred, waitForHostTurns } from "./test-utils.ts";
@@ -309,5 +309,40 @@ it("streams, reveals, and hydrates Suspense inside svg without losing SVG namesp
   } finally {
     result.abort();
     reader.releaseLock();
+  }
+});
+
+it("resolves MathML annotation-xml HTML integration points on initial client mount", () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    flushSync(() =>
+      root.render(
+        h(
+          "math",
+          null,
+          h(
+            "annotation-xml",
+            { encoding: "text/html" },
+            h("span", { id: "annot-html" }, "HTML"),
+          ),
+          h(
+            "annotation-xml",
+            { encoding: "application/mathml+xml" },
+            h("mi", { id: "annot-math" }, "x"),
+          ),
+        ),
+      ),
+    );
+    expect(host.querySelector("#annot-html")?.namespaceURI).toBe(
+      "http://www.w3.org/1999/xhtml",
+    );
+    expect(host.querySelector("#annot-math")?.namespaceURI).toBe(
+      "http://www.w3.org/1998/Math/MathML",
+    );
+  } finally {
+    flushSync(() => root.unmount());
+    host.remove();
   }
 });

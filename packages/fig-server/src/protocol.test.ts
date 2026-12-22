@@ -639,18 +639,22 @@ describe("server streaming protocol", () => {
   it.each([
     [
       "tbody",
-      '<table hidden><tbody id="s"><tr><td>Row</td></tr></tbody></table>',
+      '<table hidden data-fig-hydration-skip=""><tbody id="s"><tr><td>Row</td></tr></tbody></table>',
       "table",
     ],
-    ["tr", '<table hidden><tr id="s"><td>Cell</td></tr></table>', "table"],
+    [
+      "tr",
+      '<table hidden data-fig-hydration-skip=""><tr id="s"><td>Cell</td></tr></table>',
+      "table",
+    ],
     [
       "colgroup",
-      '<table hidden><colgroup id="s"><col span="2"></colgroup></table>',
+      '<table hidden data-fig-hydration-skip=""><colgroup id="s"><col span="2"></colgroup></table>',
       "table",
     ],
     [
       "mtext",
-      '<math aria-hidden="true" style="display:none"><mtext id="s"><span>Note</span></mtext></math>',
+      '<math aria-hidden="true" style="display:none" data-fig-hydration-skip=""><mtext id="s"><span>Note</span></mtext></math>',
       "math",
     ],
   ] as const)(
@@ -710,7 +714,7 @@ describe("server streaming protocol", () => {
     // Missing boundary for `c` (with nested table staging wrapper + VT name)
     const stageA = document.createElement("div");
     stageA.innerHTML =
-      '<table hidden><tbody id="s-a"><tr data-fig-vt-name="row"><td>Row</td></tr></tbody></table>';
+      '<table hidden data-fig-hydration-skip=""><tbody id="s-a"><tr data-fig-vt-name="row"><td>Row</td></tr></tbody></table>';
     document.body.append(stageA);
     runtime.c("missing-b", "s-a", [["title", "title", "Orphaned title"]]);
     expect(stageA.querySelector("table")).toBeNull();
@@ -730,7 +734,7 @@ describe("server streaming protocol", () => {
     // Missing placeholder for `s`
     const stageC = document.createElement("div");
     stageC.innerHTML =
-      '<table hidden><tr id="s-c"><td data-fig-vt-name="cell">Cell</td></tr></table>';
+      '<table hidden data-fig-hydration-skip=""><tr id="s-c"><td data-fig-vt-name="cell">Cell</td></tr></table>';
     document.body.append(stageC);
     runtime.s("missing-p", "s-c");
     expect(stageC.querySelector("table")).toBeNull();
@@ -738,12 +742,38 @@ describe("server streaming protocol", () => {
     expect(startViewTransition).not.toHaveBeenCalled();
   });
 
+  it("never removes a user-owned outer table when fragment parsing drops the staging wrapper", () => {
+    const runtime = installRuntime();
+    const userTable = document.createElement("table");
+    userTable.id = "user-outer";
+    const liveBody = document.createElement("tbody");
+    userTable.append(liveBody);
+    document.body.append(userTable);
+    createPendingBoundary(liveBody);
+
+    // Fragment parsing inside <table> drops <table hidden ...>, leaving <tbody id="s">
+    // directly inside the user's <table>.
+    const stagedBody = document.createElement("tbody");
+    stagedBody.id = "s";
+    stagedBody.innerHTML = "<tr><td>Loaded</td></tr>";
+    userTable.append(stagedBody);
+
+    runtime.c("b", "s");
+    expect(userTable.isConnected).toBe(true);
+    expect(document.getElementById("user-outer")).toBe(userTable);
+    expect(document.getElementById("s")).toBeNull();
+    expect(liveBody.textContent).toContain("Loaded");
+    userTable.remove();
+  });
+
   it("drops staged content if the boundary is removed while waiting on a pending view transition", async () => {
     const root = document.createElement("div");
     document.body.append(root);
     const { calls, fallback } = createPendingBoundary(root);
     fallback.setAttribute("data-fig-vt-name", "card");
-    const { completed, segment } = appendCompletedSegment(root);
+    const stageHost = document.createElement("div");
+    document.body.append(stageHost);
+    const { completed, segment } = appendCompletedSegment(stageHost);
     completed.setAttribute("data-fig-vt-name", "card");
 
     let releasePending!: () => void;
@@ -765,8 +795,9 @@ describe("server streaming protocol", () => {
     viewTransitionDocument.startViewTransition = startViewTransition;
 
     installRuntime().c("b", "s", [["title", "title", "Removed title"]]);
-    // Remove the entire ancestor subtree while the reveal is waiting.
+    // Remove only the boundary subtree while the staged segment stays connected.
     root.remove();
+    expect(segment.isConnected).toBe(true);
 
     releasePending();
     await pendingFinished;
@@ -776,6 +807,7 @@ describe("server streaming protocol", () => {
     expect(startViewTransition).not.toHaveBeenCalled();
     expect(calls).toEqual([]);
     expect(document.title).not.toBe("Removed title");
+    stageHost.remove();
   });
 });
 

@@ -168,13 +168,22 @@ function setTextNodeValue(text: TextLike, value: string): void {
 
 function createDomElement(
   type: string,
-  _props: Props,
+  props: Props,
   parent: Container | Element,
 ): Element {
   const namespace = namespaceFor(type, parent);
-  return namespace === htmlNamespace
-    ? document.createElement(type)
-    : document.createElementNS(namespace, type);
+  const element =
+    namespace === htmlNamespace
+      ? document.createElement(type)
+      : document.createElementNS(namespace, type);
+  if (
+    namespace === mathNamespace &&
+    type.toLowerCase() === "annotation-xml" &&
+    typeof props.encoding === "string"
+  ) {
+    element.setAttribute("encoding", props.encoding);
+  }
+  return element;
 }
 
 function documentSingleton(

@@ -79,10 +79,10 @@ describe("streamed Suspense insertion context", () => {
         );
       });
       expect(sectionHtml).toContain(
-        '<table hidden><tbody id="s-0"><template id="p-1"></template></tbody></table>',
+        '<table hidden data-fig-hydration-skip=""><tbody id="s-0"><template id="p-1"></template></tbody></table>',
       );
       expect(sectionHtml).toContain(
-        '<table hidden><tbody id="s-1"><tr><td>Ready</td></tr></tbody></table>',
+        '<table hidden data-fig-hydration-skip=""><tbody id="s-1"><tr><td>Ready</td></tr></tbody></table>',
       );
     }
 
@@ -105,10 +105,10 @@ describe("streamed Suspense insertion context", () => {
       );
     });
     expect(rowHtml).toContain(
-      '<table hidden><tr id="s-0"><template id="p-1"></template></tr></table>',
+      '<table hidden data-fig-hydration-skip=""><tr id="s-0"><template id="p-1"></template></tr></table>',
     );
     expect(rowHtml).toContain(
-      '<table hidden><tr id="s-1"><td>Ready</td></tr></table>',
+      '<table hidden data-fig-hydration-skip=""><tr id="s-1"><td>Ready</td></tr></table>',
     );
 
     const colgroupHtml = await streamAfterShell((gate) => {
@@ -127,10 +127,10 @@ describe("streamed Suspense insertion context", () => {
       );
     });
     expect(colgroupHtml).toContain(
-      '<table hidden><colgroup id="s-0"><template id="p-1"></template></colgroup></table>',
+      '<table hidden data-fig-hydration-skip=""><colgroup id="s-0"><template id="p-1"></template></colgroup></table>',
     );
     expect(colgroupHtml).toContain(
-      '<table hidden><colgroup id="s-1"><col span="2"></colgroup></table>',
+      '<table hidden data-fig-hydration-skip=""><colgroup id="s-1"><col span="2"></colgroup></table>',
     );
   });
 
@@ -154,7 +154,7 @@ describe("streamed Suspense insertion context", () => {
       '<div hidden id="s-0"><table><tbody><template id="p-1"></template></tbody></table></div>',
     );
     expect(html).toContain(
-      '<table hidden><tbody id="s-1"><tr><td>Ready</td></tr></tbody></table>',
+      '<table hidden data-fig-hydration-skip=""><tbody id="s-1"><tr><td>Ready</td></tr></tbody></table>',
     );
   });
 
@@ -230,10 +230,10 @@ describe("streamed Suspense insertion context", () => {
       );
     });
     expect(mtextHtml).toContain(
-      '<math aria-hidden="true" style="display:none"><mtext id="s-0"><template id="p-1"></template></mtext></math>',
+      '<math aria-hidden="true" style="display:none" data-fig-hydration-skip=""><mtext id="s-0"><template id="p-1"></template></mtext></math>',
     );
     expect(mtextHtml).toContain(
-      '<math aria-hidden="true" style="display:none"><mtext id="s-1"><span>Ready</span><mglyph alt="glyph"></mglyph></mtext></math>',
+      '<math aria-hidden="true" style="display:none" data-fig-hydration-skip=""><mtext id="s-1"><span>Ready</span><mglyph alt="glyph"></mglyph></mtext></math>',
     );
 
     const mglyphHtml = await streamAfterShell((gate) => {
