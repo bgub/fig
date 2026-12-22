@@ -12,6 +12,7 @@ import {
 } from "@bgub/fig";
 import { renderToHtml } from "@bgub/fig-server";
 import { afterEach, expect, it, vi } from "vitest";
+import { createRenderer } from "../../fig-reconciler/src/index.ts";
 import { IdleLane, runWithPriority } from "../../fig-reconciler/src/lanes.ts";
 import * as scheduler from "../../fig-reconciler/src/scheduler.ts";
 import { createRoot, type FigRoot, flushSync, hydrateRoot } from "./index.ts";
@@ -1053,4 +1054,254 @@ it("does not rebase interleaved updates inside a nested still-hidden Activity wh
   flushSync(() => setInnerHidden(false));
   await waitForHostTurns(25);
   expect(container.textContent).toBe("o:1c:1");
+});
+
+function createCoordinatedAuditRenderer() {
+  const hiddenElements = new WeakSet<FakeElement>();
+  const hiddenText = new WeakMap<FakeText, string>();
+  const visibleText = (node: FakeElement | FakeText): string => {
+    if (node instanceof FakeText)
+      return hiddenText.has(node) ? "" : node.nodeValue;
+    if (hiddenElements.has(node)) return "";
+    return node.childNodes
+      .map((child) =>
+        child instanceof FakeElement || child instanceof FakeText
+          ? visibleText(child)
+          : "",
+      )
+      .join("");
+  };
+  const renderer = createRenderer<FakeElement, FakeElement, FakeText>({
+    createInstance: (type) => new FakeElement(type),
+    createTextInstance: (text) => new FakeText(text),
+    appendInitialChild: (parent, child) => {
+      parent.insertBefore(child, null);
+    },
+    finalizeInitialInstance: () => {},
+    insertBefore: (parent, child, before) => {
+      parent.insertBefore(child, before);
+    },
+    removeChild: (parent, child) => {
+      parent.removeChild(child);
+    },
+    commitUpdate: () => {},
+    commitTextUpdate: (text, value) => {
+      text.nodeValue = value;
+    },
+    hideInstance: (instance) => {
+      hiddenElements.add(instance);
+    },
+    unhideInstance: (instance) => {
+      hiddenElements.delete(instance);
+    },
+    hideTextInstance: (text) => {
+      hiddenText.set(text, text.nodeValue);
+      text.nodeValue = "";
+    },
+    unhideTextInstance: (text, value) => {
+      hiddenText.delete(text);
+      text.nodeValue = value;
+    },
+  });
+  return { renderer, visibleText };
+}
+
+it.each([
+  { mode: "deferred", batchKind: "transition" },
+  { mode: "deferred", batchKind: "idle" },
+  { mode: "parked", batchKind: "transition" },
+  { mode: "parked", batchKind: "idle" },
+] as const)(
+  "rebases updates arriving while a DefaultLane Activity reveal is $mode by a commitCoordinator ($batchKind)",
+  async ({ mode, batchKind }) => {
+    const { renderer, visibleText } = createCoordinatedAuditRenderer();
+    const container = new FakeElement("root");
+    const root = renderer.createRoot(container);
+    let setHidden!: StateSetter<boolean>;
+    let setOther!: StateSetter<number>;
+    let setChild!: StateSetter<number>;
+    const commits: string[] = [];
+    const commitPriorities: string[] = [];
+    let holdReveal = false;
+    let releaseReveal: (() => void) | null = null;
+    let resumeParked: (() => void) | null = null;
+
+    renderer.installCommitCoordinator({
+      name: "reveal-interleaved-audit",
+      suspend: (_r, onReady) => {
+        if (mode === "parked" && holdReveal) {
+          resumeParked = onReady;
+          return true;
+        }
+        return false;
+      },
+      commit: (ctx) => {
+        commitPriorities.push(ctx.priority);
+        if (mode === "deferred" && holdReveal) {
+          holdReveal = false;
+          releaseReveal = () => {
+            ctx.runMutation(() => undefined);
+            ctx.captureFinished();
+          };
+          return { interrupt: () => {} };
+        }
+        return false;
+      },
+    });
+
+    function Other() {
+      const [n, set] = useState(0);
+      setOther = set;
+      useBeforePaint(() => {
+        commits.push(visibleText(container));
+      }, [n]);
+      return createElement("span", null, `o:${n}`);
+    }
+    function Child() {
+      const [n, set] = useState(0);
+      setChild = set;
+      useBeforePaint(() => {
+        commits.push(visibleText(container));
+      }, [n]);
+      return createElement("span", null, `c:${n}`);
+    }
+    function App() {
+      const [hidden, set] = useState(true);
+      setHidden = set;
+      return createElement(
+        "div",
+        null,
+        createElement(Other, { key: "o" }),
+        createElement(
+          Activity,
+          { key: "a", mode: hidden ? "hidden" : "visible" },
+          createElement(Child, { key: "c" }),
+        ),
+      );
+    }
+
+    try {
+      renderer.flushSync(() => root.render(createElement(App)));
+      await waitForHostTurns(10);
+      commits.length = 0;
+      commitPriorities.length = 0;
+
+      holdReveal = true;
+      setHidden(false);
+      await waitForHostTurns(5);
+
+      const dispatch = () => {
+        setOther(1);
+        setChild(1);
+      };
+      if (batchKind === "transition") transition(dispatch);
+      else runWithPriority(IdleLane, dispatch);
+
+      if (mode === "deferred") {
+        expect(releaseReveal).not.toBeNull();
+        releaseReveal!();
+      } else {
+        expect(resumeParked).not.toBeNull();
+        holdReveal = false;
+        resumeParked!();
+      }
+
+      await waitForHostTurns(25);
+      expect(visibleText(container)).toBe("o:1c:1");
+      for (const snapshot of commits) {
+        const match = /^o:(\d+)c:(\d+)$/.exec(snapshot);
+        if (match) expect(match[1]).toBe(match[2]);
+      }
+      // Rebased reveal + follow-up batch should not emit an extra phantom idle commit.
+      expect(commitPriorities).toEqual(
+        batchKind === "transition"
+          ? ["blocking", "transition"]
+          : ["blocking", "idle"],
+      );
+    } finally {
+      renderer.flushSync(() => root.unmount());
+    }
+  },
+);
+
+it("keeps a solo DefaultLane update arriving during a deferred Activity reveal ahead of IdleLane without phantom commits", async () => {
+  const { renderer, visibleText } = createCoordinatedAuditRenderer();
+  const container = new FakeElement("root");
+  const root = renderer.createRoot(container);
+  let setHidden!: StateSetter<boolean>;
+  let setOther!: StateSetter<number>;
+  let setChild!: StateSetter<number>;
+  const order: string[] = [];
+  const commitPriorities: string[] = [];
+  let holdReveal = false;
+  let releaseReveal: (() => void) | null = null;
+
+  renderer.installCommitCoordinator({
+    name: "reveal-solo-default-audit",
+    commit: (ctx) => {
+      commitPriorities.push(ctx.priority);
+      if (holdReveal) {
+        holdReveal = false;
+        releaseReveal = () => {
+          ctx.runMutation(() => undefined);
+          ctx.captureFinished();
+        };
+        return { interrupt: () => {} };
+      }
+      return false;
+    },
+  });
+
+  function Other() {
+    const [n, set] = useState(0);
+    setOther = set;
+    useBeforePaint(() => {
+      if (n > 0) order.push(`other:${n}`);
+    }, [n]);
+    return createElement("span", null, `o:${n}`);
+  }
+  function Child() {
+    const [n, set] = useState(0);
+    setChild = set;
+    useBeforePaint(() => {
+      if (n > 0) order.push(`child:${n}`);
+    }, [n]);
+    return createElement("span", null, `c:${n}`);
+  }
+  function App() {
+    const [hidden, set] = useState(true);
+    setHidden = set;
+    return createElement(
+      "div",
+      null,
+      createElement(Other, { key: "o" }),
+      createElement(
+        Activity,
+        { key: "a", mode: hidden ? "hidden" : "visible" },
+        createElement(Child, { key: "c" }),
+      ),
+    );
+  }
+
+  try {
+    renderer.flushSync(() => root.render(createElement(App)));
+    await waitForHostTurns(10);
+    commitPriorities.length = 0;
+
+    holdReveal = true;
+    setHidden(false);
+    await waitForHostTurns(5);
+
+    expect(releaseReveal).not.toBeNull();
+    setChild(1);
+    runWithPriority(IdleLane, () => setOther(1));
+    releaseReveal!();
+
+    await waitForHostTurns(25);
+    expect(visibleText(container)).toBe("o:1c:1");
+    expect(order).toEqual(["child:1", "other:1"]);
+    expect(commitPriorities).toEqual(["blocking", "blocking", "idle"]);
+  } finally {
+    renderer.flushSync(() => root.unmount());
+  }
 });

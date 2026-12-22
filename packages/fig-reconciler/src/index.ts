@@ -1084,6 +1084,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   let validatedHoistedAssets = false;
   let commitMutationSource: F | null = null;
   let commitHasHidden = false;
+  let publishingRoot: R | null = null;
   let hasDataReads = false;
   let renderingFiber: F | null = null;
   let renderingRoot: R | null = null;
@@ -1905,18 +1906,17 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
   }
 
-  // kind: 0 = not revealed, -1 = inside already-hidden Suspense (not revealed),
-  // 1 = revealed outside explicit hidden Activity (or inside a hiding Suspense
-  // primary whose retry lanes visitVisibilityChanges will collect),
-  // 2 = revealed inside an already-hidden Suspense primary.
+  // kind: 0 = not revealed, 1 = revealed outside explicit hidden Activity (or
+  // inside a hiding Suspense primary whose retry lanes visitVisibilityChanges
+  // will collect), 2 = revealed inside an already-hidden Suspense primary.
   function collectRevealedFibers(
     node: F | null,
     revealed: Map<F, 1 | 2>,
-    kind: -1 | 0 | 1 | 2 = 0,
+    kind: 0 | 1 | 2 = 0,
   ): void {
     for (let cursor = node; cursor !== null; cursor = cursor.sibling) {
       if (
-        kind <= 0 &&
+        kind === 0 &&
         ((cursor.flags & AdoptedFlag) !== 0 ||
           !hasAnyFlag(cursor, VisibilityFlag))
       ) {
@@ -1925,13 +1925,13 @@ export function createRenderer<Container, Instance, TextInstance>(
       let nextKind = kind;
       if (isHiddenBoundary(cursor)) {
         if (cursor.type !== null) continue;
-        if (!isHidingSuspensePrimary(cursor)) nextKind = kind > 0 ? 2 : -1;
+        if (kind > 0 && !isHidingSuspensePrimary(cursor)) nextKind = 2;
       } else if (
-        kind <= 0 &&
+        kind === 0 &&
         (cursor.flags & VisibilityFlag) !== 0 &&
         cursor.type !== null
       ) {
-        nextKind = kind === 0 ? 1 : 2;
+        nextKind = 1;
       }
       if (kind > 0) {
         revealed.set(cursor, kind as 1 | 2);
@@ -1971,6 +1971,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     root.interleavedQueues = [];
     const respectHidingPrimary = finishedWork !== null;
     let flushedLanes = NoLanes;
+    let rebasedOffscreen = false;
     let revealed: Map<F, 1 | 2> | null | undefined;
     for (const { fiber, queue } of entries) {
       const interleaved = queue.interleaved;
@@ -2002,6 +2003,7 @@ export function createRenderer<Container, Instance, TextInstance>(
             marker.interleaved = false;
             update.hiddenUpdate = undefined;
             update.lane = requestedLane;
+            rebasedOffscreen = true;
             markRootPending(root, requestedLane);
             entangleQueueTransition(root, queue, requestedLane);
             if (revealedKind === 2 && !root.hiddenUpdates.includes(update)) {
@@ -2022,6 +2024,16 @@ export function createRenderer<Container, Instance, TextInstance>(
           respectHidingPrimary,
         );
       }
+    }
+    if (
+      rebasedOffscreen &&
+      finishedWork !== null &&
+      !includesSomeLane(
+        finishedWork.lanes | finishedWork.childLanes,
+        OffscreenLane,
+      )
+    ) {
+      root.pendingLanes &= ~OffscreenLane;
     }
     return flushedLanes;
   }
@@ -3713,11 +3725,15 @@ export function createRenderer<Container, Instance, TextInstance>(
       }
     }
     if (root !== null) entangleQueueTransition(root, queue, lane);
-    if (root !== null && (root.wip !== null || queue.interleaved != null)) {
-      // Keep updates dispatched while a concurrent render is yielded (or while
-      // earlier interleaved updates wait for a parked commit to settle) out of
-      // `queue.pending` until the render commits or resets, preserving FIFO
-      // order so siblings rendered before and after the yield never tear.
+    if (
+      root !== null &&
+      root.finishedWork !== null &&
+      root.current !== root.finishedWork &&
+      publishingRoot !== root
+    ) {
+      // Keep updates dispatched while a render is in progress or awaiting a
+      // deferred/parked commit out of `queue.pending` until commit or reset,
+      // preserving FIFO order and letting commit rebase hidden reveals cleanly.
       if (queue.interleaved == null) {
         queue.interleaved = [update];
         root.interleavedQueues.push({
@@ -4415,7 +4431,9 @@ export function createRenderer<Container, Instance, TextInstance>(
       }
     };
     const previousHasHidden = commitHasHidden;
+    const previousPublishing = publishingRoot;
     commitHasHidden = rootHasHiddenBoundaries(root, finishedWork);
+    publishingRoot = root;
     try {
       // A coordinator may defer this transaction. Publish hook instances
       // and run before-layout effects only when its host mutation begins.
@@ -4513,6 +4531,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       requestPaint();
     } finally {
       commitHasHidden = previousHasHidden;
+      publishingRoot = previousPublishing;
     }
   }
 
