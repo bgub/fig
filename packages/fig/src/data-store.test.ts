@@ -2328,6 +2328,86 @@ describe("promised transfer forms", () => {
     expect(seeds).toEqual([]);
     store.dispose();
   });
+
+  it("includes the failing path in dev invalid-key errors and normalizes -0", () => {
+    expect(normalizeDataResourceKey(["num", -0])).toBe(
+      normalizeDataResourceKey(["num", 0]),
+    );
+    expect(() =>
+      normalizeDataResourceKey(["user", { bad: Number.NaN }]),
+    ).toThrow("Invalid number in data resource key at key[1].bad.");
+    expect(() =>
+      normalizeDataResourceKey([
+        "user",
+        { bad: undefined as unknown as never },
+      ]),
+    ).toThrow("Invalid undefined data resource key value at key[1].bad.");
+    expect(() =>
+      normalizeDataResourceKey(["user", new Date() as unknown as never]),
+    ).toThrow("Invalid data resource key value at key[1].");
+  });
+
+  it("preserves inactive eviction timer when preloadRetentionMs is Infinity and a dependent ensureData aborts", async () => {
+    vi.useFakeTimers();
+    let resolveChild!: (value: string) => void;
+    const child = dataResource<[], string>({
+      key: () => ["infinite-preload-child"],
+      load: () =>
+        new Promise<string>((resolve) => {
+          resolveChild = resolve;
+        }),
+    });
+    let parentEnsure!: Promise<string>;
+    const parent = dataResource<[], string>({
+      key: () => ["infinite-preload-parent"],
+      load: async ({ data }) => {
+        parentEnsure = data.ensureData(child);
+        return await parentEnsure;
+      },
+    });
+    let supersededParent = false;
+    const store = createRendererDataStore<object, null>({
+      getLane: () => null,
+      schedule: () => undefined,
+      preloadRetentionMs: Number.POSITIVE_INFINITY,
+      inactiveRetentionMs: 100,
+      onEntryChange(entry) {
+        if (
+          !supersededParent &&
+          entry.canonicalKey === '["infinite-preload-child"]' &&
+          entry.status === "fulfilled"
+        ) {
+          supersededParent = true;
+          // Abort the dependent signal after child settles so releaseRetainer
+          // schedules inactive cleanup right before ensureDataUntil's finally.
+          store.hydrate([
+            { key: ["infinite-preload-parent"], value: "hydrated" },
+          ]);
+        }
+      },
+    });
+    try {
+      const parentPromise = store.ensureData(parent).catch((error) => error);
+      resolveChild("ok");
+      await expect(parentEnsure).rejects.toBe("superseded");
+      await parentPromise;
+      expect(
+        store
+          .inspectDataEntries()
+          .some((e) => e.canonicalKey === '["infinite-preload-child"]'),
+      ).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(
+        store
+          .inspectDataEntries()
+          .some((e) => e.canonicalKey === '["infinite-preload-child"]'),
+      ).toBe(false);
+    } finally {
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
 });
 
 function waitForNextMacrotask(): Promise<void> {

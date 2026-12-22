@@ -1615,3 +1615,99 @@ it("revalidates watch and load authority when reentrant equals returns false", a
     store.dispose();
   }
 });
+
+describe("data store review regressions", () => {
+  it("rejects dependent ensureData immediately if startLoad synchronously aborts the dependent signal", async () => {
+    const store = clientStore();
+    const child = dataResource<[], string>({
+      key: () => ["sync-abort-child"],
+      load: () => {
+        store.hydrate([{ key: ["sync-abort-parent"], value: "hydrated" }]);
+        return new Promise<string>(() => undefined);
+      },
+    });
+    let childEnsure!: Promise<string>;
+    const parent = dataResource<[], string>({
+      key: () => ["sync-abort-parent"],
+      load: async ({ data }) => {
+        childEnsure = data.ensureData(child);
+        return await childEnsure;
+      },
+    });
+    try {
+      const parentResult = store.ensureData(parent);
+      await expect(childEnsure).rejects.toBe("superseded");
+      expect(await parentResult).toBe("hydrated");
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it("coerces watch.refresh() abort reason to WatchAbortReason after a synchronous watch throw", async () => {
+    const store = clientStore();
+    const boom = new Error("watch setup exploded");
+    let capturedContext: DataResourceWatchContext<string> | undefined;
+    const resource = dataResource<[], string>({
+      key: () => ["watch-throw-refresh"],
+      load: () => new Promise<string>(() => undefined),
+      watch: (context) => {
+        capturedContext = context;
+        throw boom;
+      },
+    });
+    const reads: FigDataReads = new Map();
+    const owner = {};
+    try {
+      try {
+        store.readData(resource, [], reads);
+      } catch {}
+      store.commitDataDependencies(owner, null, reads);
+      await flushMicrotasks();
+      expect(capturedContext).toBeDefined();
+      expect(capturedContext!.signal.aborted).toBe(true);
+      expect(capturedContext!.signal.reason).toBe(boom);
+      await expect(capturedContext!.refresh()).resolves.toEqual({
+        status: "aborted",
+        reason: "evicted",
+        staleValue: undefined,
+      });
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it("schedules watch.fail() with the current ambient lane instead of a stale load lane", async () => {
+    let currentLane: "sync" | "transition" = "transition";
+    const scheduled: Array<{ owner: object; lane: "sync" | "transition" }> = [];
+    let watchContext: DataResourceWatchContext<string> | undefined;
+    const resource = dataResource<[], string>({
+      key: () => ["watch-fail-lane"],
+      load: () => "initial",
+      watch: (context) => {
+        watchContext = context;
+      },
+    });
+    const store = createRendererDataStore<object, "sync" | "transition">({
+      getLane: () => currentLane,
+      schedule: (owner, lane) => {
+        scheduled.push({ owner, lane });
+      },
+      watchSources: true,
+    });
+    const owner = {};
+    const reads: FigDataReads = new Map();
+    try {
+      expect(store.readData(resource, [], reads)).toBe("initial");
+      store.commitDataDependencies(owner, null, reads);
+      await flushMicrotasks();
+      expect(watchContext).toBeDefined();
+
+      currentLane = "sync";
+      scheduled.length = 0;
+      watchContext!.fail(new Error("push failure"));
+      expect(scheduled).toEqual([{ owner, lane: "sync" }]);
+    } finally {
+      store.dispose();
+    }
+  });
+});

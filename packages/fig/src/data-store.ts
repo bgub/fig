@@ -21,8 +21,8 @@ import {
   type FigDataStoreFactory,
   type FigDataStoreHandle,
   type FigDataStoreOptions,
-  isAttributableError,
   isMissingCapability,
+  isObjectLike,
   markDataResourceError,
   resolveCurrentDataStore,
   withDataStore,
@@ -190,7 +190,7 @@ export function normalizeDataResourceKey(key: DataResourceKey): string {
       "Data resource keys must be arrays starting with a string.",
     );
   }
-  return encodeValue(key);
+  return encodeKeyValue(key, "key");
 }
 
 /** Creates renderer data store. */
@@ -610,6 +610,9 @@ export function createRendererDataStore<Owner extends object, Lane>(
         if (until === undefined) {
           await settled;
         } else {
+          // `startLoad` can synchronously abort `until` (via abort listeners,
+          // onEntryChange, load(), or isThenable) before our listener attaches.
+          if ((until as AbortSignal).aborted) throw until.reason;
           await new Promise<void>((resolve, reject) => {
             const abort = () => reject(until.reason);
             until.addEventListener("abort", abort, { once: true });
@@ -987,7 +990,9 @@ export function createRendererDataStore<Owner extends object, Lane>(
                 entry,
                 disposed
                   ? "store-disposed"
-                  : (controller.signal.reason as WatchAbortReason),
+                  : controller.signal.reason === "released"
+                    ? "released"
+                    : "evicted",
               ),
             ),
       invalidate: () => {
@@ -1130,7 +1135,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
       attributeError: (error) => {
         if (disposed || controller.signal.aborted) return;
         markDataResourceError(error, entry.key);
-        if (isAttributableError(error)) {
+        if (isObjectLike(error)) {
           if (valueErrors === null) {
             valueErrors = new WeakSet();
             if (entry.valueController === controller) {
@@ -1208,8 +1213,8 @@ export function createRendererDataStore<Owner extends object, Lane>(
   }
 
   function retainPreload(entry: Entry<Owner>): void {
-    clearTimer(entry, true);
     if (disposed || !Number.isFinite(preloadRetentionMs)) return;
+    clearTimer(entry, true);
     entry.isPreloadTimer = true;
     entry.timer = scheduleStoreTimer(
       () => {
@@ -1264,7 +1269,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
     entry.refreshError = UNSET;
     let retiredController: AbortController | null = null;
     if (
-      isAttributableError(attributedError) &&
+      isObjectLike(attributedError) &&
       entry.valueErrors?.has(attributedError) === true
     ) {
       retiredController = entry.valueController;
@@ -1485,7 +1490,7 @@ function fingerprintFor<TArgs extends unknown[], TValue>(
   args: TArgs,
 ): string | null {
   if (resource.debugArgs !== undefined) {
-    return encodeValue(resource.debugArgs(...args));
+    return encodeKeyValue(resource.debugArgs(...args), "debugArgs");
   }
   try {
     return encodeValue(args);
@@ -1522,6 +1527,52 @@ function warn(message: string): void {
   if (typeof console !== "undefined") console.warn(message);
 }
 
+function encodeKeyValue(value: unknown, root: string): string {
+  if (__DEV__) {
+    try {
+      return encodeValue(value);
+    } catch (error) {
+      const path = findInvalidKeyPath(value, root);
+      if (path !== null && error instanceof Error) {
+        throw new Error(`${error.message.slice(0, -1)} at ${path}.`);
+      }
+      throw error;
+    }
+  }
+  return encodeValue(value);
+}
+
+function findInvalidKeyPath(value: unknown, path: string): string | null {
+  if (value === null) return null;
+
+  switch (typeof value) {
+    case "string":
+    case "boolean":
+      return null;
+    case "number":
+      return Number.isFinite(value) ? null : path;
+    case "object": {
+      if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i += 1) {
+          const invalid = findInvalidKeyPath(value[i], `${path}[${i}]`);
+          if (invalid !== null) return invalid;
+        }
+        return null;
+      }
+      const prototype = Object.getPrototypeOf(value);
+      if (prototype !== Object.prototype && prototype !== null) return path;
+      const record = value as Record<string, unknown>;
+      for (const key of Object.keys(record).sort()) {
+        const invalid = findInvalidKeyPath(record[key], `${path}.${key}`);
+        if (invalid !== null) return invalid;
+      }
+      return null;
+    }
+    default:
+      return path;
+  }
+}
+
 function encodeValue(value: unknown): string {
   if (value === null) return "null";
 
@@ -1534,7 +1585,7 @@ function encodeValue(value: unknown): string {
       if (!Number.isFinite(value)) {
         throw new Error("Invalid number in data resource key.");
       }
-      return String(value === 0 ? 0 : value);
+      return String(value);
     case "object": {
       if (Array.isArray(value)) {
         let out = "[";

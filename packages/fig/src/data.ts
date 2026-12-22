@@ -271,10 +271,7 @@ export interface DataStoreControllerState {
 export function isDataStoreController(
   value: unknown,
 ): value is FigDataStoreController {
-  return (
-    isAttributableError(value) &&
-    Object.hasOwn(value, DataStoreControllerSymbol)
-  );
+  return isObjectLike(value) && Object.hasOwn(value, DataStoreControllerSymbol);
 }
 
 /** Attach data store. */
@@ -411,7 +408,7 @@ export function markDataResourceError(
   // registry is GC-safe and cannot cross-attribute. Primitive rejection values
   // would collide by value and accumulate forever in a plain Map, so a thrown
   // primitive simply carries no resource-key metadata.
-  if (!isAttributableError(error)) return;
+  if (!isObjectLike(error)) return;
 
   let keys = objectDataErrors.get(error);
   if (keys === undefined) {
@@ -428,7 +425,7 @@ export function markDataResourceError(
 export function dataResourceKeysForError(
   error: unknown,
 ): DataResourceKey[] | undefined {
-  if (!isAttributableError(error)) return undefined;
+  if (!isObjectLike(error)) return undefined;
 
   const keys = objectDataErrors.get(error);
   return keys === undefined ? undefined : [...keys];
@@ -441,10 +438,9 @@ function sameDataResourceKey(a: DataResourceKey, b: DataResourceKey): boolean {
   );
 }
 
-// The single rule for which errors can carry attribution: identity-keyed
-// (WeakMap/WeakSet) registries require object errors. Shared with the store's
-// per-generation value-error sets so the two can never disagree.
-export function isAttributableError(value: unknown): value is object {
+// Identity-keyed registries (WeakMap/WeakSet) and symbol checks accept objects
+// and functions, excluding null and primitives.
+export function isObjectLike(value: unknown): value is object {
   return (
     (typeof value === "object" || typeof value === "function") && value !== null
   );
