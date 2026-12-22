@@ -108,8 +108,8 @@ type WatchAbortReason = AbortReason | "released";
 
 // A transfer form a server stream promised to send later.
 interface AwaitedForm {
-  // Invalidated before it arrived: the streamed form is dropped, and new loads
-  // run without waiting for it.
+  // The key was invalidated or got a value first, so the form is out of date:
+  // drop it on arrival, and do not make new loads wait for it.
   discarded: boolean;
   // Resumes the parked load waiting for the form (null if none yet). Returns
   // false when that load is no longer current.
@@ -367,14 +367,16 @@ export function createRendererDataStore<Owner extends object, Lane>(
     const awaited = awaitedForms.get(storeKey);
     const resume = awaited?.resume;
     if (awaited !== undefined) {
-      const drop = awaited.discarded && !replaceValues;
       awaited.resume = null;
-      // An explicit hydrate supplies its own form; the discarded one may still
-      // arrive after it.
-      if (drop || !awaited.discarded) awaitedForms.delete(storeKey);
-      if (drop) {
-        resume?.(UNSET);
-        return;
+      if (replaceValues) {
+        // An explicit hydrate supersedes the streamed form, which may still come.
+        awaited.discarded = true;
+      } else {
+        awaitedForms.delete(storeKey);
+        if (awaited.discarded) {
+          resume?.(UNSET);
+          return;
+        }
       }
     }
 
@@ -405,16 +407,12 @@ export function createRendererDataStore<Owner extends object, Lane>(
     if (disposed) return;
     for (const key of keys) {
       const canonical = normalizeDataResourceKey(key);
+      if (awaitedForms.has(canonical)) continue;
       const entry = entryMap.get(canonical);
-      if (
-        entry !== undefined &&
-        (entryHasValue(entry) || entry.pending !== null)
-      ) {
-        continue;
-      }
-      if (!awaitedForms.has(canonical)) {
-        awaitedForms.set(canonical, { discarded: false, resume: null });
-      }
+      awaitedForms.set(canonical, {
+        discarded: entry !== undefined && entryHasValue(entry),
+        resume: null,
+      });
     }
   }
 
@@ -504,7 +502,9 @@ export function createRendererDataStore<Owner extends object, Lane>(
     if (disposed) return;
     const entry = entryFor(resource, args, false);
     if (entry !== null) invalidateEntry(entry);
-    else discardAwaitedForm(normalizeDataResourceKey(resource.key(...args)));
+    else if (awaitedForms.size > 0) {
+      discardAwaitedForm(normalizeDataResourceKey(resource.key(...args)));
+    }
   }
 
   function invalidateDataError(error: unknown): boolean {
@@ -821,9 +821,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
     load: PendingLoad<TValue> | null = null,
   ): void {
     clearTimer(entry);
-    if (awaitedForms.get(entry.canonicalKey)?.discarded === false) {
-      awaitedForms.delete(entry.canonicalKey);
-    }
+    discardAwaitedForm(entry.canonicalKey);
     const prevLoad = entry.valueLoad;
     const prevPending = entry.pending;
     entry.valueLoad = load as PendingLoad<unknown> | null;
@@ -1056,7 +1054,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
       return Promise.resolve(unsupportedRefreshResult<TValue>(entry));
     }
 
-    // An awaited key has no value (settling clears it) and no other pending load
+    // A key whose form is still wanted has no value and no other pending load
     // (every caller joins one instead of starting over).
     const awaited = awaitedForms.get(entry.canonicalKey);
     if (awaited?.discarded === false) {

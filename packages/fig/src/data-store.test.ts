@@ -2138,6 +2138,116 @@ describe("transferred values", () => {
       },
     );
 
+    it.each(["parked", "unread"] as const)(
+      "drops a form superseded by an explicit hydrate of a %s key",
+      async (state) => {
+        let resolve!: (value: string) => void;
+        const live = new Promise<string>((settle) => {
+          resolve = settle;
+        });
+        const { forms, resource, store } = setup(() => live);
+        if (state === "parked") store.preloadData(resource);
+        store.hydrate([{ key, value: "explicit" }]);
+        store.invalidateData(resource);
+        const ensured = store.ensureData(resource);
+        store.hydrateMissing([{ key, value: "old" }]);
+        resolve("live");
+        await ensured;
+        expect(forms).not.toContain("old");
+        await vi.waitFor(() =>
+          expect(store.snapshot()).toEqual([{ key, value: "live" }]),
+        );
+        store.dispose();
+      },
+    );
+
+    it("does not let the form replace a load of an explicitly hydrated one", async () => {
+      let resolve!: (value: string) => void;
+      const building = new Promise<string>((settle) => {
+        resolve = settle;
+      });
+      const forms: unknown[] = [];
+      const resource = dataResource<[], string, string>({
+        key: () => key,
+        load: ({ transferred }) => {
+          forms.push(transferred);
+          return building;
+        },
+        transfer: (value) => value,
+      });
+      const { store } = setup();
+      const ensured = store.ensureData(resource);
+      store.hydrate([{ key, value: "explicit" }]);
+      store.hydrateMissing([{ key, value: "old" }]);
+      resolve("built");
+      await expect(ensured).resolves.toBe("built");
+      expect(forms).toEqual(["explicit"]);
+      store.dispose();
+    });
+
+    it.each(["before", "after"] as const)(
+      "drops the form of an evicted value settled %s its marker",
+      async (order) => {
+        vi.useFakeTimers();
+        const forms: unknown[] = [];
+        const resource = dataResource<[], string, string>({
+          inactiveRetentionMs: 100,
+          key: () => key,
+          load: ({ transferred }) => {
+            forms.push(transferred);
+            return transferred ?? "fresh";
+          },
+          transfer: (value) => value,
+        });
+        const store = createRendererDataStore<object, null>({
+          getLane: () => null,
+          schedule: () => undefined,
+        });
+        try {
+          if (order === "after") store.awaitTransferForms([key]);
+          store.hydrate([{ key, value: "explicit" }]);
+          void store.refreshData(resource);
+          if (order === "before") store.awaitTransferForms([key]);
+          vi.advanceTimersByTime(100);
+          expect(store.inspectDataEntries()).toEqual([]);
+          store.hydrateMissing([{ key, value: "old" }]);
+          await expect(store.ensureData(resource)).resolves.toBe("fresh");
+          expect(forms).toEqual(["explicit", undefined]);
+        } finally {
+          store.dispose();
+          vi.useRealTimers();
+        }
+      },
+    );
+
+    it("drops a form whose marker arrived during an invalidated load", async () => {
+      let resolve!: (value: string) => void;
+      const live = new Promise<string>((settle) => {
+        resolve = settle;
+      });
+      const forms: unknown[] = [];
+      const resource = dataResource<[], string, string>({
+        key: () => key,
+        load: ({ transferred }) => {
+          forms.push(transferred);
+          return transferred ?? live;
+        },
+        transfer: (value) => value,
+      });
+      const store = createRendererDataStore<object, null>({
+        getLane: () => null,
+        schedule: () => undefined,
+      });
+      const ensured = store.ensureData(resource);
+      store.awaitTransferForms([key]);
+      store.invalidateData(resource);
+      store.hydrateMissing([{ key, value: "old" }]);
+      resolve("live");
+      await expect(ensured).resolves.toBe("live");
+      expect(forms).not.toContain("old");
+      store.dispose();
+    });
+
     it("runs an invalidated parked load when the stream ends", async () => {
       const { resource, store } = setup();
       const parked = store.refreshData(resource);
