@@ -10,6 +10,7 @@ import {
 } from "@bgub/fig";
 import { renderToHtml } from "@bgub/fig-server";
 import { afterEach, expect, it, vi } from "vitest";
+import { IdleLane, runWithPriority } from "../../fig-reconciler/src/lanes.ts";
 import * as scheduler from "../../fig-reconciler/src/scheduler.ts";
 import { createRoot, type FigRoot, flushSync, hydrateRoot } from "./index.ts";
 import {
@@ -452,3 +453,72 @@ it("does not spin deferred work while hydration is suspended", async () => {
   expect(container.childNodes).toEqual([span]);
   expect(container.textContent).toBe("ready");
 });
+
+it.each(["default", "idle", "transition"] as const)(
+  "isolates a same-lane batch arriving during a yielded %s render instead of committing a torn frame",
+  async (mode) => {
+    const setters: StateSetter<number>[] = [];
+    const frames: string[] = [];
+    let firstRendered = false;
+
+    function Counter({ id }: { id: number }) {
+      const [count, set] = useState(0);
+      setters[id] = set;
+      if (id === 0 && count === 1) firstRendered = true;
+      useBeforePaint(() => {
+        if (id === 1) frames.push(container.textContent);
+      });
+      return createElement("span", null, count);
+    }
+
+    const container = new FakeElement("root");
+    const root = createRoot(container as unknown as Element);
+    roots.push(root);
+    flushSync(() =>
+      root.render([
+        createElement(Counter, { key: "a", id: 0 }),
+        createElement(Counter, { key: "b", id: 1 }),
+      ]),
+    );
+    frames.length = 0;
+
+    const bump = () => {
+      for (const set of setters) set((n) => n + 1);
+    };
+    const gate = deferred<void>();
+    let interleaved = false;
+    const shouldYield = scheduler.shouldYieldToHost;
+    vi.spyOn(scheduler, "shouldYieldToHost").mockImplementation(() => {
+      if (firstRendered && !interleaved) {
+        interleaved = true;
+        scheduler.requestPaint();
+        queueMicrotask(() => {
+          if (mode === "default") bump();
+          else if (mode === "idle") runWithPriority(IdleLane, bump);
+          else gate.resolve();
+        });
+        return true;
+      }
+      return shouldYield();
+    });
+
+    if (mode === "default") bump();
+    else if (mode === "idle") runWithPriority(IdleLane, bump);
+    else {
+      // Async transition schedules a second update on the same transition lane
+      // after awaiting while the first slice is yielded.
+      void transition(async () => {
+        bump();
+        await gate.promise;
+        bump();
+      });
+    }
+
+    await waitForHostTurns(20);
+    expect(interleaved).toBe(true);
+    expect(container.textContent).toBe("22");
+    for (const frame of frames) {
+      expect(frame[0]).toBe(frame[1]);
+    }
+  },
+);
