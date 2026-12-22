@@ -168,6 +168,7 @@ export function attachHydration(): void {
     commitHydratedSuspenseBoundary: (
       boundary: Parameters<typeof removeSuspenseBoundaryRange>[0],
     ) => {
+      (boundary.start as RetriableSuspenseMarker).__figRetry = undefined;
       if (boundary.status === "completed" && !boundary.forceClientRender) {
         removeNode(boundary.start);
         removeNode(boundary.end);
@@ -179,6 +180,7 @@ export function attachHydration(): void {
     removeDehydratedSuspenseBoundary: (
       boundary: Parameters<typeof removeSuspenseBoundaryRange>[0],
     ) => {
+      (boundary.start as RetriableSuspenseMarker).__figRetry = undefined;
       // The replay pass drops queued events whose targets left the tree with
       // the boundary.
       removeSuspenseBoundaryRange(boundary);

@@ -14,7 +14,7 @@ A pending boundary looks like this:
 <!--/fig:suspense-->
 ```
 
-The start comment records the boundary state. The template marks the insertion point and may carry `data-dgst` and `data-msg` for a client-rendered boundary.
+The start comment records the boundary state. The template marks the insertion point and may carry `data-dgst` and `data-msg` for a client-rendered boundary. Directly inside `<table>`, Fig precedes boundary markers and partial-segment placeholders with `</tbody></colgroup>` so implicit containers opened by bare `<tr>` or `<col>` children cannot swallow the markers or placeholders (the HTML parser ignores those end tags when no such container is open).
 
 If the content finishes before its parent flushes, Fig writes it inline and needs no staging machinery:
 
@@ -26,7 +26,7 @@ Prerendered boundaries use this completed-inline form unless they fail or are le
 
 ## Staged Segments
 
-Content that finishes after its slot has flushed arrives in a hidden `<div id="s-N">`. An inline operation moves the staged nodes into place. The runtime is written lazily once per document, uses the render's `identifierPrefix`, and carries the configured CSP nonce.
+Content that finishes after its slot has flushed arrives in a hidden staging container matching the slot's WHATWG HTML parser insertion context: `<div hidden id="s-N">` for ordinary HTML, `<table hidden id="s-N">` for `<table>`, `<table hidden><tbody|tr|colgroup id="s-N">` for table sections/rows/colgroups, `<svg aria-hidden="true" style="display:none" id="s-N">` for SVG, `<math aria-hidden="true" style="display:none" id="s-N">` for MathML, and `<math aria-hidden="true" style="display:none"><mtext id="s-N">` for MathML text integration points (`<mi>`, `<mo>`, `<mn>`, `<ms>`, `<mtext>`). SVG HTML integration points (`<foreignObject>`, `<desc>`, `<title>`) and HTML-encoded `<annotation-xml>` return to HTML staging. An inline operation moves the staged nodes into place and removes the staging container (including its outer `<table hidden>` or `<math>` wrapper). If the target boundary or partial placeholder has already been removed from the document before the operation runs (or while waiting on a view transition), the operation removes the orphaned staging container and skips view transitions, metadata updates, and retries. The runtime is written lazily once per document, uses the render's `identifierPrefix`, and carries the configured CSP nonce.
 
 The operations are:
 

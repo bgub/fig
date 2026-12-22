@@ -68,6 +68,11 @@ import {
   imagePreloadFromHostProps,
   suppressesImagePreloads,
 } from "./image-preloads.ts";
+import {
+  childInsertionContext,
+  hostNamespaceFor,
+  type InsertionContext,
+} from "./insertion-context.ts";
 import { activityId, earlyEventCaptureMarkup } from "./protocol.ts";
 import {
   createPreloadHeaderEntries,
@@ -197,9 +202,10 @@ interface RenderFrame {
   // Suspended segments stream into staging nodes but are moved into place on
   // the client, so their spawn-point ancestors stay authoritative.
   hostAncestors: readonly string[];
-  // Namespace inherited by the next host element. Unlike dev-only nesting
-  // ancestry this is runtime semantics: asset lowering applies only to HTML.
-  hostNamespace: HostNamespace;
+  // WHATWG HTML parser context inherited by the next host element. Unlike
+  // dev-only nesting ancestry this is runtime semantics: asset lowering applies
+  // only to HTML, and streamed segments stage inside matching parser wrappers.
+  insertionContext: InsertionContext;
   rawText: string | null;
   // True inside HTML <picture> and <noscript>, where an <img> does not name a
   // standalone preload candidate.
@@ -237,6 +243,7 @@ export interface Segment {
   dataKeys: Set<string> | null;
   id: number | null;
   index: number;
+  insertionContext: InsertionContext;
   // True when the trailing edge of everything written so far — including the
   // inherited parent position for spawned segments — is document text. The
   // next text write must lead with TEXT_SEPARATOR so the browser's parser
@@ -280,7 +287,6 @@ type BoundaryStatus =
   | "completed"
   | "pending";
 type SegmentStatus = "pending" | "rendering" | "completed" | "flushed";
-type HostNamespace = "html" | "mathml" | "svg";
 
 interface ServerViewTransitionContext {
   className: string | null;
@@ -395,7 +401,7 @@ export function createServerRenderRequest(
     fallbackTasks: null,
     hiddenActivityId: null,
     hostAncestors: [],
-    hostNamespace: "html",
+    insertionContext: "html",
     rawText: null,
     imagePreloadsSuppressed: false,
     idPath: [],
@@ -511,7 +517,7 @@ function forkFrame(
     fallbackTasks,
     hiddenActivityId: frame.hiddenActivityId,
     hostAncestors: frame.hostAncestors,
-    hostNamespace: frame.hostNamespace,
+    insertionContext: frame.insertionContext,
     rawText: null,
     imagePreloadsSuppressed: frame.imagePreloadsSuppressed,
     idPath: [...frame.idPath],
@@ -536,6 +542,7 @@ function forkFrame(
 function createSegment(
   index: number,
   boundary: SuspenseBoundary | null = null,
+  insertionContext: InsertionContext = "html",
 ): Segment {
   return {
     boundary,
@@ -544,6 +551,7 @@ function createSegment(
     dataKeys: null,
     id: null,
     index,
+    insertionContext,
     lastPushedText: false,
     parentFlushed: false,
     assetResources: [],
@@ -640,7 +648,11 @@ function renderNode(node: NormalizedChild | number, frame: RenderFrame): void {
     if (frame.request.documentHasHead === false) {
       if (text.trim() !== "") throw invalidDocumentShellError();
     }
-    if (__DEV__ && frame.hostNamespace === "html") {
+    if (
+      __DEV__ &&
+      frame.insertionContext !== "svg" &&
+      frame.insertionContext !== "math"
+    ) {
       validateTextNesting(text, frame.hostAncestors);
     }
     if (frame.treeParent !== null) {
@@ -991,9 +1003,13 @@ function renderAutomaticImagePreload(
 
 function renderSuspense(props: Props, frame: RenderFrame): void {
   consumePendingLeadingNewline(frame);
-  const contentSegment = createSegment(0);
+  const contentSegment = createSegment(0, null, frame.insertionContext);
   const parentSegment = frame.segment;
-  const boundarySegment = createSegment(parentSegment.chunks.length);
+  const boundarySegment = createSegment(
+    parentSegment.chunks.length,
+    null,
+    frame.insertionContext,
+  );
   const boundary: SuspenseBoundary = {
     activityId: frame.hiddenActivityId,
     completedSegments: [],
@@ -1129,12 +1145,7 @@ function renderHostElement(
   frame: RenderFrame,
 ): void {
   const normalizedType = type.toLowerCase();
-  const namespace =
-    normalizedType === "svg"
-      ? "svg"
-      : normalizedType === "math"
-        ? "mathml"
-        : frame.hostNamespace;
+  const namespace = hostNamespaceFor(normalizedType, frame.insertionContext);
   if (namespace === "html" && renderHostAsset(normalizedType, props, frame)) {
     return;
   }
@@ -1240,17 +1251,18 @@ function renderHostElement(
   const previousSelectProps = frame.selectProps;
   if (namespace === "html" && type === "select") frame.selectProps = props;
   const previousHostAncestors = frame.hostAncestors;
-  const previousHostNamespace = frame.hostNamespace;
+  const previousInsertionContext = frame.insertionContext;
   const previousImagePreloadsSuppressed = frame.imagePreloadsSuppressed;
   const previousViewTransition = frame.viewTransition;
   if (viewTransition !== null) frame.viewTransition = null;
   if (__DEV__) {
     frame.hostAncestors = [type, ...previousHostAncestors];
   }
-  frame.hostNamespace =
-    namespace === "svg" && normalizedType === "foreignobject"
-      ? "html"
-      : namespace;
+  frame.insertionContext = childInsertionContext(
+    normalizedType,
+    props,
+    previousInsertionContext,
+  );
   frame.imagePreloadsSuppressed =
     previousImagePreloadsSuppressed ||
     (namespace === "html" && suppressesImagePreloads(type));
@@ -1265,7 +1277,7 @@ function renderHostElement(
   } finally {
     frame.selectProps = previousSelectProps;
     frame.hostAncestors = previousHostAncestors;
-    frame.hostNamespace = previousHostNamespace;
+    frame.insertionContext = previousInsertionContext;
     frame.imagePreloadsSuppressed = previousImagePreloadsSuppressed;
     frame.viewTransition = previousViewTransition;
     frame.pendingLeadingNewline = previousPendingLeadingNewline;
@@ -1333,7 +1345,11 @@ function spawnSuspendedTask(
   // text-embedded (so completeSegmentText appends a trailing separator when
   // it ends in text). The parent's cursor resets — the seam is now owned by
   // the spawned segment.
-  const segment = createSegment(frame.segment.chunks.length);
+  const segment = createSegment(
+    frame.segment.chunks.length,
+    null,
+    frame.insertionContext,
+  );
   segment.lastPushedText = frame.segment.lastPushedText;
   segment.textEmbedded = true;
   frame.segment.lastPushedText = false;
