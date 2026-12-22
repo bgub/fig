@@ -783,6 +783,8 @@ interface ActivityState<Instance> {
   // fallback so idle retries don't spin; remember parked offscreen work so the
   // next reveal merges OffscreenLane without promoting skipped transitions.
   parkedOffscreen: boolean;
+  // The render attempt whose commit last hid this Suspense primary.
+  hiddenByAttempt?: number;
 }
 
 type BoundaryState<Container, Instance, TextInstance> =
@@ -967,12 +969,12 @@ interface FiberRoot<Container, Instance, TextInstance>
   // Hidden Suspense primary updates (interleaved === undefined) and hidden
   // Activity lane markers (interleaved is boolean).
   hiddenUpdates: HiddenUpdate[];
-  // Identifies the current render attempt, and the lanes updated during it.
+  // Identifies the current render attempt.
   attemptId: number;
-  interleavedLanes: Lanes;
-  // Hidden-Activity updates dispatched during the attempt. Their lane depends
-  // on whether that attempt commits a reveal, so marking waits for its outcome.
-  hiddenInterleaved: {
+  // Updates dispatched during that attempt. Marking their fibers waits for its
+  // outcome: the attempt must neither re-render them nor owe their lanes, and a
+  // committed reveal changes the lane of updates in a hidden Activity.
+  interleaved: {
     fiber: Fiber<Container, Instance, TextInstance>;
     queue: HookQueue<unknown>;
     update: HookUpdate<unknown>;
@@ -1296,8 +1298,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       hiddenStates: new Set(),
       hiddenUpdates: [],
       attemptId: 0,
-      interleavedLanes: NoLanes,
-      hiddenInterleaved: [],
+      interleaved: [],
       hydrationScope: null,
       hydrationParent: null,
       hydratingRawText: null,
@@ -1911,41 +1912,57 @@ export function createRenderer<Container, Instance, TextInstance>(
     markRootEntangled(root, queue.transitionLanes);
   }
 
-  function flushHiddenInterleaved(root: R): void {
-    const entries = root.hiddenInterleaved;
-    if (entries.length === 0) return;
-    root.hiddenInterleaved = [];
+  function flushInterleaved(root: R): Lanes {
+    const entries = root.interleaved;
+    if (entries.length === 0) return NoLanes;
+    root.interleaved = [];
+    let flushedLanes = NoLanes;
     for (const { fiber, queue, update } of entries) {
-      const hidden = hiddenAncestor(fiber);
       const marker = update.hiddenUpdate;
-      if (marker && marker.lane !== NoLane && hidden?.type == null) {
-        // The attempt revealed this Activity: restore the requested lane.
-        // Completion re-adds OffscreenLane from the tree if work remains.
-        root.pendingLanes &= ~OffscreenLane;
-        update.lane = marker.lane;
-        update.hiddenUpdate = undefined;
-        marker.lane = NoLane;
-        if (hidden !== null) root.hiddenUpdates.push(update);
-        markRootPending(root, update.lane);
-        if (isSyncLane(update.lane)) needsPostCommitSyncFlush = true;
-        entangleQueueTransition(root, queue, update.lane);
+      flushedLanes |= update.lane | (marker?.lane ?? NoLane);
+      // Deletion cuts the fiber's path to the root, which is not a reveal.
+      if (
+        rootOfOrNull(fiber) === null &&
+        (fiber.alternate === null || rootOfOrNull(fiber.alternate) === null)
+      ) {
+        continue;
       }
-      markLanes(fiber, update.lane);
-      for (const start of [fiber.return, fiber.alternate?.return ?? null]) {
-        for (let parent = start; parent !== null; parent = parent.return) {
-          const state = fiberActivityState(parent);
-          if (
-            update.lane === OffscreenLane &&
-            parent.type === null &&
-            state?.hidden
-          ) {
-            // A hidden Suspense primary parks this until its own reveal.
-            state.parkedOffscreen = true;
-            break;
-          }
-          markChildLanes(parent, update.lane);
+      if (marker !== undefined && marker.lane !== NoLane) {
+        const hidden = hiddenAncestor(fiber);
+        if (hidden === null || hidden.type === null) {
+          // The attempt revealed this Activity: restore the requested lane.
+          // Completion re-adds OffscreenLane from the tree if work remains.
+          root.pendingLanes &= ~OffscreenLane;
+          update.lane = marker.lane;
+          update.hiddenUpdate = undefined;
+          marker.lane = NoLane;
+          if (hidden !== null) root.hiddenUpdates.push(update);
+          markRootPending(root, update.lane);
+          if (isSyncLane(update.lane)) needsPostCommitSyncFlush = true;
+          entangleQueueTransition(root, queue, update.lane);
         }
       }
+      markInterleaved(root, fiber, update.lane);
+      if (fiber.alternate !== null) {
+        markInterleaved(root, fiber.alternate, update.lane);
+      }
+    }
+    return flushedLanes;
+  }
+
+  function markInterleaved(root: R, fiber: F, lane: Lane): void {
+    for (let parent = fiber.return; parent !== null; parent = parent.return) {
+      const state = fiberActivityState(parent);
+      if (state?.hiddenByAttempt === root.attemptId) {
+        // This commit hid a Suspense primary: its forest keeps no lanes, and
+        // its boundary already has any that must retry.
+        if (lane === OffscreenLane) state.parkedOffscreen = true;
+        return;
+      }
+    }
+    fiber.lanes |= lane;
+    for (let parent = fiber.return; parent !== null; parent = parent.return) {
+      markChildLanes(parent, lane);
     }
   }
 
@@ -1957,9 +1974,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     root.flags &= ~RootDeferredAttemptFlag;
     clearRootCallback(root);
     rollback(root.attempt);
-    const flushedLanes = root.interleavedLanes;
-    flushHiddenInterleaved(root);
-    root.interleavedLanes = NoLanes;
+    const flushedLanes = flushInterleaved(root);
     // Keep shell hydration active across render restarts until first commit;
     // selective Suspense/Activity scopes belong only to the discarded attempt.
     if (root.hydrationScope !== null && root.hydrationScope.kind !== "shell") {
@@ -3516,10 +3531,9 @@ export function createRenderer<Container, Instance, TextInstance>(
     recordQueuedHook(root.attempt, hook, committed);
     if (pending !== null) {
       const start = hook.readThrough - queue.offset;
-      let end = pending.length;
       // Leave updates that arrived during this attempt for the next one.
-      while (end > start && pending[end - 1].attempt === root.attemptId)
-        owner.lanes |= pending[--end].lane;
+      let end = pending.length;
+      while (end > start && pending[end - 1].attempt === root.attemptId) end--;
       if (start < end) {
         const unread = pending.slice(start, end);
         hook.readThrough = queue.offset + end;
@@ -3616,17 +3630,14 @@ export function createRenderer<Container, Instance, TextInstance>(
       publishingRoot !== root
     ) {
       update.attempt = root.attemptId;
-      root.interleavedLanes |= lane | (update.hiddenUpdate?.lane ?? NoLane);
-      if (lane === OffscreenLane) {
-        root.hiddenInterleaved.push({
-          fiber,
-          queue: queue as HookQueue<unknown>,
-          update: update as HookUpdate<unknown>,
-        });
-        markRootPending(root, lane);
-        scheduleOrBatchRoot(root);
-        return;
-      }
+      root.interleaved.push({
+        fiber,
+        queue: queue as HookQueue<unknown>,
+        update: update as HookUpdate<unknown>,
+      });
+      markRootPending(root, lane);
+      scheduleOrBatchRoot(root);
+      return;
     }
     scheduleFiber(fiber, lane);
   }
@@ -4293,7 +4304,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         if (commitHasHidden) {
           visitVisibilityChanges(root, finishedWork.child, false);
         }
-        flushHiddenInterleaved(root);
+        flushInterleaved(root);
         if (__DEV__) assertPlacedHostCommitParity(finishedWork.child, false);
         // Root hydration recovery clears the old document before placement.
         // Wait until the replacement <head> exists before acquiring assets.
@@ -6271,6 +6282,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       const changed = (cursor.flags & VisibilityFlag) !== 0;
       if (prepare && changed && boundaryHidden && cursor.child !== null) {
         const state = cursor.boundaryState as ActivityState<Instance>;
+        if (cursor.type === null) state.hiddenByAttempt = root.attemptId;
         const suspenseState =
           cursor.type === null && cursor.return !== null
             ? fiberSuspenseState(cursor.return)
