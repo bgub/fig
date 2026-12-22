@@ -31,7 +31,7 @@ export function usePopupParts(
         "focusin",
         (event) => {
           if (
-            popup.getOpen() &&
+            popup.isOpen() &&
             !containsPopup(panel, event.target as Element, registry.anchor())
           )
             popup.requestOpen(false, event);

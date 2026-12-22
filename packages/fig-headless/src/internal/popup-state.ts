@@ -12,18 +12,29 @@ export function usePopupState(
   reconcile: () => void,
 ) {
   const state = useOpenState(options, reconcile);
-  const tracker = useMemo<{ sources: WeakSet<EventTarget>; native?: boolean }>(
-    () => ({ sources: new WeakSet() }),
-    [],
-  );
+  const tracker = useMemo<{
+    sources: WeakSet<EventTarget>;
+    committed: boolean;
+    native?: boolean;
+    intent?: boolean;
+  }>(() => ({ sources: new WeakSet(), committed: state.open }), []);
   useBeforeLayout(() => {
-    if (state.open === state.requested()) tracker.native = undefined;
+    tracker.committed = state.open;
+    if (state.open === state.requested() || tracker.native === state.open) {
+      tracker.native = undefined;
+      tracker.intent = undefined;
+    }
   });
   const getOpen = () => tracker.native ?? state.open;
+  const isOpen = () => tracker.intent ?? tracker.native ?? state.open;
   function requestOpen(next: boolean, event: Event | null, trigger?: Element) {
-    const accepted = state.requestOpen(next, event, trigger, tracker.native);
-    if (accepted && tracker.native !== undefined && tracker.native !== next)
-      tracker.native = next ? undefined : false;
+    const accepted = state.requestOpen(
+      next,
+      event,
+      trigger,
+      tracker.intent ?? tracker.native,
+    );
+    if (accepted && tracker.native !== undefined) tracker.intent = next;
     return accepted;
   }
   function nativeToggle(event: Event) {
@@ -38,13 +49,14 @@ export function usePopupState(
     if (next == null) return;
     // Before/after notifications describe one transition, not two requests.
     if (
-      next !== (tracker.native ?? state.requested()) &&
+      next !== (tracker.intent ?? tracker.native ?? state.requested()) &&
       !requestOpen(next, event)
     ) {
       event.preventDefault();
       return;
     }
-    tracker.native = next;
+    tracker.native = next === tracker.committed ? undefined : next;
+    tracker.intent = undefined;
   }
   return {
     ...state,
@@ -52,5 +64,6 @@ export function usePopupState(
     setOpen: (next: boolean) => requestOpen(next, null),
     nativeToggle,
     getOpen,
+    isOpen,
   };
 }
