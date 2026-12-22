@@ -6205,6 +6205,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       const changed = (cursor.flags & VisibilityFlag) !== 0;
       if (prepare && changed && boundaryHidden && cursor.child !== null) {
         const state = cursor.boundaryState as ActivityState<Instance>;
+        let retryLanes = NoLanes;
         // Bailouts can leave descendants outside the commit index. Retire
         // the whole forest before cleanup in this or any sibling boundary.
         walkFiberForest(cursor.child, (owner) => {
@@ -6218,10 +6219,23 @@ export function createRenderer<Container, Instance, TextInstance>(
             }
             owner.lanes = NoLanes;
             owner.childLanes = NoLanes;
-            trackHiddenHookUpdates(root, owner);
+            retryLanes |= trackHiddenHookUpdates(root, owner);
           }
           deactivateFiberHooks(owner, cursor.type === null);
         });
+        if (retryLanes !== NoLanes && cursor.return !== null) {
+          // Pending updates from other batches (such as an Idle/Transition
+          // update that arrived before fallback) must still retry this
+          // Suspense boundary when their batch commits on the visible tree.
+          cursor.return.lanes |= retryLanes;
+          for (
+            let parent = cursor.return.return;
+            parent !== null;
+            parent = parent.return
+          ) {
+            parent.childLanes |= retryLanes;
+          }
+        }
       }
       if (!prepare && changed) {
         const effectiveHidden = hidden || boundaryHidden;
@@ -6258,7 +6272,8 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
   }
 
-  function trackHiddenHookUpdates(root: R, owner: F): void {
+  function trackHiddenHookUpdates(root: R, owner: F): Lanes {
+    let retryLanes = NoLanes;
     for (const hook of owner.memoizedState) {
       if (
         hook.kind !== StateHook &&
@@ -6268,16 +6283,18 @@ export function createRenderer<Container, Instance, TextInstance>(
         continue;
       }
       const queued = hook as QueuedHook;
-      trackHiddenUpdates(root, queued.baseQueue);
-      trackHiddenUpdates(root, queued.queue.pending);
+      retryLanes |= trackHiddenUpdates(root, queued.baseQueue);
+      retryLanes |= trackHiddenUpdates(root, queued.queue.pending);
     }
+    return retryLanes;
   }
 
   function trackHiddenUpdates(
     root: R,
     updates: readonly HookUpdate<unknown>[] | null,
-  ): void {
-    if (updates === null) return;
+  ): Lanes {
+    if (updates === null) return NoLanes;
+    let retryLanes = NoLanes;
     for (const update of updates) {
       if (
         update.lane !== NoLane &&
@@ -6286,7 +6303,18 @@ export function createRenderer<Container, Instance, TextInstance>(
       ) {
         root.hiddenUpdates.push(update);
       }
+      const lane = update.hiddenUpdate?.lane || update.lane;
+      if (
+        lane !== NoLane &&
+        lane !== OffscreenLane &&
+        (update.hiddenUpdate?.interleaved ||
+          !includesSomeLane(root.renderLanes, lane)) &&
+        includesSomeLane(root.pendingLanes, lane)
+      ) {
+        retryLanes |= lane;
+      }
     }
+    return retryLanes;
   }
 
   // A null mode scans newly assembled content for nested hidden boundaries.

@@ -243,10 +243,10 @@ for (const revealMode of ["default", "idle"] as const) {
     const seen: string[] = [];
     const { container, root } = mount();
 
-    function Counter({ id, gateAt }: { id: number; gateAt?: number }) {
+    function Counter({ id, gateMax }: { id: number; gateMax?: number }) {
       const [n, setN] = useState(0);
       setters[id] = setN;
-      if (gateAt !== undefined && n === gateAt) {
+      if (gateMax !== undefined && n >= 1 && n <= gateMax) {
         readPromise(getText(`gate:${id}:${n}`).promise);
       }
       useBeforePaint(() => {
@@ -261,7 +261,7 @@ for (const revealMode of ["default", "idle"] as const) {
         h(
           Suspense,
           { key: "s", fallback: h("span", null, "F") },
-          h(Counter, { key: "inner", id: 1, gateAt: 1 }),
+          h(Counter, { key: "inner", id: 1, gateMax: 2 }),
         ),
       ]),
     );
@@ -277,13 +277,13 @@ for (const revealMode of ["default", "idle"] as const) {
 
     // 2. Default queues +1 on both counters; outer commits 1, inner suspends
     //    at 1 and hides behind the fallback. Then the transition commits outer=2
-    //    while inner's primary is hidden with cleared lanes.
+    //    while inner stays suspended at 2 behind the fallback.
     await act(() => {
       for (const set of setters) set((n) => n + 1);
     });
     expect(visible(container)).toBe("2F");
 
-    // 3. A third update advances both counters past the gated value and reveals
+    // 3. A third update advances both counters past the gated values and reveals
     //    inner. Inner must include the committed transition update (3,3), never (3,2).
     const step = () => {
       for (const set of setters) set((n) => n + 1);
@@ -299,6 +299,115 @@ for (const revealMode of ["default", "idle"] as const) {
     flushSync(() => root.unmount());
   });
 }
+
+it("retries a Suspense fallback when a pending hidden Activity batch resolves on an outer sibling", async () => {
+  for (const suspenseInsideActivity of [true, false]) {
+    textCache.clear();
+    let setOuter!: (n: number) => void;
+    let setStep!: (u: number | ((n: number) => number)) => void;
+    let setHidden!: (v: boolean) => void;
+    const { container, root } = mount();
+
+    function Outer() {
+      const [n, set] = useState(0);
+      setOuter = set;
+      return h(AsyncText, { text: `O${n}` });
+    }
+    function Child() {
+      const [step, set] = useState(0);
+      setStep = set;
+      return step === 1
+        ? h(AsyncText, { text: "Async1" })
+        : h(Text, { text: `S${step}` });
+    }
+    function App() {
+      const [hidden, set] = useState(false);
+      setHidden = set;
+      const body = suspenseInsideActivity
+        ? h(
+            Activity,
+            { mode: hidden ? "hidden" : "visible" },
+            h(Suspense, { fallback: h(Text, { text: "Loading" }) }, h(Child)),
+          )
+        : h(
+            Suspense,
+            { fallback: h(Text, { text: "Loading" }) },
+            h(Activity, { mode: hidden ? "hidden" : "visible" }, h(Child)),
+          );
+      return [h(Outer, { key: "o" }), h("div", { key: "b" }, body)];
+    }
+
+    await resolveText("O0");
+    await act(() => root.render(h(App)));
+    await act(() => setHidden(true));
+    expect(visible(container)).toBe("O0");
+
+    // Idle batch suspends Outer on O1 and queues +1 on hidden Child.
+    idle(() => {
+      setStep((n) => n + 1);
+      setOuter(1);
+    });
+    // Urgent reveal + +1 skips the pending Idle batch, hits step=1, and falls back.
+    flushSync(() => {
+      setStep((n) => n + 1);
+      setHidden(false);
+    });
+    expect(visible(container)).toBe("O0Loading");
+
+    // Resolving Outer's Idle batch retries Suspense so Child advances to S2 atomically.
+    await act(() => resolveText("O1"));
+    expect(visible(container)).toBe("O1S2");
+    flushSync(() => root.unmount());
+  }
+});
+
+it("retries a Suspense fallback when a pre-fallback Idle batch unblocks the primary", async () => {
+  let setOuter!: (n: number) => void;
+  let setStep!: (u: number | ((n: number) => number)) => void;
+  const { container, root } = mount();
+
+  function Outer() {
+    const [n, set] = useState(0);
+    setOuter = set;
+    return h(AsyncText, { text: `O${n}` });
+  }
+  function Child() {
+    const [step, set] = useState(0);
+    setStep = set;
+    return step === 1
+      ? h(AsyncText, { text: "Async1" })
+      : h(Text, { text: `S${step}` });
+  }
+
+  await resolveText("O0");
+  await act(() =>
+    root.render([
+      h(Outer, { key: "o" }),
+      h(
+        Suspense,
+        { key: "s", fallback: h(Text, { text: "Loading" }) },
+        h(Child),
+      ),
+    ]),
+  );
+  expect(visible(container)).toBe("O0S0");
+
+  // Pending Idle batch suspends on Outer and queues +1 on Child.
+  await act(() =>
+    idle(() => {
+      setOuter(1);
+      setStep((n) => n + 1);
+    }),
+  );
+  // Sync +1 skips the pending Idle batch, hits suspended S1, and shows fallback.
+  flushSync(() => setStep((n) => n + 1));
+  expect(visible(container)).toBe("O0Loading");
+
+  // Resolving Outer commits O1 and retries Suspense so Child advances to S2.
+  await act(() => resolveText("O1"));
+  expect(visible(container)).toBe("O1S2");
+  flushSync(() => root.unmount());
+});
 
 it("applies a pre-fallback transition update on the reveal commit without a stale frame", async () => {
   let setCount!: (fn: (n: number) => number) => void;
