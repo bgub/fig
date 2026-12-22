@@ -2326,7 +2326,7 @@ describe("reconciler", () => {
     const container = new TestElement("root");
 
     expect(() => hydrateRoot(container, createElement("span", null))).toThrow(
-      "Hydration is not supported by this renderer.",
+      "Hydration is not supported by this renderer: missing clearContainer.",
     );
   });
 
@@ -2341,7 +2341,46 @@ describe("reconciler", () => {
 
     expect(() =>
       flushSync(() => root.render(createElement("asset", null))),
-    ).toThrow("Hoisted assets are not supported by this renderer.");
+    ).toThrow(
+      "Hoisted assets are not supported by this renderer: missing commitHoistedInstance.",
+    );
+  });
+
+  it("throws a singleton support diagnostic when the group is incomplete", () => {
+    const { createRoot, flushSync } = createRenderer({
+      ...host,
+      resolveSingletonInstance: (type) => new TestElement(type),
+      acquireSingletonInstance: () => undefined,
+    });
+    const root = createRoot(new TestElement("root"));
+
+    expect(() =>
+      flushSync(() => root.render(createElement("body", null))),
+    ).toThrow(
+      "Host singletons are not supported by this renderer: missing releaseSingletonInstance.",
+    );
+  });
+
+  it("throws an Activity support diagnostic when a visibility method is missing", () => {
+    const { createRoot, flushSync } = createRenderer({
+      ...host,
+      hideInstance: undefined,
+    });
+    const root = createRoot(new TestElement("root"));
+
+    expect(() =>
+      flushSync(() =>
+        root.render(
+          createElement(
+            Activity,
+            { mode: "hidden" },
+            createElement("span", null),
+          ),
+        ),
+      ),
+    ).toThrow(
+      "Activity is not supported by this renderer: missing hideInstance.",
+    );
   });
 
   it("resolves hoisted placement only for new host fibers", () => {

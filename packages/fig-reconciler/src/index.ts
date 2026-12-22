@@ -1084,9 +1084,12 @@ export function createRenderer<Container, Instance, TextInstance>(
     TextInstance
   >;
   const activityHydrationHost = host as ActivityHydrationHostConfig;
-  let activityHostConfig: ActivityVisibilityHostConfig | null = null;
-  let validatedActivityHydration = false;
-  let validatedHoistedAssets = false;
+  const activityHost = host as ActivityVisibilityHostConfig;
+  const singletonHost = host as HostSingletonConfig<
+    Container,
+    Instance,
+    TextInstance
+  >;
   let commitMutationSource: F | null = null;
   let commitHasHidden = false;
   let publishingRoot: R | null = null;
@@ -1194,7 +1197,16 @@ export function createRenderer<Container, Instance, TextInstance>(
       );
     }
 
-    if (hydrating) requireHydrationHostConfig();
+    if (__DEV__ && hydrating) {
+      requireHost(
+        "Hydration is",
+        "getFirstHydratableChild",
+        "getNextHydratableSibling",
+        "canHydrateInstance",
+        "canHydrateTextInstance",
+        "clearContainer",
+      );
+    }
 
     const root = createFiberRoot(container, options);
     roots.set(container as object, root);
@@ -2078,6 +2090,13 @@ export function createRenderer<Container, Instance, TextInstance>(
         } else if (node.stateNode === null) {
           singleton =
             host.resolveSingletonInstance?.(type, hostParent(node)) ?? null;
+          if (__DEV__ && singleton !== null) {
+            requireHost(
+              "Host singletons are",
+              "acquireSingletonInstance",
+              "releaseSingletonInstance",
+            );
+          }
         }
       }
 
@@ -2505,42 +2524,19 @@ export function createRenderer<Container, Instance, TextInstance>(
     return null;
   }
 
-  // These are renderer contracts even in production. Keep a short capability
-  // error when development diagnostics are stripped.
-  function unsupported(feature: string): never {
-    throw new Error(feature + " is not supported by this renderer.");
-  }
-
-  function requireHydrationHostConfig(): void {
-    if (
-      host.getFirstHydratableChild === undefined ||
-      host.getNextHydratableSibling === undefined ||
-      host.canHydrateInstance === undefined ||
-      host.canHydrateTextInstance === undefined ||
-      host.clearContainer === undefined
-    ) {
-      unsupported("Hydration");
-    }
-  }
-
-  function requireSingletonHostConfig(): HostSingletonConfig<
-    Container,
-    Instance,
-    TextInstance
-  > {
-    if (
-      host.resolveSingletonInstance === undefined ||
-      host.acquireSingletonInstance === undefined ||
-      host.releaseSingletonInstance === undefined
-    ) {
-      if (__DEV__)
+  // Development-only check that a renderer implements every host method a
+  // feature needs. Production trusts the host config.
+  function requireHost(
+    feature: string,
+    ...methods: (keyof HostConfig<Container, Instance, TextInstance>)[]
+  ): void {
+    for (const method of methods) {
+      if (host[method] === undefined) {
         throw new Error(
-          "Host singleton support requires resolve, acquire, and release hooks.",
+          `${feature} not supported by this renderer: missing ${method}.`,
         );
-      unsupported("Host singleton");
+      }
     }
-
-    return host as HostSingletonConfig<Container, Instance, TextInstance>;
   }
 
   // The message and the recoverable-error fields derive from two facts: what
@@ -2654,7 +2650,14 @@ export function createRenderer<Container, Instance, TextInstance>(
     );
     if (instance === null) return false;
 
-    requireHoistedAssetHostConfig();
+    if (__DEV__) {
+      requireHost(
+        "Hoisted assets are",
+        "commitHoistedInstance",
+        "removeHoistedInstance",
+        "updateHoistedInstance",
+      );
+    }
     node.stateNode = instance;
     node.flags |= HoistedStaticFlag | OutOfBandStaticFlag;
     // The resource lives out-of-band, so leave the hydration cursor for the
@@ -2665,20 +2668,6 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function isHoistedFiber(node: F): boolean {
     return (node.flags & HoistedStaticFlag) !== 0;
-  }
-
-  function requireHoistedAssetHostConfig(): void {
-    if (validatedHoistedAssets) return;
-
-    if (
-      host.commitHoistedInstance === undefined ||
-      host.removeHoistedInstance === undefined ||
-      host.updateHoistedInstance === undefined
-    ) {
-      throw new Error("Hoisted assets are not supported by this renderer.");
-    }
-
-    validatedHoistedAssets = true;
   }
 
   function renderFunction(node: F, root: R): void {
@@ -2886,7 +2875,13 @@ export function createRenderer<Container, Instance, TextInstance>(
       if (host.getActivityBoundary === undefined) return false;
       const boundary = host.getActivityBoundary(next);
       if (boundary === null) return false;
-      requireActivityHydrationHostConfig();
+      if (__DEV__) {
+        requireHost(
+          "Activity hydration is",
+          "getFirstActivityHydratable",
+          "commitHydratedActivityBoundary",
+        );
+      }
       activity.dehydrated = { boundary, idPath: hydrationIdPath(root, node) };
       end = boundary;
     } else {
@@ -2957,23 +2952,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       recovery: "suspense",
       source: "server",
     });
-  }
-
-  function requireActivityHydrationHostConfig(): void {
-    if (validatedActivityHydration) return;
-
-    if (
-      host.getFirstActivityHydratable === undefined ||
-      host.commitHydratedActivityBoundary === undefined
-    ) {
-      if (__DEV__)
-        throw new Error(
-          "Activity hydration requires getActivityBoundary, getFirstActivityHydratable, and commitHydratedActivityBoundary.",
-        );
-      unsupported("Activity hydration");
-    }
-
-    validatedActivityHydration = true;
   }
 
   function enterHydrationScope(
@@ -4793,7 +4771,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     if (isHost(node)) {
       if (isSingletonFiber(node)) {
         if (node.committedProps === null) {
-          requireSingletonHostConfig().acquireSingletonInstance(
+          singletonHost.acquireSingletonInstance(
             node.stateNode as Instance,
             node.props,
           );
@@ -5247,10 +5225,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       for (let child = node.child; child !== null; child = child.sibling) {
         remove(child, instance);
       }
-      requireSingletonHostConfig().releaseSingletonInstance(
-        instance,
-        node.committedProps!,
-      );
+      singletonHost.releaseSingletonInstance(instance, node.committedProps!);
       return;
     }
 
@@ -6277,22 +6252,6 @@ export function createRenderer<Container, Instance, TextInstance>(
     return node.tag === ActivityTag && activityHidden(node.props);
   }
 
-  function requireActivityHostConfig(): ActivityVisibilityHostConfig {
-    if (activityHostConfig !== null) return activityHostConfig;
-
-    if (
-      host.hideInstance === undefined ||
-      host.unhideInstance === undefined ||
-      host.hideTextInstance === undefined ||
-      host.unhideTextInstance === undefined
-    ) {
-      unsupported("Activity");
-    }
-
-    activityHostConfig = host as ActivityVisibilityHostConfig;
-    return activityHostConfig;
-  }
-
   function visitVisibilityChanges(
     root: R,
     node: F | null,
@@ -6489,7 +6448,15 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function setHostVisibility(node: F, hidden: boolean): void {
-    const activityHost = requireActivityHostConfig();
+    if (__DEV__) {
+      requireHost(
+        "Activity is",
+        "hideInstance",
+        "unhideInstance",
+        "hideTextInstance",
+        "unhideTextInstance",
+      );
+    }
     if (node.tag === HostTag) {
       if (hidden) activityHost.hideInstance(node.stateNode as Instance);
       else activityHost.unhideInstance(node.stateNode as Instance, node.props);
