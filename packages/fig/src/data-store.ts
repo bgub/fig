@@ -340,14 +340,12 @@ export function createRendererDataStore<Owner extends object, Lane>(
   ): void {
     if (disposed) return;
 
-    for (const hydrated of rows) {
+    // Validate every key before writing any row.
+    const keys = rows.map((row) => normalizeDataResourceKey(row.key));
+    for (const [index, row] of rows.entries()) {
       // Retiring an earlier entry can dispose the store through an abort listener.
       if (disposed) return;
-      hydrateOne(
-        hydrated,
-        normalizeDataResourceKey(hydrated.key),
-        replaceValues,
-      );
+      hydrateOne(row, keys[index]!, replaceValues);
     }
   }
 
@@ -674,7 +672,6 @@ export function createRendererDataStore<Owner extends object, Lane>(
 
     if (resource.load === undefined) {
       const entry = entryFor(resource, args, false);
-      if (entry !== null) clearTimer(entry);
       return Promise.resolve(unsupportedRefreshResult<TValue>(entry));
     }
 
@@ -1553,7 +1550,8 @@ function createPendingLoad<T>(
 }
 
 function scheduleStoreTimer(callback: () => void, delay: number): TimerHandle {
-  const timer = setTimeout(callback, Math.max(0, delay));
+  // Longer delays overflow setTimeout and fire at once.
+  const timer = setTimeout(callback, Math.min(Math.max(0, delay), 0x7fffffff));
   const unref = (timer as { unref?: () => void }).unref;
   if (unref !== undefined) unref.call(timer);
   return timer;
