@@ -584,6 +584,65 @@ it.each([false, true])(
   },
 );
 
+it("releases a committed update behind a new fallback while a later same-lane update is pending", async () => {
+  const unresolved = new Promise<void>(() => {});
+  const setters: StateSetter<number>[] = [];
+  const bump = () => {
+    for (const set of setters) set((n) => n + 1);
+  };
+  let firstRendered = false;
+  let afterReveal = "";
+
+  function Counter({ id }: { id: number }) {
+    const [n, set] = useState(0);
+    setters[id] = set;
+    if (id === 0 && n === 1) firstRendered = true;
+    if (id === 1 && n === 1) readPromise(unresolved);
+    useBeforePaint(() => {
+      if (id !== 0 || n !== 1) return;
+      // Reveal the boundary before the interleaved batch renders.
+      queueMicrotask(() => {
+        flushSync(bump);
+        afterReveal = container.textContent;
+      });
+    }, [n]);
+    return createElement("span", null, `${n};`);
+  }
+
+  const container = new FakeElement("root");
+  const root = createRoot(container as unknown as Element);
+  roots.push(root);
+  flushSync(() =>
+    root.render([
+      createElement(Counter, { key: 0, id: 0 }),
+      createElement(
+        Suspense,
+        { key: "s", fallback: createElement("i", null, "L") },
+        createElement(Counter, { key: 1, id: 1 }),
+        // Suspending above leaves this queue unread in the committed batch.
+        createElement(Counter, { key: 2, id: 2 }),
+      ),
+    ]),
+  );
+
+  let interleaved = false;
+  const shouldYield = scheduler.shouldYieldToHost;
+  vi.spyOn(scheduler, "shouldYieldToHost").mockImplementation(() => {
+    if (firstRendered && !interleaved) {
+      interleaved = true;
+      bump();
+      return true;
+    }
+    return shouldYield();
+  });
+
+  bump();
+  await waitForHostTurns(25);
+  expect(interleaved).toBe(true);
+  expect(afterReveal).toBe("2;2;2;");
+  expect(container.textContent).toBe("3;3;3;");
+});
+
 it("preserves interleaved updates inside a hiding Suspense primary when retryInconsistentStores discards the fallback", async () => {
   const unresolved = new Promise<void>(() => {});
   let storeValue = "A";

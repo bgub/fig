@@ -48,9 +48,9 @@ const env =
   ).process?.env ?? {};
 
 // Run deeper sweeps with:
-// FUZZ_SEEDS=500 FUZZ_YIELD_SEEDS=100 pnpm --filter @bgub/fig-dom exec vitest run src/consistency-fuzz.test.ts
+// FUZZ_SEEDS=5000 FUZZ_YIELD_SEEDS=5000 pnpm --filter @bgub/fig-dom exec vitest run src/consistency-fuzz.test.ts
 const SEEDS = Number(env.FUZZ_SEEDS ?? 40);
-const YIELD_SEEDS = Number(env.FUZZ_YIELD_SEEDS ?? 20);
+const YIELD_SEEDS = Number(env.FUZZ_YIELD_SEEDS ?? 300);
 const STEPS = 14;
 const COUNTER_COUNT = 7;
 

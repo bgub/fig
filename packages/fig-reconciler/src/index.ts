@@ -6561,12 +6561,17 @@ export function createRenderer<Container, Instance, TextInstance>(
     if (updates === null) return NoLanes;
     let retryLanes = NoLanes;
     for (const update of updates) {
-      if (
-        update.lane !== NoLane &&
-        update.lane !== OffscreenLane &&
-        !root.hiddenUpdates.includes(update)
-      ) {
-        root.hiddenUpdates.push(update);
+      if (update.lane !== NoLane && update.lane !== OffscreenLane) {
+        if (
+          includesSomeLane(root.renderLanes, update.lane) &&
+          !interleavedUpdates?.has(update)
+        ) {
+          // This commit includes the update even if rendering suspended before
+          // reading it. Release it now: a later update can keep its lane pending.
+          update.lane = NoLane;
+        } else if (!root.hiddenUpdates.includes(update)) {
+          root.hiddenUpdates.push(update);
+        }
       }
       if (!collectRetry) continue;
       const lane = update.hiddenUpdate?.lane || update.lane;
