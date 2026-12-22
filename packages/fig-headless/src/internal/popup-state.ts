@@ -22,7 +22,8 @@ export function usePopupState(
   const getOpen = () => tracker.native ?? state.open;
   function requestOpen(next: boolean, event: Event | null, trigger?: Element) {
     const accepted = state.requestOpen(next, event, trigger, tracker.native);
-    if (accepted && tracker.native !== undefined) tracker.native = next;
+    if (accepted && tracker.native !== undefined && tracker.native !== next)
+      tracker.native = next ? undefined : false;
     return accepted;
   }
   function nativeToggle(event: Event) {
@@ -48,6 +49,7 @@ export function usePopupState(
   return {
     ...state,
     requestOpen,
+    setOpen: (next: boolean) => requestOpen(next, null),
     nativeToggle,
     getOpen,
   };

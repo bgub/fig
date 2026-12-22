@@ -675,3 +675,169 @@ it("focuses a lazy autofocus target when focus is on a trigger descendant", asyn
   await act(() => {});
   expect(document.activeElement).toBe(requiredElement(host, "[data-filter]"));
 });
+
+it("closes a controlled popover via setOpen(false) before a native open commits without double-firing", async () => {
+  const changes: boolean[] = [];
+  let parts: PopoverParts | undefined;
+  function ControlledPanel() {
+    const [open, setOpen] = useState(false);
+    const popup = usePopover({
+      open,
+      onOpenChange: (next) => {
+        changes.push(next);
+        setOpen(next);
+      },
+    });
+    parts = popup;
+    return (
+      <>
+        <button data-trigger="" mix={popup.trigger()}>
+          Open
+        </button>
+        <div data-popover="" mix={popup.popover()}>
+          <input data-filter="" autofocus />
+        </div>
+        <button data-outside="">Outside</button>
+      </>
+    );
+  }
+  const host = await render(<ControlledPanel />);
+  const trigger = requiredElement(host, "[data-trigger]");
+  const panel = requiredElement(host, "[data-popover]");
+  const outside = requiredElement(host, "[data-outside]");
+  let nativeOpen = false;
+  const nativeMatches = panel.matches.bind(panel);
+  Object.assign(panel, {
+    showPopover() {
+      nativeOpen = true;
+      panel.dispatchEvent(toggleEvent("beforetoggle", "open"));
+      panel.querySelector<HTMLElement>("[autofocus]")?.focus();
+    },
+    hidePopover() {
+      nativeOpen = false;
+      panel.dispatchEvent(toggleEvent("beforetoggle", "closed"));
+    },
+    matches(selector: string) {
+      return selector === ":popover-open"
+        ? nativeOpen
+        : nativeMatches(selector);
+    },
+  });
+
+  panel.showPopover();
+  parts?.setOpen(false);
+  outside.focus();
+  await act(() => {});
+  expect(nativeOpen).toBe(false);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(changes).toEqual([true, false]);
+});
+
+it("does not double-fire onOpenChange when setOpen(false) precedes outside focus before commit", async () => {
+  const changes: boolean[] = [];
+  let parts: PopoverParts | undefined;
+  function Panel() {
+    const popup = usePopover({ onOpenChange: (next) => changes.push(next) });
+    parts = popup;
+    return (
+      <>
+        <button data-trigger="" mix={popup.trigger()}>
+          Open
+        </button>
+        <div data-popover="" mix={popup.popover()}>
+          <input data-filter="" autofocus />
+        </div>
+        <button data-outside="">Outside</button>
+      </>
+    );
+  }
+  const host = await render(<Panel />);
+  const panel = requiredElement(host, "[data-popover]");
+  const outside = requiredElement(host, "[data-outside]");
+  let nativeOpen = false;
+  const nativeMatches = panel.matches.bind(panel);
+  Object.assign(panel, {
+    showPopover() {
+      nativeOpen = true;
+      panel.dispatchEvent(toggleEvent("beforetoggle", "open"));
+      panel.querySelector<HTMLElement>("[autofocus]")?.focus();
+    },
+    hidePopover() {
+      nativeOpen = false;
+      panel.dispatchEvent(toggleEvent("beforetoggle", "closed"));
+    },
+    matches(selector: string) {
+      return selector === ":popover-open"
+        ? nativeOpen
+        : nativeMatches(selector);
+    },
+  });
+
+  panel.showPopover();
+  parts?.setOpen(false);
+  outside.focus();
+  await act(() => {});
+  expect(nativeOpen).toBe(false);
+  expect(changes).toEqual([true, false]);
+});
+
+it("does not reveal a suspended transition open during an urgent commit after a prior native close", async () => {
+  const pending = new Promise<void>(() => {});
+  let close = () => {};
+  let suspendOpen = () => {};
+  let urgent = () => {};
+  let canSuspend = false;
+  function Example(): FigNode {
+    const [count, setCount] = useState(0);
+    const popover = usePopover();
+    close = () => popover.setOpen(false);
+    suspendOpen = () => transition(() => popover.setOpen(true));
+    urgent = () => flushSync(() => setCount((value) => value + 1));
+    if (canSuspend && popover.open) readPromise(pending);
+    return (
+      <>
+        <button data-trigger="" mix={popover.trigger()}>
+          {count}
+        </button>
+        <div data-popover="" mix={popover.popover()} />
+      </>
+    );
+  }
+  const host = await render(
+    <Suspense fallback="Loading">
+      <Example />
+    </Suspense>,
+  );
+  const panel = requiredElement(host, "[data-popover]");
+  let nativeOpen = false;
+  const nativeMatches = panel.matches.bind(panel);
+  Object.assign(panel, {
+    showPopover() {
+      nativeOpen = true;
+      panel.dispatchEvent(toggleEvent("beforetoggle", "open"));
+    },
+    hidePopover() {
+      nativeOpen = false;
+      panel.dispatchEvent(toggleEvent("beforetoggle", "closed"));
+    },
+    matches(selector: string) {
+      return selector === ":popover-open"
+        ? nativeOpen
+        : nativeMatches(selector);
+    },
+  });
+
+  // Open natively, then close imperatively so useBeforePaint's hidePopover()
+  // dispatches beforetoggle("closed") after useBeforeLayout and leaves
+  // tracker.native === false at rest.
+  await act(() => panel.showPopover());
+  expect(nativeOpen).toBe(true);
+  await act(close);
+  expect(nativeOpen).toBe(false);
+
+  canSuspend = true;
+  await act(suspendOpen);
+  await act(urgent);
+  expect(requiredElement(host, "[data-trigger]").textContent).toBe("1");
+  expect(nativeOpen).toBe(false);
+});
