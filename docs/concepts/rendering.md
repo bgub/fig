@@ -152,3 +152,5 @@ Render and commit paths still treat a missing root as an invariant violation. AP
 While an `act` scope is open, Fig queues scheduler callbacks instead of posting them to the host. The outermost scope waits for the callback, drains work by priority, runs continuations, and repeats across microtask and macrotask turns until Fig has no scheduled work.
 
 This covers renders, effects, updates after awaited code inside the callback, and Suspense retries that ping before `act` finishes. It does not advance arbitrary application timers.
+
+A synchronous chain of more than 1,000 scheduler callbacks causes `act` to reject. Each continuation or task scheduled by a running callback adds one level. To bound branching loops, a single synchronous drain also rejects after 10,000 follow-up callbacks across all chains. Tasks queued directly by the caller are exempt from that total. When the outer scope rejects, Fig discards its remaining callbacks so later updates can schedule work on the same roots.

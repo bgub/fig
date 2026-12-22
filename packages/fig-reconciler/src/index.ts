@@ -1557,7 +1557,11 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
 
     const priorityLane = getHighestPriorityLane(nextLanes);
-    if (root.callback !== null && root.callbackPriority === priorityLane)
+    if (
+      root.callback !== null &&
+      !root.callback.discarded &&
+      root.callbackPriority === priorityLane
+    )
       return;
 
     root.callback?.cancel();
@@ -6614,7 +6618,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   function scheduleReactiveEffects(root: R): void {
     if (
       root.pendingReactiveEffects.length === 0 ||
-      root.reactiveCallback !== null
+      (root.reactiveCallback !== null && !root.reactiveCallback.discarded)
     ) {
       return;
     }
