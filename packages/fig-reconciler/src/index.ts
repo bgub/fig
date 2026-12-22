@@ -92,7 +92,12 @@ import {
   ThenableTag,
   ViewTransitionTag,
 } from "./fiber-tags.ts";
-import { walkFiberForest, walkFiberSubtree } from "./fiber-traversal.ts";
+import {
+  walkFiberForest,
+  walkFiberForestPostOrder,
+  walkFiberSubtree,
+  walkFiberSubtreePostOrder,
+} from "./fiber-traversal.ts";
 import {
   AssetFlag,
   AdoptedFlag,
@@ -4964,13 +4969,15 @@ export function createRenderer<Container, Instance, TextInstance>(
         : hostParent(cursor);
       for (const child of cursor.deletions) {
         if (needsData || hasAnyFlag(child, LiveHookStaticFlag)) {
-          walkFiberSubtree(child, (deleted) => {
-            if (needsData) deleteFiberDataOwner(deleted, root);
-            abortFiberHooks(deleted, false);
-            return (
-              needsData || (deleted.subtreeFlags & LiveHookStaticFlag) !== 0
-            );
-          });
+          walkFiberSubtreePostOrder(
+            child,
+            (deleted) =>
+              needsData || (deleted.subtreeFlags & LiveHookStaticFlag) !== 0,
+            (deleted) => {
+              if (needsData) deleteFiberDataOwner(deleted, root);
+              abortFiberHooks(deleted, false);
+            },
+          );
         }
         child.return = null;
         if (child.alternate !== null) child.alternate.return = null;
@@ -6656,51 +6663,37 @@ export function createRenderer<Container, Instance, TextInstance>(
     phase: typeof BeforeLayoutEffect | typeof BeforePaintEffect,
   ): void {
     const phaseFlag = effectPhaseFlag(phase);
-    let executed = 0;
-    if (hasAnyFlag(finishedWork, phaseFlag)) {
-      const runEffects = () => {
-        for (const owner of root.attempt.commitIndex) {
-          const effects = owner.effects;
-          if (effects === null) continue;
-          // Effects under hidden boundaries stay deferred until reveal.
-          if (isCommittedHidden(owner)) continue;
-          for (const effect of effects) {
-            if (effect.phase !== phase) continue;
-            if (__DEV__) executed += 1;
-            runCommitEffect(root, effect, phase);
-          }
+    if (!hasAnyFlag(finishedWork, phaseFlag)) return;
+    const active: Effect[] = [];
+    walkFiberForestPostOrder(
+      finishedWork.child,
+      (cursor) =>
+        (cursor.flags & AdoptedFlag) === 0 &&
+        !isHiddenBoundary(cursor) &&
+        (cursor.subtreeFlags & phaseFlag) !== 0,
+      (cursor) => {
+        if (cursor.effects === null || (cursor.flags & phaseFlag) === 0) return;
+        for (const effect of cursor.effects) {
+          if (effect.phase === phase) active.push(effect);
         }
-      };
+      },
+    );
+    if (active.length === 0) return;
 
-      if (phase === BeforePaintEffect) {
-        runWithPriority(SyncLane, runEffects);
-      } else {
-        runEffects();
+    const runEffects = () => {
+      const previousPhase = currentCommitEffectPhase;
+      currentCommitEffectPhase = phase;
+      try {
+        flushEffectBatch(root, active, false);
+      } finally {
+        currentCommitEffectPhase = previousPhase;
       }
-    }
+    };
 
-    if (__DEV__) {
-      let expected = 0;
-      visitEffects(finishedWork.child, (effect) => {
-        if (effect.phase === phase) expected += 1;
-      });
-      if (executed !== expected) {
-        throw new Error(
-          "Fig internal parity error: the commit index executed " +
-            `${executed} ${hookKindNames[phase]} effect(s) where the tree ` +
-            `walk found ${expected}.`,
-        );
-      }
-    }
-  }
-
-  function runCommitEffect(root: R, effect: Effect, phase: EffectPhase): void {
-    const previousPhase = currentCommitEffectPhase;
-    currentCommitEffectPhase = phase;
-    try {
-      runEffect(root, effect);
-    } finally {
-      currentCommitEffectPhase = previousPhase;
+    if (phase === BeforePaintEffect) {
+      runWithPriority(SyncLane, runEffects);
+    } else {
+      runEffects();
     }
   }
 
@@ -6713,31 +6706,37 @@ export function createRenderer<Container, Instance, TextInstance>(
     node: F | null,
     hidden = false,
   ): void {
-    walkFiberForest(node, (cursor) => {
-      if (!hidden && cursor.effects !== null) {
-        for (const effect of cursor.effects) {
-          if (effect.phase === ReactiveEffect) {
-            effect.instance.pending = effect;
-            root.pendingReactiveEffects.push(effect);
-          }
+    walkFiberForestPostOrder(
+      node,
+      (cursor) => {
+        if (
+          (cursor.flags & AdoptedFlag) !== 0 ||
+          (cursor.subtreeFlags & ~StaticFlagsMask) === NoFlags
+        ) {
+          return false;
         }
-        cursor.effects = null;
-      }
-
-      const adopted = (cursor.flags & AdoptedFlag) !== 0;
-      const hasSubtreeWork =
-        (cursor.subtreeFlags & ~StaticFlagsMask) !== NoFlags;
-      // The last flag consumer in the commit clears them (static facts
-      // excepted), so committed trees stay flag-clean and adopted subtrees
-      // never expose stale commit state.
-      clearTransientFlags(cursor);
-      if (adopted || !hasSubtreeWork) return false;
-      if (!hidden && isHiddenBoundary(cursor)) {
-        collectReactiveEffects(root, cursor.child, true);
-        return false;
-      }
-      return true;
-    });
+        if (!hidden && isHiddenBoundary(cursor)) {
+          collectReactiveEffects(root, cursor.child, true);
+          return false;
+        }
+        return true;
+      },
+      (cursor) => {
+        if (!hidden && cursor.effects !== null) {
+          for (const effect of cursor.effects) {
+            if (effect.phase === ReactiveEffect) {
+              effect.instance.pending = effect;
+              root.pendingReactiveEffects.push(effect);
+            }
+          }
+          cursor.effects = null;
+        }
+        // The last flag consumer in the commit clears them (static facts
+        // excepted), so committed trees stay flag-clean and adopted subtrees
+        // never expose stale commit state.
+        clearTransientFlags(cursor);
+      },
+    );
   }
 
   function scheduleReactiveEffects(root: R): void {
@@ -6775,29 +6774,25 @@ export function createRenderer<Container, Instance, TextInstance>(
     const effects = root.pendingReactiveEffects;
     if (effects.length === 0) return;
     root.pendingReactiveEffects = [];
-
-    for (const effect of effects) {
-      if (effect.instance.live && effect.instance.pending === effect) {
-        runEffect(root, effect);
-      }
-    }
+    flushEffectBatch(root, effects, true);
   }
 
-  function visitEffects(
-    node: F | null,
-    visitor: (effect: Effect) => void,
+  function flushEffectBatch(
+    root: R,
+    effects: readonly Effect[],
+    requirePending: boolean,
   ): void {
-    walkFiberForest(node, (cursor) => {
-      if (cursor.effects !== null) {
-        for (const effect of cursor.effects) visitor(effect);
+    const ready: Effect[] = [];
+    for (const effect of effects) {
+      const instance = effect.instance;
+      if (!instance.live || (requirePending && instance.pending !== effect)) {
+        continue;
       }
-
-      return (
-        (cursor.flags & AdoptedFlag) === 0 &&
-        !isHiddenBoundary(cursor) &&
-        (cursor.subtreeFlags & EffectFlag) !== 0
-      );
-    });
+      if (instance.pending === effect) instance.pending = null;
+      ready.push(effect);
+      retireRun(instance);
+    }
+    for (const effect of ready) startEffect(root, effect);
   }
 
   function isExternalStoreHook(
@@ -6812,9 +6807,11 @@ export function createRenderer<Container, Instance, TextInstance>(
     );
   }
 
-  function runEffect(root: R, effect: Effect): void {
+  function startEffect(root: R, effect: Effect): void {
     const instance = effect.instance;
-    if (instance.pending === effect) instance.pending = null;
+    // An abort listener may unmount/hide the owner, queue a newer effect, or
+    // synchronously start a replacement controller.
+    if (!canStartEffect(instance)) return;
     let runStrict = false;
     if (__DEV__) {
       // Marked before create so renders nested inside the effect carry it
@@ -6822,10 +6819,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       runStrict = !instance.strictRan;
       instance.strictRan = true;
     }
-    retireRun(instance);
-    // An abort listener may unmount/hide the owner, queue a newer effect, or
-    // synchronously start a replacement controller.
-    if (!canStartEffect(instance)) return;
     let controller = new AbortController();
     instance.controller = controller;
     // Effects run with the ambient data store set, like render and event
@@ -6879,9 +6872,13 @@ export function createRenderer<Container, Instance, TextInstance>(
   // entries' sibling pointers reference kept fibers — it walks each deleted
   // subtree itself and calls abortFiberHooks per fiber.
   function abortFiberEffects(node: F, retirePending = false): void {
-    walkFiberForest(node, (cursor) => {
-      abortFiberHooks(cursor, retirePending);
-    });
+    walkFiberForestPostOrder(
+      node,
+      (cursor) => (cursor.subtreeFlags & LiveHookStaticFlag) !== 0,
+      (cursor) => {
+        abortFiberHooks(cursor, retirePending);
+      },
+    );
   }
 
   function liveHookInstance(hook: Hook): RunInstance | null {
