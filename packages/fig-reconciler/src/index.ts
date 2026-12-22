@@ -1558,7 +1558,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     wipLanes = root.renderLanes,
     excluded = NoLanes,
   ): Lanes {
-    const blocked = root.suspendedLanes & ~root.pingedLanes;
+    const blocked = root.suspendedLanes;
     if (blocked !== NoLanes) {
       for (const marker of root.hiddenUpdates) {
         if (

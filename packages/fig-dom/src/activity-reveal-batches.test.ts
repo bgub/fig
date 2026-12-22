@@ -261,6 +261,67 @@ it("keeps a still-hidden Activity offscreen when a sibling batch suspends", asyn
   flushSync(() => root.unmount());
 });
 
+it("does not let OffscreenLane preempt a pinged foreground lane", async () => {
+  const p1 = deferred<string>();
+  const p2 = deferred<string>();
+  const log: string[] = [];
+  let setStep1!: (n: number) => void;
+  let setStep2!: (n: number) => void;
+  let setHiddenStep!: (n: number) => void;
+  let start1!: (fn: () => void) => void;
+  let start2!: (fn: () => void) => void;
+  function Outer1() {
+    const [step, set] = useState(0);
+    const [, start] = useTransition();
+    setStep1 = set;
+    start1 = start;
+    const text = step === 0 ? "O1:0" : readPromise(p1.promise);
+    log.push(text);
+    return h(Text, { text });
+  }
+  function Outer2() {
+    const [step, set] = useState(0);
+    const [, start] = useTransition();
+    setStep2 = set;
+    start2 = start;
+    if (step !== 0) log.push("O2:try");
+    return h(Text, { text: step === 0 ? "O2:0" : readPromise(p2.promise) });
+  }
+  function HiddenChild() {
+    const [step, set] = useState(0);
+    setHiddenStep = set;
+    log.push(`H:${step}`);
+    return h(Text, { text: `H:${step}` });
+  }
+  function App() {
+    return [
+      h(Suspense, { key: "o1", fallback: "L1" }, h(Outer1, null)),
+      h(Suspense, { key: "o2", fallback: "L2" }, h(Outer2, null)),
+      h(Activity, { key: "a", mode: "hidden" }, h(HiddenChild, null)),
+    ];
+  }
+  const { container, root } = mount();
+  await act(() => root.render(h(App, null)));
+  start1(() => {
+    setStep1(1);
+    setHiddenStep(1);
+  });
+  start2(() => setStep2(1));
+  await waitForHostTurns(10);
+  expect(visible(container)).toBe("O1:0O2:0");
+
+  log.length = 0;
+  p1.resolve("O1:1");
+  await waitForHostTurns(10);
+  // Pinged TransitionLane1 must commit Outer1 first, without a preempting
+  // no-op OffscreenLane render or premature retry of still-suspended Outer2.
+  expect(visible(container)).toBe("O1:1O2:0");
+  expect(log.indexOf("O1:1")).toBe(0);
+  expect(log).not.toContain("H:0");
+  expect(log).toContain("H:1");
+  flushSync(() => root.unmount());
+});
+
 it("does not promote a still-hidden sibling Activity when another Activity reveals", async () => {
   const pB = deferred<string>();
   let setOuter!: (n: number) => void;
