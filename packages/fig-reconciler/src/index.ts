@@ -2005,6 +2005,7 @@ export function createRenderer<Container, Instance, TextInstance>(
             update.lane = requestedLane;
             rebasedOffscreen = true;
             markRootPending(root, requestedLane);
+            if (isSyncLane(requestedLane)) needsPostCommitSyncFlush = true;
             entangleQueueTransition(root, queue, requestedLane);
             if (revealedKind === 2 && !root.hiddenUpdates.includes(update)) {
               root.hiddenUpdates.push(update);

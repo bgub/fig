@@ -1305,3 +1305,62 @@ it("keeps a solo DefaultLane update arriving during a deferred Activity reveal a
     renderer.flushSync(() => root.unmount());
   }
 });
+
+it("flushes a rebased SyncLane update synchronously when flushSync runs during a yielded Activity reveal", async () => {
+  let setHidden!: StateSetter<boolean>;
+  let setChild!: StateSetter<number>;
+  let childRenderedAfterReveal = false;
+  let revealStarted = false;
+
+  function Child() {
+    const [n, set] = useState(0);
+    setChild = set;
+    if (revealStarted) childRenderedAfterReveal = true;
+    return createElement("span", null, `c:${n}`);
+  }
+  function Sibling() {
+    return createElement("span", null, "s");
+  }
+  function App() {
+    const [hidden, set] = useState(true);
+    setHidden = set;
+    return createElement(
+      "div",
+      null,
+      createElement(
+        Activity,
+        { key: "a", mode: hidden ? "hidden" : "visible" },
+        createElement(Child, { key: "c" }),
+      ),
+      createElement(Sibling, { key: "s" }),
+    );
+  }
+
+  const container = new FakeElement("root");
+  const root = createRoot(container as unknown as Element);
+  roots.push(root);
+  flushSync(() => root.render(createElement(App)));
+  await waitForHostTurns(10);
+
+  let yielded = false;
+  let observedAfterFlushSync: string | null = null;
+  const shouldYield = scheduler.shouldYieldToHost;
+  vi.spyOn(scheduler, "shouldYieldToHost").mockImplementation(() => {
+    if (childRenderedAfterReveal && !yielded) {
+      yielded = true;
+      scheduler.requestPaint();
+      queueMicrotask(() => {
+        flushSync(() => setChild(1));
+        observedAfterFlushSync = container.textContent;
+      });
+      return true;
+    }
+    return shouldYield();
+  });
+
+  revealStarted = true;
+  setHidden(false);
+  await waitForHostTurns(10);
+  expect(yielded).toBe(true);
+  expect(observedAfterFlushSync).toBe("c:1s");
+});
