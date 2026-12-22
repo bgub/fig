@@ -52,19 +52,27 @@ describe("scheduler", () => {
   });
 
   it("resumes continuation callbacks after yielding for paint", async () => {
+    // Freeze performance.now so a >=5ms host pause between starting the turn
+    // and checking shouldYieldToHost cannot trip the frameInterval budget
+    // before requestPaint is called.
+    const clock = vi.spyOn(performance, "now").mockReturnValue(100);
     const calls: string[] = [];
 
-    scheduleCallback(NormalPriority, () => {
-      calls.push(`first:${shouldYieldToHost()}`);
-      requestPaint();
-      calls.push(`yield:${shouldYieldToHost()}`);
-      return () => {
-        calls.push("second");
-      };
-    });
+    try {
+      scheduleCallback(NormalPriority, () => {
+        calls.push(`first:${shouldYieldToHost()}`);
+        requestPaint();
+        calls.push(`yield:${shouldYieldToHost()}`);
+        return () => {
+          calls.push("second");
+        };
+      });
 
-    await waitForHostTurns();
-    expect(calls).toEqual(["first:false", "yield:true", "second"]);
+      await waitForHostTurns();
+      expect(calls).toEqual(["first:false", "yield:true", "second"]);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("captures scheduled work during an act scope", async () => {
