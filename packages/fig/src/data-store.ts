@@ -723,7 +723,8 @@ export function createRendererDataStore<Owner extends object, Lane>(
       current.resource ??= resource as DataResource<unknown[], unknown>;
       if (current.transferred && typeof resource.transfer === "function") {
         current.transferred = false;
-        current.seed = current.value;
+        // An invalidated form is out of date, so the next load starts without it.
+        if (!current.stale) current.seed = current.value;
         current.value = undefined;
         current.status = "pending";
       }
@@ -1025,12 +1026,15 @@ export function createRendererDataStore<Owner extends object, Lane>(
     // (every caller joins one instead of starting over).
     if (awaitedForms.has(entry.canonicalKey)) {
       const parked = createPendingLoad<TValue>(null);
+      const parkedVersion = entry.invalidationVersion;
       entry.pending = parked as PendingLoad<unknown>;
       entry.status = "pending";
       awaitedForms.set(entry.canonicalKey, (value) => {
         if (entry.pending !== parked) return false;
         entry.pending = null;
-        if (value !== UNSET) entry.seed = value;
+        if (value !== UNSET && entry.invalidationVersion === parkedVersion) {
+          entry.seed = value;
+        }
         void startLoad(entry, resource, args, lane).then(parked.resolve);
         return true;
       });
@@ -1200,6 +1204,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
   ): void {
     entry.invalidationVersion += 1;
     entry.stale = true;
+    entry.seed = UNSET;
     entry.refreshError = UNSET;
     let retiredLoad: PendingLoad<unknown> | null = null;
     if (

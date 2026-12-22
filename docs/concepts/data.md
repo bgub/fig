@@ -164,6 +164,8 @@ Reading a loader result's `then` property may throw. That failure follows normal
 
 Invalidating a hydrate-only entry leaves its current value readable. Only later server or Payload hydration can replace it.
 
+Invalidating a hydrated entry before a resource with a `transfer` function first reads it discards the transfer form. The next load receives `transferred: undefined` and fetches a live value, so a render read may suspend. The same applies when a load is invalidated while it waits for a streamed form. Hydrating the key again after the invalidation supplies a fresh form.
+
 ## Watched Resources
 
 A `watch` pushes values into a resource's entry while something on screen reads it:

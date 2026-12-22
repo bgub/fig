@@ -1904,6 +1904,75 @@ describe("transferred values", () => {
     store.dispose();
   });
 
+  it.each(["resource", "key", "prefix"] as const)(
+    "discards an unread transfer form invalidated by %s",
+    async (target) => {
+      const forms: unknown[] = [];
+      const resource = dataResource<[], string, string>({
+        key: () => ["unread-form", "one"],
+        load: ({ transferred }) => {
+          forms.push(transferred);
+          return transferred ?? "fresh";
+        },
+        transfer: (value) => value,
+      });
+      const store = createDataStore({
+        initialData: [{ key: ["unread-form", "one"], value: "old" }],
+      });
+      if (target === "resource") store.invalidateData(resource);
+      else if (target === "key") store.invalidateDataKey(resource.key());
+      else store.invalidateDataPrefix(["unread-form"]);
+
+      await expect(store.ensureData(resource)).resolves.toBe("fresh");
+      expect(forms).toEqual([undefined]);
+      expect(store.snapshot()).toEqual([
+        { key: ["unread-form", "one"], value: "fresh" },
+      ]);
+      store.dispose();
+    },
+  );
+
+  it("uses a transfer form hydrated after an invalidation", async () => {
+    const resource = dataResource<[], string, string>({
+      key: () => ["rehydrated-form"],
+      load: ({ transferred }) => transferred ?? "fresh",
+      transfer: (value) => value,
+    });
+    const store = createDataStore({
+      initialData: [{ key: ["rehydrated-form"], value: "old" }],
+    });
+    store.invalidateData(resource);
+    store.hydrate([{ key: ["rehydrated-form"], value: "new" }]);
+    await expect(store.ensureData(resource)).resolves.toBe("new");
+    store.dispose();
+  });
+
+  it("discards an awaited form when its parked load is invalidated", async () => {
+    const forms: unknown[] = [];
+    const resource = dataResource<[], string, string>({
+      key: () => ["parked-invalidated"],
+      load: ({ transferred }) => {
+        forms.push(transferred);
+        return transferred ?? "fresh";
+      },
+      transfer: (value) => value,
+    });
+    const store = createRendererDataStore<object, null>({
+      getLane: () => null,
+      schedule: () => undefined,
+    });
+    store.awaitTransferForms([["parked-invalidated"]]);
+    const parked = store.refreshData(resource);
+    store.invalidateData(resource);
+    store.hydrate([{ key: ["parked-invalidated"], value: "old" }]);
+    await expect(parked).resolves.toEqual({
+      status: "fulfilled",
+      value: "fresh",
+    });
+    expect(forms).toEqual([undefined]);
+    store.dispose();
+  });
+
   it("throws in dev when a render read's seeded load returns a promise", () => {
     const resource = dataResource<[], string[]>({
       key: () => ["seeded"],
