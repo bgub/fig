@@ -108,9 +108,12 @@ export function attachHydration(): void {
       suppressHydrationWarning?: boolean,
     ) =>
       node.nodeType === 3 &&
-      (suppressHydrationWarning === true ||
-        node.nodeValue === text ||
-        matchesRawText(node, text)),
+      (suppressHydrationWarning === true || node.nodeValue === text),
+    canHydrateRawText: (
+      instance: Element,
+      text: string | null,
+      suppressHydrationWarning?: boolean,
+    ) => matchesRawText(instance, text, suppressHydrationWarning),
     // Password managers and other browser extensions can append their own roots
     // before hydration. Html, head, and body are document singletons, so retain
     // an unmatched tail instead of clearing the document and its stylesheets.
@@ -427,13 +430,20 @@ function nextHydratableNode(
   return current as Element | TextLike | null;
 }
 
-// The normal hydration commit restores the original source on the adopted node.
-function matchesRawText(node: Node, text: string): boolean {
-  const parent = node.parentElement;
-  if (!parent || !isHtmlElement(parent)) return false;
-  const type = elementName(parent);
-  return (
-    (type === "script" || type === "style") &&
-    node.nodeValue === escapeRawText(type, text)
-  );
+// Raw-text elements cannot contain text-separator comments, so SSR writes all
+// child text into one DOM text node and escapes breakout sequences across the
+// combined source. Passing null checks whether the host uses this path; passing
+// the combined client text verifies it before commit restores the original text.
+function matchesRawText(
+  instance: Element,
+  text: string | null,
+  suppressHydrationWarning?: boolean,
+): boolean {
+  if (!isHtmlElement(instance)) return false;
+  const type = elementName(instance);
+  if (type !== "script" && type !== "style") return false;
+  if (text === null) return true;
+  if (suppressHydrationWarning === true) return true;
+  const actual = instance.textContent ?? "";
+  return actual === text || actual === escapeRawText(type, text);
 }

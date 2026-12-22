@@ -4,6 +4,8 @@ packages:
     type: patch
   "@bgub/fig-dom":
     type: patch
+  "@bgub/fig-reconciler":
+    type: patch
   "@bgub/fig-server":
     type: patch
 ---

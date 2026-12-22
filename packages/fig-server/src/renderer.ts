@@ -1187,12 +1187,17 @@ function renderHostElement(
     unsafeHTML === null &&
     (normalizedType === "script" || normalizedType === "style")
   ) {
+    const previousHostAncestors = frame.hostAncestors;
+    if (__DEV__) {
+      frame.hostAncestors = [type, ...previousHostAncestors];
+    }
     frame.rawText = "";
     try {
       renderChildren(props.children, frame);
       rawContent = escapeRawText(normalizedType, frame.rawText);
     } finally {
       frame.rawText = null;
+      frame.hostAncestors = previousHostAncestors;
     }
   }
 

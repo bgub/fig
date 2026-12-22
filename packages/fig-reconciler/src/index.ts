@@ -329,6 +329,14 @@ export interface HostConfig<Container, Instance, TextInstance> {
     text: string,
     suppressHydrationWarning?: boolean,
   ): boolean;
+  // Raw-text hosts (HTML script/style) cannot contain text-separator comments,
+  // so SSR writes one merged text node. Called with null when entering the
+  // host to opt into merged verification, and with the combined text on exit.
+  canHydrateRawText?(
+    instance: Instance,
+    text: string | null,
+    suppressHydrationWarning?: boolean,
+  ): boolean;
   // True when unmatched DOM siblings at the end of this hydrated host belong
   // to an out-of-band owner and must remain outside the reconciled tree.
   canRetainHydrationTail?(instance: Instance): boolean;
@@ -948,6 +956,7 @@ interface FiberRoot<Container, Instance, TextInstance>
   // while selective Suspense/Activity scopes live only for that boundary walk.
   hydrationScope: HydrationScope<Container, Instance, TextInstance> | null;
   hydrationParent: Fiber<Container, Instance, TextInstance> | null;
+  hydratingRawText: Fiber<Container, Instance, TextInstance> | null;
   // Live dehydrated boundaries keyed by their start marker node, rebuilt after
   // every commit on a hydration root so both event-target lookups and
   // completion tracking share one source of truth.
@@ -1250,6 +1259,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       hiddenPrimaryUpdates: [],
       hydrationScope: null,
       hydrationParent: null,
+      hydratingRawText: null,
       dehydratedBoundaries: new Map(),
       nextHydratableInstance: null,
       clearContainerBeforeCommit: false,
@@ -1828,6 +1838,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function resetHydrationCursor(root: R): void {
     root.hydrationParent = null;
+    root.hydratingRawText = null;
     root.nextHydratableInstance = null;
   }
 
@@ -1854,6 +1865,9 @@ export function createRenderer<Container, Instance, TextInstance>(
         if (!suspended && !mismatch && frame.tag === ErrorBoundaryTag) {
           return captureErrorBoundary(root, frame, error, node);
         }
+      }
+      if (frame === root.hydratingRawText) {
+        root.hydratingRawText = null;
       }
       if (
         frame.tag === ContextProviderTag &&
@@ -2182,10 +2196,18 @@ export function createRenderer<Container, Instance, TextInstance>(
     node.stateNode = hydratable as Instance;
     record(root.attempt, node, UpdateFlag | HydrationFlag);
     root.hydrationParent = node;
-    root.nextHydratableInstance = hydrationHost.getFirstHydratableChild(
-      hydratable as Instance,
-      node.props,
-    );
+    if (
+      !hasUnsafeHTML(node.props) &&
+      host.canHydrateRawText?.(hydratable as Instance, null) === true
+    ) {
+      root.hydratingRawText = node;
+      root.nextHydratableInstance = null;
+    } else {
+      root.nextHydratableInstance = hydrationHost.getFirstHydratableChild(
+        hydratable as Instance,
+        node.props,
+      );
+    }
 
     return true;
   }
@@ -2223,6 +2245,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   function shouldHydrateFiber(root: R, node: F): boolean {
     return (
       root.hydrationScope !== null &&
+      root.hydratingRawText === null &&
       node.alternate === null &&
       node.stateNode === null &&
       !insideHydrationExemptHost(node)
@@ -2276,7 +2299,39 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     if (root.hydrationParent !== node) return;
 
-    if (
+    if (root.hydratingRawText === node) {
+      root.hydratingRawText = null;
+      const text = collectRawText(node.child);
+      const suppress =
+        node.props.suppressHydrationWarning === true ||
+        (scope.kind === "suspense" && scope.state.wasPending);
+      const instance = node.stateNode as Instance;
+      if (text === null || !host.canHydrateRawText!(instance, text, suppress)) {
+        throwHydrationMismatch(root, node, "text");
+      }
+      const single =
+        node.child !== null &&
+        node.child.tag === TextTag &&
+        node.child.sibling === null
+          ? node.child
+          : null;
+      const first =
+        single !== null
+          ? hydrationHost.getFirstHydratableChild(instance)
+          : null;
+      if (
+        single !== null &&
+        first !== null &&
+        hydrationHost.getNextHydratableSibling(first) === null &&
+        hydrationHost.canHydrateTextInstance(first, text, true)
+      ) {
+        single.stateNode = first as TextInstance;
+        single.flags &= ~PlacementFlag;
+        record(root.attempt, single, UpdateFlag);
+      } else {
+        node.flags |= TextContentFlag;
+      }
+    } else if (
       root.nextHydratableInstance !== null &&
       !(
         node.tag === HostTag &&
@@ -2291,6 +2346,26 @@ export function createRenderer<Container, Instance, TextInstance>(
       node.tag === HostTag
         ? hydrationHost.getNextHydratableSibling(node.stateNode as Instance)
         : null;
+  }
+
+  function collectRawText(node: F | null): string | null {
+    let text = "";
+    for (let child = node; child !== null; child = child.sibling) {
+      if (child.tag === TextTag) {
+        text += String(child.props.nodeValue);
+      } else if (
+        child.tag === HostTag ||
+        child.tag === SuspenseTag ||
+        child.tag === ActivityTag
+      ) {
+        return null;
+      } else if (child.tag !== PortalTag) {
+        const nested = collectRawText(child.child);
+        if (nested === null) return null;
+        text += nested;
+      }
+    }
+    return text;
   }
 
   function nextHydrationParent(node: F | null): F | null {
@@ -2788,6 +2863,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   ): void {
     root.hydrationScope = scope;
     root.hydrationParent = scope.boundary;
+    root.hydratingRawText = null;
     root.nextHydratableInstance = firstHydratable;
   }
 
@@ -3748,6 +3824,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     const isHydratingNewTree =
       root.hydrationScope !== null &&
+      root.hydratingRawText === null &&
       currentFirstChild === null &&
       parent.tag !== PortalTag;
 
@@ -4643,6 +4720,9 @@ export function createRenderer<Container, Instance, TextInstance>(
       host.commitHydratedInstance !== undefined
     ) {
       host.commitHydratedInstance(node.stateNode as Instance, node.props);
+      if ((node.flags & TextContentFlag) !== 0) {
+        host.setTextContent?.(node.stateNode as Instance, "");
+      }
     } else {
       const previousProps = previousCommittedProps(node);
 
@@ -4658,7 +4738,10 @@ export function createRenderer<Container, Instance, TextInstance>(
         const nextText = hostTextContent(node.props.children);
         if (nextText !== null) {
           host.setTextContent!(node.stateNode as Instance, nextText);
-        } else if (hostTextContent(previousProps.children) !== null) {
+        } else if (
+          (node.flags & HydrationFlag) !== 0 ||
+          hostTextContent(previousProps.children) !== null
+        ) {
           host.setTextContent!(node.stateNode as Instance, "");
         }
       }
