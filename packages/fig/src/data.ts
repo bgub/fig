@@ -225,6 +225,83 @@ export interface FigDataStore extends FigDataStoreHandle {
   ): TValue;
 }
 
+/** Describes data store host. */
+export interface DataStoreHost<Owner extends object, Lane> {
+  getLane(): Lane;
+  inactiveRetentionMs?: number;
+  onEntryChange?: (entry: DataStoreEntrySnapshot) => void;
+  onEntryEvict?: (entry: DataStoreEntrySnapshot) => void;
+  preloadRetentionMs?: number;
+  schedule(owner: Owner, lane: Lane): void;
+  readonly watchSources?: boolean;
+}
+
+/** Describes data store. */
+export interface DataStore<
+  Owner extends object = object,
+  Lane = unknown,
+> extends FigDataStore {
+  readonly host: DataStoreHost<Owner, Lane>;
+  // Settled entries for the given canonical keys, in the given order, each
+  // preceded by ensured dependencies declaring a transfer function. Server
+  // renderers use it to stream the rows a boundary read. With `deferred`,
+  // those dependencies are collected there instead, in the same order, for
+  // the caller to send after the rows derived from them.
+  snapshotKeys(
+    canonicalKeys: Iterable<string>,
+    deferred?: FigDataHydrationEntry[],
+  ): FigDataHydrationEntry[];
+  // Only the dependencies `snapshotKeys` would collect into `deferred`,
+  // without transferring the given keys' own entries. Server renderers use it
+  // for the shell, whose reads the document's snapshot delivers.
+  snapshotDependencies(
+    canonicalKeys: Iterable<string>,
+  ): FigDataHydrationEntry[];
+}
+
+export const DataStoreControllerSymbol = Symbol.for(
+  "fig.data-store-controller",
+);
+
+export interface DataStoreControllerState {
+  host: FigDataStoreHost | null;
+}
+
+/** Checks whether data store controller. */
+export function isDataStoreController(
+  value: unknown,
+): value is FigDataStoreController {
+  return (
+    isAttributableError(value) &&
+    Object.hasOwn(value, DataStoreControllerSymbol)
+  );
+}
+
+/** Attach data store. */
+export function attachDataStore(
+  controller: FigDataStoreController,
+  host: FigDataStoreHost,
+  initialData?: readonly FigDataHydrationEntry[],
+): DataStore {
+  if (initialData !== undefined) {
+    throw new Error(
+      "Pass initialData to createDataStore(), not the renderer, when adopting a data store.",
+    );
+  }
+  const state = (
+    controller as FigDataStoreController &
+      Record<symbol, DataStoreControllerState | undefined>
+  )[DataStoreControllerSymbol];
+  if (state === undefined) {
+    throw new Error("dataStore must be created with createDataStore().");
+  }
+  if (state.host !== null) {
+    throw new Error("A data store can only be adopted by one Fig renderer.");
+  }
+  state.host = host;
+  return controller as unknown as DataStore;
+}
+
 // The host callbacks a renderer hands to the data-store factory. Structurally
 // compatible with @bgub/fig's DataStoreHost so its renderer store can
 // register directly.
@@ -310,6 +387,19 @@ export function setCurrentDataStore(
   const previousStore = currentDataStore;
   currentDataStore = store;
   return previousStore;
+}
+
+/** Runs a callback with `store` installed as the ambient data store. */
+export function withDataStore<T>(
+  store: FigDataStore | null,
+  callback: () => T,
+): T {
+  const previousStore = setCurrentDataStore(store);
+  try {
+    return callback();
+  } finally {
+    setCurrentDataStore(previousStore);
+  }
 }
 
 /** Marks data resource error. */
