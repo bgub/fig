@@ -9,12 +9,13 @@ import {
   useState,
   useTransition,
 } from "@bgub/fig";
-import { beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createRoot, flushSync } from "./index.ts";
 import { act } from "./act.ts";
 import { deferred, FakeElement, installFakeDocument } from "./test-utils.ts";
 
 import { IdleLane, runWithPriority } from "../../fig-reconciler/src/lanes.ts";
+import * as scheduler from "../../fig-reconciler/src/scheduler.ts";
 
 function idle(fn: () => void) {
   runWithPriority(IdleLane, fn);
@@ -43,6 +44,9 @@ installFakeDocument();
 const h = createElement;
 beforeEach(() => {
   textCache.clear();
+});
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 function Text({ text }: { text: string }) {
@@ -408,6 +412,196 @@ it("retries a Suspense fallback when a pre-fallback Idle batch unblocks the prim
   expect(visible(container)).toBe("O1S2");
   flushSync(() => root.unmount());
 });
+
+it("does not resurrect DefaultLane or spuriously retry Suspense from nested hidden Activity updates", async () => {
+  let setOuter!: (n: number) => void;
+  let setHiddenCount!: (fn: (n: number) => number) => void;
+  let setBlock!: (v: boolean) => void;
+  let blockerRenders = 0;
+  const { container, root } = mount();
+
+  function Outer() {
+    const [n, set] = useState(0);
+    setOuter = set;
+    return h(AsyncText, { text: `O${n}` });
+  }
+  function Blocker() {
+    const [block, set] = useState(false);
+    setBlock = set;
+    blockerRenders += 1;
+    if (block) readPromise(getText("Blocked").promise);
+    return h(Text, { text: "Ready" });
+  }
+  function HiddenChild() {
+    const [n, set] = useState(0);
+    setHiddenCount = set;
+    return h(Text, { text: `H${n}` });
+  }
+
+  await resolveText("O0");
+  await act(() =>
+    root.render([
+      h(Outer, { key: "o" }),
+      h(
+        Suspense,
+        { key: "s", fallback: h(Text, { text: "Loading" }) },
+        h(Blocker),
+        h(Activity, { mode: "hidden" }, h(HiddenChild)),
+      ),
+    ]),
+  );
+  expect(visible(container)).toBe("O0Ready");
+
+  // 1. Interleaved DefaultLane update on nested hidden Activity must not
+  //    resurrect DefaultLane and trigger a spurious second Blocker render.
+  blockerRenders = 0;
+  let yielded = false;
+  const origShouldYield = scheduler.shouldYieldToHost;
+  vi.spyOn(scheduler, "shouldYieldToHost").mockImplementation(() => {
+    if (!yielded) {
+      yielded = true;
+      setHiddenCount((n) => n + 1);
+      return true;
+    }
+    return origShouldYield();
+  });
+  await act(() => setBlock(true));
+  vi.restoreAllMocks();
+  expect(visible(container)).toBe("O0Loading");
+  expect(blockerRenders).toBe(1);
+
+  // 2. An unrelated Idle batch updating Outer + HiddenChild must not
+  //    spuriously retry Blocker when Outer resolves.
+  await act(() => setBlock(false));
+  expect(visible(container)).toBe("O0Ready");
+  blockerRenders = 0;
+  await act(() =>
+    idle(() => {
+      setOuter(1);
+      setHiddenCount((n) => n + 1);
+    }),
+  );
+  flushSync(() => setBlock(true));
+  expect(visible(container)).toBe("O0Loading");
+  expect(blockerRenders).toBe(1);
+
+  await act(() => resolveText("O1"));
+  expect(visible(container)).toBe("O1Loading");
+  expect(blockerRenders).toBe(1);
+  flushSync(() => root.unmount());
+});
+
+it("does not eagerly retry Suspense at visible priority when hidden inside an outer hidden Activity", async () => {
+  let setOuter!: (n: number) => void;
+  let setHidden!: (v: boolean) => void;
+  let setStep!: (u: number | ((n: number) => number)) => void;
+  let childRenders = 0;
+  const { container, root } = mount();
+
+  function Outer() {
+    const [n, set] = useState(0);
+    setOuter = set;
+    return h(AsyncText, { text: `O${n}` });
+  }
+  function Child() {
+    const [step, set] = useState(0);
+    setStep = set;
+    childRenders += 1;
+    return step === 1
+      ? h(AsyncText, { text: "Async1" })
+      : h(Text, { text: `S${step}` });
+  }
+  function App() {
+    const [hidden, set] = useState(false);
+    setHidden = set;
+    return [
+      h(Outer, { key: "o" }),
+      h(
+        Activity,
+        { key: "a", mode: hidden ? "hidden" : "visible" },
+        h(Suspense, { fallback: h(Text, { text: "Loading" }) }, h(Child)),
+      ),
+    ];
+  }
+
+  await resolveText("O0");
+  await act(() => root.render(h(App)));
+  expect(visible(container)).toBe("O0S0");
+
+  // Pending Idle batch on Outer + Child, then hide outer Activity while Child
+  // also suspends on step=1 in the same commit.
+  await act(() =>
+    idle(() => {
+      setOuter(1);
+      setStep((n) => n + 1);
+    }),
+  );
+  flushSync(() => {
+    setHidden(true);
+    setStep((n) => n + 1);
+  });
+  expect(visible(container)).toBe("O0");
+  const rendersAfterHide = childRenders;
+
+  // Resolving Outer commits O1 without eagerly retrying the hidden Suspense
+  // primary at visible priority; revealing Activity later commits S2.
+  await act(() => resolveText("O1"));
+  expect(visible(container)).toBe("O1");
+  expect(childRenders).toBe(rendersAfterHide);
+
+  await act(() => setHidden(false));
+  expect(visible(container)).toBe("O1S2");
+  flushSync(() => root.unmount());
+});
+
+for (const mode of ["transition", "idle"] as const) {
+  it(`retries Suspense when an interleaved ${mode} update arrives on a child inside a revealing Activity`, async () => {
+    let setHidden!: (v: boolean) => void;
+    let setStep!: (u: number | ((n: number) => number)) => void;
+    const { container, root } = mount();
+
+    function Child() {
+      const [step, set] = useState(0);
+      setStep = set;
+      return step === 1
+        ? h(AsyncText, { text: "Async1" })
+        : h(Text, { text: `S${step}` });
+    }
+    function App() {
+      const [hidden, set] = useState(true);
+      setHidden = set;
+      return h(
+        Activity,
+        { mode: hidden ? "hidden" : "visible" },
+        h(Suspense, { fallback: h(Text, { text: "Loading" }) }, h(Child)),
+      );
+    }
+
+    await act(() => root.render(h(App)));
+    expect(visible(container)).toBe("");
+
+    let yielded = false;
+    const origShouldYield = scheduler.shouldYieldToHost;
+    vi.spyOn(scheduler, "shouldYieldToHost").mockImplementation(() => {
+      if (!yielded) {
+        yielded = true;
+        const schedule = () => setStep((n) => n + 1);
+        if (mode === "transition") transition(schedule);
+        else idle(schedule);
+        return true;
+      }
+      return origShouldYield();
+    });
+
+    await act(() => {
+      setHidden(false);
+      setStep((n) => n + 1);
+    });
+    vi.restoreAllMocks();
+    expect(visible(container)).toBe("S2");
+    flushSync(() => root.unmount());
+  });
+}
 
 it("applies a pre-fallback transition update on the reveal commit without a stale frame", async () => {
   let setCount!: (fn: (n: number) => number) => void;

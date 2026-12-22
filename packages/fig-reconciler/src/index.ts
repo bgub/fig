@@ -737,6 +737,7 @@ interface ExternalStoreState<T, Owner> {
 interface SuspenseFallbackState<Container, Instance, TextInstance> {
   kind: "fallback";
   primaryChild: Fiber<Container, Instance, TextInstance> | null;
+  revealed?: Set<Fiber<Container, Instance, TextInstance>>;
 }
 
 interface DehydratedSuspenseState<Instance, TextInstance> {
@@ -5530,7 +5531,24 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
 
     if (currentPrimary !== null) {
-      boundary.boundaryState = { kind: "fallback", primaryChild: null };
+      let revealed: Set<F> | undefined;
+      if (boundary.child !== null) {
+        walkFiberForest(boundary.child.child, (wip) => {
+          if ((wip.flags & AdoptedFlag) !== 0) return false;
+          if (wip.tag === ActivityTag && wip.type !== null) {
+            if (isHiddenBoundary(wip)) return false;
+            if (wip.alternate !== null && isHiddenBoundary(wip.alternate)) {
+              (revealed ??= new Set()).add(wip.alternate);
+            }
+          }
+          return true;
+        });
+      }
+      boundary.boundaryState = {
+        kind: "fallback",
+        primaryChild: null,
+        revealed,
+      };
       boundary.deletions = null;
       boundary.flags &= ~DeletionFlag;
       const primary = suspensePrimaryWorkInProgress(
@@ -6205,24 +6223,53 @@ export function createRenderer<Container, Instance, TextInstance>(
       const changed = (cursor.flags & VisibilityFlag) !== 0;
       if (prepare && changed && boundaryHidden && cursor.child !== null) {
         const state = cursor.boundaryState as ActivityState<Instance>;
+        const suspenseState =
+          cursor.type === null && cursor.return !== null
+            ? fiberSuspenseState(cursor.return)
+            : null;
+        const revealed =
+          suspenseState?.kind === "fallback"
+            ? suspenseState.revealed
+            : undefined;
+        if (suspenseState?.kind === "fallback") {
+          suspenseState.revealed = undefined;
+        }
         let retryLanes = NoLanes;
         // Bailouts can leave descendants outside the commit index. Retire
         // the whole forest before cleanup in this or any sibling boundary.
-        walkFiberForest(cursor.child, (owner) => {
-          // Internal Suspense primaries park work until retry. Ordinary
-          // Activity boundaries must retain their offscreen work.
-          if (cursor.type === null) {
-            if (
-              includesSomeLane(owner.lanes | owner.childLanes, OffscreenLane)
-            ) {
-              state.parkedOffscreen = true;
+        const hideForest = (first: F | null, collectRetry: boolean): void => {
+          walkFiberForest(first, (owner) => {
+            // Internal Suspense primaries park work until retry. Ordinary
+            // Activity boundaries must retain their offscreen work.
+            if (cursor.type === null) {
+              if (
+                includesSomeLane(owner.lanes | owner.childLanes, OffscreenLane)
+              ) {
+                state.parkedOffscreen = true;
+              }
+              owner.lanes = NoLanes;
+              owner.childLanes = NoLanes;
+              const nestedHidden =
+                isHiddenBoundary(owner) &&
+                owner.type !== null &&
+                !revealed?.has(owner);
+              retryLanes |= trackHiddenHookUpdates(
+                root,
+                owner,
+                collectRetry && !nestedHidden,
+              );
+              deactivateFiberHooks(owner, true);
+              if (collectRetry && nestedHidden) {
+                hideForest(owner.child, false);
+                return false;
+              }
+            } else {
+              deactivateFiberHooks(owner, false);
             }
-            owner.lanes = NoLanes;
-            owner.childLanes = NoLanes;
-            retryLanes |= trackHiddenHookUpdates(root, owner);
-          }
-          deactivateFiberHooks(owner, cursor.type === null);
-        });
+            return true;
+          });
+        };
+        hideForest(cursor.child, !hidden);
         if (retryLanes !== NoLanes && cursor.return !== null) {
           // Pending updates from other batches (such as an Idle/Transition
           // update that arrived before fallback) must still retry this
@@ -6272,7 +6319,11 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
   }
 
-  function trackHiddenHookUpdates(root: R, owner: F): Lanes {
+  function trackHiddenHookUpdates(
+    root: R,
+    owner: F,
+    collectRetry: boolean,
+  ): Lanes {
     let retryLanes = NoLanes;
     for (const hook of owner.memoizedState) {
       if (
@@ -6283,8 +6334,12 @@ export function createRenderer<Container, Instance, TextInstance>(
         continue;
       }
       const queued = hook as QueuedHook;
-      retryLanes |= trackHiddenUpdates(root, queued.baseQueue);
-      retryLanes |= trackHiddenUpdates(root, queued.queue.pending);
+      retryLanes |= trackHiddenUpdates(root, queued.baseQueue, collectRetry);
+      retryLanes |= trackHiddenUpdates(
+        root,
+        queued.queue.pending,
+        collectRetry,
+      );
     }
     return retryLanes;
   }
@@ -6292,6 +6347,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   function trackHiddenUpdates(
     root: R,
     updates: readonly HookUpdate<unknown>[] | null,
+    collectRetry: boolean,
   ): Lanes {
     if (updates === null) return NoLanes;
     let retryLanes = NoLanes;
@@ -6303,13 +6359,14 @@ export function createRenderer<Container, Instance, TextInstance>(
       ) {
         root.hiddenUpdates.push(update);
       }
+      if (!collectRetry) continue;
       const lane = update.hiddenUpdate?.lane || update.lane;
       if (
         lane !== NoLane &&
         lane !== OffscreenLane &&
         (update.hiddenUpdate?.interleaved ||
-          !includesSomeLane(root.renderLanes, lane)) &&
-        includesSomeLane(root.pendingLanes, lane)
+          (!includesSomeLane(root.renderLanes, lane) &&
+            includesSomeLane(root.pendingLanes, lane)))
       ) {
         retryLanes |= lane;
       }
