@@ -101,8 +101,9 @@ export function usePopover(options: PopoverOptions = {}): PopoverParts {
         popup.requested() &&
         !containsPopup(target, activeElement) &&
         (!target.showPopover ||
+          !activeElement ||
           activeElement === body ||
-          activeElement === registry.anchor())
+          registry.anchor()?.contains(activeElement))
       )
         target.querySelector<HTMLElement>("[autofocus]")?.focus();
     } else if (activeElement === body || containsPopup(target, activeElement))

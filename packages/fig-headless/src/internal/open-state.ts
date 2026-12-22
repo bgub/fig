@@ -21,8 +21,12 @@ export function useOpenState(options: OpenStateOptions, reconcile: () => void) {
     onChange: options.onOpenChange,
     reconcile,
   });
-  const requestOpen = (next: boolean, event: Event | null, trigger?: Element) =>
-    state.change(next, createChangeDetails(event, trigger));
+  const requestOpen = (
+    next: boolean,
+    event: Event | null,
+    trigger?: Element,
+    previous?: boolean,
+  ) => state.change(next, createChangeDetails(event, trigger), previous);
   return {
     open: state.value,
     requested: state.current,

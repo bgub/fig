@@ -572,3 +572,106 @@ it("focuses a lazy autofocus target mounted after a native open", async () => {
   await act(() => {});
   expect(document.activeElement).toBe(requiredElement(host, "[data-filter]"));
 });
+
+it("dismisses a controlled popover when focus moves outside before a native open commits", async () => {
+  const changes: boolean[] = [];
+  function ControlledPanel() {
+    const [open, setOpen] = useState(false);
+    const popup = usePopover({
+      open,
+      onOpenChange: (next) => {
+        changes.push(next);
+        setOpen(next);
+      },
+    });
+    return (
+      <>
+        <button data-trigger="" mix={popup.trigger()}>
+          Open
+        </button>
+        <div data-popover="" mix={popup.popover()}>
+          <input data-filter="" autofocus />
+          <button data-apply="">Apply</button>
+        </div>
+        <button data-outside="">Outside</button>
+      </>
+    );
+  }
+  const host = await render(<ControlledPanel />);
+  const trigger = requiredElement(host, "[data-trigger]");
+  const panel = requiredElement(host, "[data-popover]");
+  const filter = requiredElement(host, "[data-filter]");
+  const outside = requiredElement(host, "[data-outside]");
+  let nativeOpen = false;
+  const nativeMatches = panel.matches.bind(panel);
+  Object.assign(panel, {
+    showPopover() {
+      nativeOpen = true;
+      panel.dispatchEvent(toggleEvent("beforetoggle", "open"));
+      panel.querySelector<HTMLElement>("[autofocus]")?.focus();
+    },
+    hidePopover() {
+      nativeOpen = false;
+      panel.dispatchEvent(toggleEvent("beforetoggle", "closed"));
+    },
+    matches(selector: string) {
+      return selector === ":popover-open"
+        ? nativeOpen
+        : nativeMatches(selector);
+    },
+  });
+
+  panel.showPopover();
+  expect(document.activeElement).toBe(filter);
+  outside.focus();
+  await act(() => {});
+  expect(nativeOpen).toBe(false);
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(outside);
+  expect(changes).toEqual([true, false]);
+});
+
+it("focuses a lazy autofocus target when focus is on a trigger descendant", async () => {
+  function LazyPanel() {
+    const popup = usePopover();
+    return (
+      <>
+        <button data-trigger="" mix={popup.trigger()}>
+          <span data-label="" tabindex={0}>
+            Open
+          </span>
+        </button>
+        <div data-popover="" mix={popup.popover()}>
+          {popup.open && <input data-filter="" autofocus />}
+        </div>
+      </>
+    );
+  }
+  const host = await render(<LazyPanel />);
+  const label = requiredElement(host, "[data-label]");
+  const panel = requiredElement(host, "[data-popover]");
+  let nativeOpen = false;
+  const nativeMatches = panel.matches.bind(panel);
+  Object.assign(panel, {
+    showPopover() {
+      nativeOpen = true;
+      panel.dispatchEvent(toggleEvent("beforetoggle", "open"));
+      panel.querySelector<HTMLElement>("[autofocus]")?.focus();
+    },
+    hidePopover() {
+      nativeOpen = false;
+      panel.dispatchEvent(toggleEvent("beforetoggle", "closed"));
+    },
+    matches(selector: string) {
+      return selector === ":popover-open"
+        ? nativeOpen
+        : nativeMatches(selector);
+    },
+  });
+
+  label.focus();
+  panel.showPopover();
+  expect(document.activeElement).toBe(label);
+  await act(() => {});
+  expect(document.activeElement).toBe(requiredElement(host, "[data-filter]"));
+});

@@ -19,6 +19,12 @@ export function usePopupState(
   useBeforeLayout(() => {
     if (state.open === state.requested()) tracker.native = undefined;
   });
+  const getOpen = () => tracker.native ?? state.open;
+  function requestOpen(next: boolean, event: Event | null, trigger?: Element) {
+    const accepted = state.requestOpen(next, event, trigger, tracker.native);
+    if (accepted && tracker.native !== undefined) tracker.native = next;
+    return accepted;
+  }
   function nativeToggle(event: Event) {
     if (event.defaultPrevented) return;
     // beforetoggle is synchronous; toggle is a queued notification that can
@@ -30,7 +36,10 @@ export function usePopupState(
     const next = toggledOpen(event);
     if (next == null) return;
     // Before/after notifications describe one transition, not two requests.
-    if (next !== state.requested() && !state.requestOpen(next, event)) {
+    if (
+      next !== (tracker.native ?? state.requested()) &&
+      !requestOpen(next, event)
+    ) {
       event.preventDefault();
       return;
     }
@@ -38,7 +47,8 @@ export function usePopupState(
   }
   return {
     ...state,
+    requestOpen,
     nativeToggle,
-    getOpen: () => tracker.native ?? state.open,
+    getOpen,
   };
 }
