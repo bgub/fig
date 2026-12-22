@@ -1925,6 +1925,8 @@ export function createRenderer<Container, Instance, TextInstance>(
         rootOfOrNull(fiber) === null &&
         (fiber.alternate === null || rootOfOrNull(fiber.alternate) === null)
       ) {
+        // A dead marker would hold back other hidden Activities.
+        if (marker !== undefined) marker.lane = NoLane;
         continue;
       }
       if (marker !== undefined && marker.lane !== NoLane) {

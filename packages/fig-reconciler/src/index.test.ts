@@ -2330,6 +2330,34 @@ describe("reconciler", () => {
     );
   });
 
+  it("throws an Activity hydration support diagnostic when the group is incomplete", () => {
+    const boundary = new TestElement("template");
+    const { flushSync, hydrateRoot } = createRenderer({
+      ...host,
+      getFirstHydratableChild: () => boundary,
+      getNextHydratableSibling: () => null,
+      canHydrateInstance: () => false,
+      canHydrateTextInstance: () => false,
+      clearContainer: () => undefined,
+      getActivityBoundary: () => boundary,
+    });
+
+    expect(() =>
+      flushSync(() =>
+        hydrateRoot(
+          new TestElement("root"),
+          createElement(
+            Activity,
+            { mode: "hidden" },
+            createElement("span", null),
+          ),
+        ),
+      ),
+    ).toThrow(
+      "Activity hydration is not supported by this renderer: missing getFirstActivityHydratable.",
+    );
+  });
+
   it("throws a hoisted asset support diagnostic when the group is incomplete", () => {
     const { createRoot, flushSync } = createRenderer({
       ...host,

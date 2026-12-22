@@ -479,4 +479,65 @@ describe("updates that arrive while a render is yielded", () => {
     expect(snapshots[0]).toBe("1;1;1;");
     expect(container.textContent).toBe("1;11;1;");
   });
+
+  it("does not let a deleted component's update hold back other hidden Activities", async () => {
+    const gate = deferred<void>();
+    let setShowChild!: StateSetter<boolean>;
+    let setChild!: StateSetter<number>;
+    let setSibling!: StateSetter<number>;
+    let setOther!: StateSetter<number>;
+    let renderedOther = 0;
+
+    function Sibling() {
+      const [n, set] = useState(0);
+      setSibling = set;
+      if (n === 1) readPromise(gate.promise);
+      return h("span", null, n);
+    }
+    function Child() {
+      const [n, set] = useState(0);
+      setChild = set;
+      return h("span", null, n);
+    }
+    function Other() {
+      const [n, set] = useState(0);
+      setOther = set;
+      renderedOther = n;
+      return h("span", null, n);
+    }
+    function App() {
+      const [showChild, set] = useState(true);
+      setShowChild = set;
+      return h(
+        "div",
+        null,
+        h(Suspense, { fallback: h("i", null, "loading") }, h(Sibling, null)),
+        h(Activity, { mode: "hidden" }, showChild ? h(Child, null) : null),
+        h(Activity, { mode: "hidden" }, h(Other, null)),
+      );
+    }
+
+    const container = new FakeElement("root");
+    const root = createRoot(container as unknown as Element);
+    roots.push(root);
+    flushSync(() => root.render(h(App, null)));
+
+    const injected = yieldAt(4, () => {
+      transition(() => {
+        setSibling(1);
+        setChild(1);
+      });
+    });
+    setShowChild(false);
+    await waitForHostTurns(20);
+    expect(injected()).toBe(true);
+
+    // The transition is still suspended on Sibling.
+    setOther(42);
+    await waitForHostTurns(20);
+    expect(renderedOther).toBe(42);
+
+    gate.resolve(undefined);
+    await waitForHostTurns(10);
+  });
 });
