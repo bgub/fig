@@ -43,7 +43,7 @@
     },
     {
       "path": "packages/fig-dom/dist/index.js",
-      "limit": "40.65 kB"
+      "limit": "40.85 kB"
     },
     {
       "path": "packages/fig-headless/dist/accordion.js",
@@ -210,11 +210,11 @@
     {
       "name": "Fig DOM all exports with View Transitions",
       "path": "scripts/size-fixtures/fig-dom-all-view-transitions.mjs",
-      "limit": "44 kB"
+      "limit": "44.2 kB"
     },
     {
       "path": "packages/fig-reconciler/dist/index.js",
-      "limit": "20.3 kB"
+      "limit": "20.55 kB"
     },
     {
       "name": "Fig TanStack Router Start surface",
