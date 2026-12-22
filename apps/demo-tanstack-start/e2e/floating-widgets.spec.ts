@@ -185,6 +185,7 @@ test("Popover autofocus, Tab navigation, and programmatic dismissal follow nativ
   expect(
     await popup.evaluate((node) => node.contains(document.activeElement)),
   ).toBe(false);
+  await expect(popup).toBeHidden();
   expect(errors()).toEqual([]);
 });
 
