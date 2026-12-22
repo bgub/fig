@@ -68,9 +68,11 @@ interface Entry<Owner extends object> {
   // Single mutually-exclusive retention timer: either preload or inactive.
   timer: TimerHandle | null;
   isPreloadTimer: boolean;
-  // Set while `value` holds a transfer form: one hydrated and awaiting its
-  // resource, or the live value's own form, frozen by `dispose`.
-  transferred: false | "hydrated" | "frozen";
+  // "form" while `value` holds a transfer form: one hydrated and awaiting its
+  // resource, or the live value's own, frozen by `dispose`. "discarded" once a
+  // hydrated form is invalidated; `stale` alone does not mean that, since a
+  // watch that fails or stops sets it too.
+  transferred: false | "form" | "discarded";
   // A transfer form waiting for the next load (`UNSET` when none).
   seed: unknown;
   key: DataResourceKey;
@@ -330,7 +332,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
         const transferred = transferValue(entry);
         if (transferred === UNSET) continue;
         entry.value = transferred;
-        if (entry.transferred === false) entry.transferred = "frozen";
+        entry.transferred = "form";
       } catch (error) {
         if (failure === UNSET) failure = error;
       }
@@ -399,7 +401,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
       "fulfilled",
       hydrated.value,
     );
-    entry.transferred = "hydrated";
+    entry.transferred = "form";
     entryMap.set(storeKey, entry);
     notifyEntryChange(entry);
   }
@@ -765,9 +767,9 @@ export function createRendererDataStore<Owner extends object, Lane>(
       if (__DEV__) diagnoseEntryDrift(current, resource, key, fingerprint);
       current.resource ??= resource as DataResource<unknown[], unknown>;
       if (current.transferred && typeof resource.transfer === "function") {
-        current.transferred = false;
         // An invalidated form is out of date, so the next load starts without it.
-        if (!current.stale) current.seed = current.value;
+        if (current.transferred === "form") current.seed = current.value;
+        current.transferred = false;
         current.value = undefined;
         current.status = "pending";
       }
@@ -837,7 +839,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
     const prevPending = entry.pending;
     entry.valueLoad = load as PendingLoad<unknown> | null;
     entry.value = value;
-    entry.transferred = transferred && "hydrated";
+    entry.transferred = transferred && "form";
     entry.seed = UNSET;
     settleFulfilled(entry, stale);
     if (load !== null) {
@@ -1247,6 +1249,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
     entry.invalidationVersion += 1;
     entry.stale = true;
     entry.seed = UNSET;
+    if (entry.transferred === "form") entry.transferred = "discarded";
     entry.refreshError = UNSET;
     let retiredLoad: PendingLoad<unknown> | null = null;
     if (
@@ -1418,9 +1421,8 @@ function transferValue<Owner extends object>(entry: Entry<Owner>): unknown {
   const transfer = entry.resource?.transfer;
   if (!entryHasValue(entry) || transfer === false) return UNSET;
   if (transfer === undefined) return entry.value;
-  // An invalidated form is out of date, so it is not passed on.
-  if (entry.transferred === "hydrated" && entry.stale) return UNSET;
-  if (entry.transferred !== false) return entry.value;
+  if (entry.transferred === "discarded") return UNSET;
+  if (entry.transferred === "form") return entry.value;
   const value = transfer(entry.value);
   return value === undefined ? UNSET : value;
 }

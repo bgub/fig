@@ -2341,6 +2341,49 @@ describe("transferred values", () => {
       expect(store.snapshot()).toEqual([{ key, value: "form:live" }]);
     });
 
+    it.each(["fails", "is released"] as const)(
+      "keeps an unread form when its watch %s",
+      async (end) => {
+        const forms: unknown[] = [];
+        let fail!: (error: unknown) => void;
+        const resource = dataResource<[], string, string>({
+          key: () => key,
+          load: ({ transferred }) => {
+            forms.push(transferred);
+            return transferred ?? "live";
+          },
+          transfer: (value) => value,
+          watch: (context) => {
+            fail = context.fail;
+          },
+        });
+        const store = createRendererDataStore<object, null>({
+          getLane: () => null,
+          schedule: () => undefined,
+          watchSources: true,
+        });
+        const owner = {};
+        const reads: FigDataReads = new Map();
+        store.readData(resource, [], reads);
+        store.commitDataDependencies(owner, null, reads);
+        await Promise.resolve();
+        expect(store.inspectDataEntries()[0]?.watching).toBe(true);
+
+        store.hydrate([{ key, value: "form" }]);
+        if (end === "fails") fail(new Error("offline"));
+        else {
+          store.releaseDataOwner(owner);
+          await Promise.resolve();
+          expect(store.inspectDataEntries()[0]?.watching).toBeUndefined();
+        }
+        expect(store.inspectDataEntries()[0]?.stale).toBe(true);
+        expect(store.snapshot()).toEqual([{ key, value: "form" }]);
+        await expect(store.ensureData(resource)).resolves.toBe("form");
+        expect(forms).toEqual([undefined, "form"]);
+        store.dispose();
+      },
+    );
+
     it("warns when another resource reads a key an invalidation named", async () => {
       const define = () =>
         dataResource<[], string>({ key: () => key, load: () => "live" });
