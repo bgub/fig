@@ -201,8 +201,10 @@ async function runFuzzSeed(seed: number, injectYields: boolean) {
       const setTarget = target === "A" ? setHiddenA : setHiddenB;
       ops.push(`${hide ? "hide" : "show"}${target}`);
       trace.push(`op ${hide ? "hide" : "show"}${target}`);
-      if (rand() < 0.5) flushSync(() => setTarget(hide));
-      else transition(() => setTarget(hide));
+      const toggleKind = rand();
+      if (toggleKind < 0.34) flushSync(() => setTarget(hide));
+      else if (toggleKind < 0.67) transition(() => setTarget(hide));
+      else setTarget(hide);
     } else if (r < 0.88) {
       const pending = [...gates.entries()];
       if (pending.length) {

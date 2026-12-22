@@ -1,4 +1,5 @@
 import {
+  Activity,
   createElement,
   readPromise,
   Suspense,
@@ -731,3 +732,325 @@ it.each(["preserved", "root"] as const)(
     expect(container.textContent).toBe("o:2c:2");
   },
 );
+
+it.each([
+  { batchKind: "transition", revealAlsoUpdates: false },
+  { batchKind: "transition", revealAlsoUpdates: true },
+  { batchKind: "idle", revealAlsoUpdates: false },
+  { batchKind: "idle", revealAlsoUpdates: true },
+] as const)(
+  "rebases interleaved $batchKind updates on a revealing Activity without tearing (revealAlsoUpdates: $revealAlsoUpdates)",
+  async ({ batchKind, revealAlsoUpdates }) => {
+    let setHidden!: StateSetter<boolean>;
+    let setOther!: StateSetter<number>;
+    let setChild!: StateSetter<number>;
+    let otherRenderedAfterReveal = false;
+    let revealStarted = false;
+    const commits: string[] = [];
+
+    function Other() {
+      const [n, set] = useState(0);
+      setOther = set;
+      if (revealStarted) otherRenderedAfterReveal = true;
+      useBeforePaint(() => {
+        commits.push(container.textContent);
+      }, [n]);
+      return createElement("span", null, `o:${n}`);
+    }
+    function Child() {
+      const [n, set] = useState(0);
+      setChild = set;
+      useBeforePaint(() => {
+        commits.push(container.textContent);
+      }, [n]);
+      return createElement("span", null, `c:${n}`);
+    }
+    function App() {
+      const [hidden, set] = useState(true);
+      setHidden = set;
+      return createElement(
+        "div",
+        null,
+        createElement(Other, { key: "o" }),
+        createElement(
+          Activity,
+          { key: "a", mode: hidden ? "hidden" : "visible" },
+          createElement(Child, { key: "c" }),
+        ),
+      );
+    }
+
+    const container = new FakeElement("root");
+    const root = createRoot(container as unknown as Element);
+    roots.push(root);
+    flushSync(() => root.render(createElement(App)));
+    commits.length = 0;
+
+    let interleaved = false;
+    const shouldYield = scheduler.shouldYieldToHost;
+    vi.spyOn(scheduler, "shouldYieldToHost").mockImplementation(() => {
+      if (otherRenderedAfterReveal && !interleaved) {
+        interleaved = true;
+        const dispatch = () => {
+          setOther((n) => n + 1);
+          setChild((n) => n + 1);
+        };
+        if (batchKind === "transition") transition(dispatch);
+        else runWithPriority(IdleLane, dispatch);
+        return true;
+      }
+      return shouldYield();
+    });
+
+    revealStarted = true;
+    setHidden(false);
+    if (revealAlsoUpdates) {
+      setOther((n) => n + 1);
+      setChild((n) => n + 1);
+    }
+
+    await waitForHostTurns(25);
+    expect(interleaved).toBe(true);
+    const expectedFinal = revealAlsoUpdates ? "o:2c:2" : "o:1c:1";
+    expect(container.textContent).toBe(expectedFinal);
+    for (const snapshot of commits) {
+      const match = /^o:(\d+)c:(\d+)$/.exec(snapshot);
+      if (match) expect(match[1]).toBe(match[2]);
+    }
+  },
+);
+
+it("keeps a solo DefaultLane interleaved update on a revealing Activity ahead of IdleLane", async () => {
+  let setHidden!: StateSetter<boolean>;
+  let setOther!: StateSetter<number>;
+  let setChild!: StateSetter<number>;
+  let otherRenderedAfterReveal = false;
+  let revealStarted = false;
+  const order: string[] = [];
+
+  function Other() {
+    const [n, set] = useState(0);
+    setOther = set;
+    if (revealStarted) otherRenderedAfterReveal = true;
+    useBeforePaint(() => {
+      if (n > 0) order.push(`other:${n}`);
+    }, [n]);
+    return createElement("span", null, `o:${n}`);
+  }
+  function Child() {
+    const [n, set] = useState(0);
+    setChild = set;
+    useBeforePaint(() => {
+      if (n > 0) order.push(`child:${n}`);
+    }, [n]);
+    return createElement("span", null, `c:${n}`);
+  }
+  function App() {
+    const [hidden, set] = useState(true);
+    setHidden = set;
+    return createElement(
+      "div",
+      null,
+      createElement(Other, { key: "o" }),
+      createElement(
+        Activity,
+        { key: "a", mode: hidden ? "hidden" : "visible" },
+        createElement(Child, { key: "c" }),
+      ),
+    );
+  }
+
+  const container = new FakeElement("root");
+  const root = createRoot(container as unknown as Element);
+  roots.push(root);
+  flushSync(() => root.render(createElement(App)));
+
+  let interleaved = false;
+  const shouldYield = scheduler.shouldYieldToHost;
+  vi.spyOn(scheduler, "shouldYieldToHost").mockImplementation(() => {
+    if (otherRenderedAfterReveal && !interleaved) {
+      interleaved = true;
+      setChild(1);
+      runWithPriority(IdleLane, () => setOther(1));
+      return true;
+    }
+    return shouldYield();
+  });
+
+  revealStarted = true;
+  setHidden(false);
+
+  await waitForHostTurns(25);
+  expect(interleaved).toBe(true);
+  expect(container.textContent).toBe("o:1c:1");
+  expect(order).toEqual(["child:1", "other:1"]);
+});
+
+it.each([
+  "already-fallback",
+  "committed-fallback",
+  "hiding-on-reveal",
+] as const)(
+  "rebases interleaved transition updates inside a %s Suspense primary under a revealing Activity",
+  async (mode) => {
+    const unresolved = new Promise<void>(() => {});
+    let setHidden!: StateSetter<boolean>;
+    let setOther!: StateSetter<number>;
+    let setChild!: StateSetter<number>;
+    let setSuspend!: StateSetter<boolean>;
+    let otherRenderedAfterReveal = false;
+    let revealStarted = false;
+    let shouldSuspend = mode === "already-fallback";
+    const commits: string[] = [];
+
+    function Other() {
+      const [n, set] = useState(0);
+      setOther = set;
+      if (revealStarted) otherRenderedAfterReveal = true;
+      useBeforePaint(() => {
+        commits.push(container.textContent);
+      }, [n]);
+      return createElement("span", null, `o:${n}`);
+    }
+    function Child() {
+      const [n, set] = useState(0);
+      const [suspend, setS] = useState(false);
+      setChild = set;
+      setSuspend = setS;
+      if ((shouldSuspend || suspend) && n === 0) readPromise(unresolved);
+      useBeforePaint(() => {
+        commits.push(container.textContent);
+      }, [n]);
+      return createElement("span", null, `c:${n}`);
+    }
+    function App() {
+      const [hidden, set] = useState(true);
+      setHidden = set;
+      return createElement(
+        "div",
+        null,
+        createElement(Other, { key: "o" }),
+        createElement(
+          Activity,
+          { key: "a", mode: hidden ? "hidden" : "visible" },
+          createElement(
+            Suspense,
+            { key: "s", fallback: createElement("i", null, "L") },
+            createElement(Child, { key: "c" }),
+          ),
+        ),
+      );
+    }
+
+    const container = new FakeElement("root");
+    const root = createRoot(container as unknown as Element);
+    roots.push(root);
+    flushSync(() => root.render(createElement(App)));
+    // Wait for hidden Activity prerender to settle before revealing.
+    await waitForHostTurns(10);
+    if (mode === "committed-fallback") {
+      setSuspend(true);
+      await waitForHostTurns(10);
+    }
+    commits.length = 0;
+
+    let interleaved = false;
+    const shouldYield = scheduler.shouldYieldToHost;
+    vi.spyOn(scheduler, "shouldYieldToHost").mockImplementation(() => {
+      if (otherRenderedAfterReveal && !interleaved) {
+        interleaved = true;
+        transition(() => {
+          setOther(1);
+          setChild(1);
+        });
+        return true;
+      }
+      return shouldYield();
+    });
+
+    shouldSuspend = true;
+    revealStarted = true;
+    setHidden(false);
+
+    await waitForHostTurns(25);
+    expect(interleaved).toBe(true);
+    expect(container.textContent).toBe("o:1c:1");
+    for (const snapshot of commits) {
+      expect(snapshot).not.toBe("o:1L");
+      expect(snapshot).not.toBe("o:1c:0");
+    }
+  },
+);
+
+it("does not rebase interleaved updates inside a nested still-hidden Activity when only the outer Activity reveals", async () => {
+  let setOuterHidden!: StateSetter<boolean>;
+  let setInnerHidden!: StateSetter<boolean>;
+  let setOther!: StateSetter<number>;
+  let setChild!: StateSetter<number>;
+  let otherRenderedAfterReveal = false;
+  let revealStarted = false;
+  let childRenders = 0;
+
+  function Other() {
+    const [n, set] = useState(0);
+    setOther = set;
+    if (revealStarted) otherRenderedAfterReveal = true;
+    return createElement("span", null, `o:${n}`);
+  }
+  function Child() {
+    const [n, set] = useState(0);
+    setChild = set;
+    childRenders++;
+    return createElement("span", null, `c:${n}`);
+  }
+  function App() {
+    const [outerHidden, setOuter] = useState(true);
+    const [innerHidden, setInner] = useState(true);
+    setOuterHidden = setOuter;
+    setInnerHidden = setInner;
+    return createElement(
+      "div",
+      null,
+      createElement(Other, { key: "o" }),
+      createElement(
+        Activity,
+        { key: "outer", mode: outerHidden ? "hidden" : "visible" },
+        createElement(
+          Activity,
+          { key: "inner", mode: innerHidden ? "hidden" : "visible" },
+          createElement(Child, { key: "c" }),
+        ),
+      ),
+    );
+  }
+
+  const container = new FakeElement("root");
+  const root = createRoot(container as unknown as Element);
+  roots.push(root);
+  flushSync(() => root.render(createElement(App)));
+
+  let interleaved = false;
+  const shouldYield = scheduler.shouldYieldToHost;
+  vi.spyOn(scheduler, "shouldYieldToHost").mockImplementation(() => {
+    if (otherRenderedAfterReveal && !interleaved) {
+      interleaved = true;
+      transition(() => {
+        setOther(1);
+        setChild(1);
+      });
+      return true;
+    }
+    return shouldYield();
+  });
+
+  revealStarted = true;
+  setOuterHidden(false);
+
+  await waitForHostTurns(25);
+  expect(interleaved).toBe(true);
+  expect(childRenders).toBeGreaterThan(0);
+  // Reveal inner Activity and verify Child converges cleanly.
+  flushSync(() => setInnerHidden(false));
+  await waitForHostTurns(25);
+  expect(container.textContent).toBe("o:1c:1");
+});

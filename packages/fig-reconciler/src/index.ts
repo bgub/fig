@@ -1905,15 +1905,73 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
   }
 
+  // kind: 0 = not revealed, -1 = inside already-hidden Suspense (not revealed),
+  // 1 = revealed outside explicit hidden Activity (or inside a hiding Suspense
+  // primary whose retry lanes visitVisibilityChanges will collect),
+  // 2 = revealed inside an already-hidden Suspense primary.
+  function collectRevealedFibers(
+    node: F | null,
+    revealed: Map<F, 1 | 2>,
+    kind: -1 | 0 | 1 | 2 = 0,
+  ): void {
+    for (let cursor = node; cursor !== null; cursor = cursor.sibling) {
+      if (
+        kind <= 0 &&
+        ((cursor.flags & AdoptedFlag) !== 0 ||
+          !hasAnyFlag(cursor, VisibilityFlag))
+      ) {
+        continue;
+      }
+      let nextKind = kind;
+      if (isHiddenBoundary(cursor)) {
+        if (cursor.type !== null) continue;
+        if (!isHidingSuspensePrimary(cursor)) nextKind = kind > 0 ? 2 : -1;
+      } else if (
+        kind <= 0 &&
+        (cursor.flags & VisibilityFlag) !== 0 &&
+        cursor.type !== null
+      ) {
+        nextKind = kind === 0 ? 1 : 2;
+      }
+      if (kind > 0) {
+        revealed.set(cursor, kind as 1 | 2);
+        if (cursor.alternate !== null)
+          revealed.set(cursor.alternate, kind as 1 | 2);
+        const suspense =
+          cursor.tag === SuspenseTag ? fiberSuspenseState(cursor) : null;
+        if (suspense?.kind === "fallback" && suspense.primaryChild !== null) {
+          collectRevealedFibers(suspense.primaryChild, revealed, 2);
+        }
+      }
+      if (nextKind > 0 || (cursor.subtreeFlags & VisibilityFlag) !== 0) {
+        collectRevealedFibers(cursor.child, revealed, nextKind);
+      }
+    }
+  }
+
+  function entangleQueueTransition<S>(
+    root: R,
+    queue: HookQueue<S>,
+    lane: Lane,
+  ): void {
+    if (!includesSomeLane(TransitionLanes, lane)) return;
+    // Only transitions sharing this state queue must render together. Keep
+    // dependencies across suspended/parked renders, until they commit.
+    queue.transitionLanes = (queue.transitionLanes & root.pendingLanes) | lane;
+    markRootEntangled(root, queue.transitionLanes);
+  }
+
   function flushInterleavedQueues(
     root: R,
-    respectHidingPrimary: boolean,
+    finishedWork: F | null,
     collected?: Set<HookUpdate<unknown>>,
   ): Lanes {
     const entries = root.interleavedQueues;
     if (entries.length === 0) return NoLanes;
     root.interleavedQueues = [];
+    const respectHidingPrimary = finishedWork !== null;
     let flushedLanes = NoLanes;
+    let revealed: Map<F, 1 | 2> | null | undefined;
     for (const { fiber, queue } of entries) {
       const interleaved = queue.interleaved;
       if (interleaved == null) continue;
@@ -1921,7 +1979,36 @@ export function createRenderer<Container, Instance, TextInstance>(
       if (queue.pending === null) queue.pending = interleaved;
       else queue.pending.push(...interleaved);
       let lanes = NoLanes;
+      let revealedKind: 0 | 1 | 2 | undefined;
       for (const update of interleaved) {
+        const marker = update.hiddenUpdate;
+        if (
+          finishedWork !== null &&
+          marker !== undefined &&
+          marker.lane !== NoLane
+        ) {
+          if (revealed === undefined) {
+            if (hasAnyFlag(finishedWork, VisibilityFlag)) {
+              revealed = new Map();
+              collectRevealedFibers(finishedWork.child, revealed);
+            } else {
+              revealed = null;
+            }
+          }
+          revealedKind ??= revealed?.get(fiber) ?? 0;
+          if (revealedKind !== 0) {
+            const requestedLane = marker.lane;
+            marker.lane = NoLane;
+            marker.interleaved = false;
+            update.hiddenUpdate = undefined;
+            update.lane = requestedLane;
+            markRootPending(root, requestedLane);
+            entangleQueueTransition(root, queue, requestedLane);
+            if (revealedKind === 2 && !root.hiddenUpdates.includes(update)) {
+              root.hiddenUpdates.push(update);
+            }
+          }
+        }
         lanes |= update.lane;
         flushedLanes |= update.lane | (update.hiddenUpdate?.lane ?? NoLane);
         collected?.add(update);
@@ -1947,7 +2034,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     root.flags &= ~RootDeferredAttemptFlag;
     clearRootCallback(root);
     rollback(root.attempt);
-    const flushedLanes = flushInterleavedQueues(root, false);
+    const flushedLanes = flushInterleavedQueues(root, null);
     // Keep shell hydration active across render restarts until first commit;
     // selective Suspense/Activity scopes belong only to the discarded attempt.
     if (root.hydrationScope !== null && root.hydrationScope.kind !== "shell") {
@@ -3625,13 +3712,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         root.hiddenUpdates.push(update.hiddenUpdate);
       }
     }
-    if (includesSomeLane(TransitionLanes, lane) && root !== null) {
-      // Only transitions sharing this state queue must render together. Keep
-      // dependencies across suspended/parked renders, until they commit.
-      queue.transitionLanes =
-        (queue.transitionLanes & root.pendingLanes) | lane;
-      markRootEntangled(root, queue.transitionLanes);
-    }
+    if (root !== null) entangleQueueTransition(root, queue, lane);
     if (root !== null && (root.wip !== null || queue.interleaved != null)) {
       // Keep updates dispatched while a concurrent render is yielded (or while
       // earlier interleaved updates wait for a parked commit to settle) out of
@@ -4341,7 +4422,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       let interleavedUpdates: Set<HookUpdate<unknown>> | undefined;
       if (root.interleavedQueues.length > 0) {
         interleavedUpdates = commitHasHidden ? new Set() : undefined;
-        flushInterleavedQueues(root, true, interleavedUpdates);
+        flushInterleavedQueues(root, finishedWork, interleavedUpdates);
       }
       commitLiveHookInstances(root);
       if (commitHasHidden) {
