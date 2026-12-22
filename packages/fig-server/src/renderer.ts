@@ -22,6 +22,7 @@ import {
   collectChildren,
   createRendererDataStore,
   type DataStore,
+  escapeRawText,
   invalidChildError,
   isActivity,
   isAssets,
@@ -199,6 +200,7 @@ interface RenderFrame {
   // Namespace inherited by the next host element. Unlike dev-only nesting
   // ancestry this is runtime semantics: asset lowering applies only to HTML.
   hostNamespace: HostNamespace;
+  rawText: string | null;
   // True inside HTML <picture> and <noscript>, where an <img> does not name a
   // standalone preload candidate.
   imagePreloadsSuppressed: boolean;
@@ -394,6 +396,7 @@ export function createServerRenderRequest(
     hiddenActivityId: null,
     hostAncestors: [],
     hostNamespace: "html",
+    rawText: null,
     imagePreloadsSuppressed: false,
     idPath: [],
     idPathString: null,
@@ -509,6 +512,7 @@ function forkFrame(
     hiddenActivityId: frame.hiddenActivityId,
     hostAncestors: frame.hostAncestors,
     hostNamespace: frame.hostNamespace,
+    rawText: null,
     imagePreloadsSuppressed: frame.imagePreloadsSuppressed,
     idPath: [...frame.idPath],
     idPathString: null,
@@ -648,6 +652,10 @@ function renderNode(node: NormalizedChild | number, frame: RenderFrame): void {
         props: { nodeValue: text },
       });
     }
+    if (frame.rawText !== null) {
+      frame.rawText += text;
+      return;
+    }
     // Directly adjacent text from a different fiber: separate it so the
     // browser's parser yields one DOM text node per client text fiber.
     if (frame.segment.lastPushedText) frame.segment.write(TEXT_SEPARATOR);
@@ -714,7 +722,8 @@ function renderChildAtIndex(
     // scope only after restoring the parent path.
     frame.idPath.pop();
     frame.idPathString = previousIdPathString;
-    if (isThenable(error)) {
+    // Retry the whole raw-text host. A segment marker inside it would be source.
+    if (isThenable(error) && frame.rawText === null) {
       spawnSuspendedTask(frame, child, error, index);
       return;
     }
@@ -794,6 +803,13 @@ function collectedNameAndKind(type: unknown): [string, RenderTreeNode["kind"]] {
 
 function renderElementKind(element: FigElement, frame: RenderFrame): void {
   const type = element.type;
+
+  if (
+    frame.rawText !== null &&
+    (typeof type === "string" || isSuspense(type) || isActivity(type))
+  ) {
+    throw new Error("HTML script and style children must render to text.");
+  }
 
   if (typeof type === "string") {
     renderHostElement(type, element.props, frame);
@@ -1163,6 +1179,28 @@ function renderHostElement(
     }
   }
 
+  // Collect before writing the start tag so a suspension can retry the host.
+  // Escape once across component boundaries, without literal separator comments.
+  let rawContent: string | null = null;
+  if (
+    namespace === "html" &&
+    unsafeHTML === null &&
+    (normalizedType === "script" || normalizedType === "style")
+  ) {
+    const previousHostAncestors = frame.hostAncestors;
+    if (__DEV__) {
+      frame.hostAncestors = [type, ...previousHostAncestors];
+    }
+    frame.rawText = "";
+    try {
+      renderChildren(props.children, frame);
+      rawContent = escapeRawText(normalizedType, frame.rawText);
+    } finally {
+      frame.rawText = null;
+      frame.hostAncestors = previousHostAncestors;
+    }
+  }
+
   consumePendingLeadingNewline(frame);
   const viewTransition = frame.viewTransition;
   const hostProps =
@@ -1185,13 +1223,14 @@ function renderHostElement(
   frame.pendingLeadingNewline = tracksLeadingNewline;
 
   const formText = namespace === "html" ? formTextContent(type, props) : null;
-  const staticContent = unsafeHTML ?? formText;
+  const staticContent = unsafeHTML ?? rawContent ?? formText;
   if (staticContent !== null) {
     const content =
       consumePendingLeadingNewline(frame) && staticContent.startsWith("\n")
         ? `\n${staticContent}`
         : staticContent;
-    if (unsafeHTML === null) writeText(content, frame.segment);
+    if (unsafeHTML === null && rawContent === null)
+      writeText(content, frame.segment);
     else frame.segment.write(content);
     frame.pendingLeadingNewline = previousPendingLeadingNewline;
     writeElementEnd(type, frame.segment);

@@ -189,4 +189,5 @@ export {
   type TransitionSettlement,
   type TransitionUpdate,
 } from "./transition.ts";
+export { escapeRawText } from "./raw-text.ts";
 export { sanitizeUrlAttribute } from "./url.ts";

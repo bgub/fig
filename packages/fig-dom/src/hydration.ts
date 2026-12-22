@@ -3,6 +3,7 @@ import {
   ACTIVITY_TEMPLATE_ATTRIBUTE,
   EARLY_EVENT_HANDLER_PROPERTY,
   EARLY_EVENT_QUEUE_PROPERTY,
+  escapeRawText,
   HYDRATION_SKIP_ATTRIBUTE,
   REPLAYABLE_EVENT_TYPES,
   TEXT_SEPARATOR_DATA,
@@ -39,6 +40,7 @@ import {
   elementName,
   isElementNode,
   isEmptyPropValue,
+  isHtmlElement,
   parentOf,
 } from "./tree.ts";
 
@@ -107,6 +109,11 @@ export function attachHydration(): void {
     ) =>
       node.nodeType === 3 &&
       (suppressHydrationWarning === true || node.nodeValue === text),
+    canHydrateRawText: (
+      instance: Element,
+      text: string | null,
+      suppressHydrationWarning?: boolean,
+    ) => matchesRawText(instance, text, suppressHydrationWarning),
     // Password managers and other browser extensions can append their own roots
     // before hydration. Html, head, and body are document singletons, so retain
     // an unmatched tail instead of clearing the document and its stylesheets.
@@ -421,4 +428,22 @@ function nextHydratableNode(
     current = current.nextSibling as HydrationNode | null;
   }
   return current as Element | TextLike | null;
+}
+
+// Raw-text elements cannot contain text-separator comments, so SSR writes all
+// child text into one DOM text node and escapes breakout sequences across the
+// combined source. Passing null checks whether the host uses this path; passing
+// the combined client text verifies it before commit restores the original text.
+function matchesRawText(
+  instance: Element,
+  text: string | null,
+  suppressHydrationWarning?: boolean,
+): boolean {
+  if (!isHtmlElement(instance)) return false;
+  const type = elementName(instance);
+  if (type !== "script" && type !== "style") return false;
+  if (text === null) return true;
+  if (suppressHydrationWarning === true) return true;
+  const actual = instance.textContent ?? "";
+  return actual === text || actual === escapeRawText(type, text);
 }
