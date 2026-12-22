@@ -18,6 +18,9 @@ export interface HookUpdate<S> {
 export interface HookQueue<S> {
   transitionLanes: Lanes;
   pending: HookUpdate<S>[] | null;
+  // Updates dispatched while a concurrent render is yielded; flushed into
+  // `pending` once that render finishes or is reset so siblings cannot tear.
+  interleaved?: HookUpdate<S>[] | null;
   // Absolute position of the first pending update.
   offset: number;
   dispatch: StateSetter<S> | null;
