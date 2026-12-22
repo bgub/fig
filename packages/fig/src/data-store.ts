@@ -68,8 +68,9 @@ interface Entry<Owner extends object> {
   // Single mutually-exclusive retention timer: either preload or inactive.
   timer: TimerHandle | null;
   isPreloadTimer: boolean;
-  // True while `value` holds a hydrated transfer form awaiting its resource.
-  transferred: boolean;
+  // Set while `value` holds a transfer form: one hydrated and awaiting its
+  // resource, or the live value's own form, frozen by `dispose`.
+  transferred: false | "hydrated" | "frozen";
   // A transfer form waiting for the next load (`UNSET` when none).
   seed: unknown;
   key: DataResourceKey;
@@ -329,7 +330,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
         const transferred = transferValue(entry);
         if (transferred === UNSET) continue;
         entry.value = transferred;
-        entry.transferred = true;
+        if (entry.transferred === false) entry.transferred = "frozen";
       } catch (error) {
         if (failure === UNSET) failure = error;
       }
@@ -398,7 +399,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
       "fulfilled",
       hydrated.value,
     );
-    entry.transferred = true;
+    entry.transferred = "hydrated";
     entryMap.set(storeKey, entry);
     notifyEntryChange(entry);
   }
@@ -512,6 +513,8 @@ export function createRendererDataStore<Owner extends object, Lane>(
       const fingerprint = fingerprintFor(resource, args);
       diagnoseEntryDrift(entry, resource, canonical, fingerprint);
     }
+    // Snapshots need the resource's `transfer` to leave out a discarded form.
+    entry.resource ??= resource as DataResource<unknown[], unknown>;
     invalidateEntry(entry);
   }
 
@@ -834,7 +837,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
     const prevPending = entry.pending;
     entry.valueLoad = load as PendingLoad<unknown> | null;
     entry.value = value;
-    entry.transferred = transferred;
+    entry.transferred = transferred && "hydrated";
     entry.seed = UNSET;
     settleFulfilled(entry, stale);
     if (load !== null) {
@@ -1414,7 +1417,10 @@ function isActive<Owner extends object>(entry: Entry<Owner>): boolean {
 function transferValue<Owner extends object>(entry: Entry<Owner>): unknown {
   const transfer = entry.resource?.transfer;
   if (!entryHasValue(entry) || transfer === false) return UNSET;
-  if (entry.transferred || transfer === undefined) return entry.value;
+  if (transfer === undefined) return entry.value;
+  // An invalidated form is out of date, so it is not passed on.
+  if (entry.transferred === "hydrated" && entry.stale) return UNSET;
+  if (entry.transferred !== false) return entry.value;
   const value = transfer(entry.value);
   return value === undefined ? UNSET : value;
 }

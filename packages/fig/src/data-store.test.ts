@@ -2306,6 +2306,70 @@ describe("transferred values", () => {
       store.dispose();
     });
 
+    it.each(["resource", "key"] as const)(
+      "omits an unread form invalidated by %s from snapshots",
+      async (target) => {
+        const resource = dataResource<[], string, string>({
+          key: () => key,
+          load: () => "live",
+          transfer: (value) => `form:${value}`,
+        });
+        const store = createDataStore();
+        // Reading binds the resource, which tells a form from a plain value.
+        if (target === "key") await store.ensureData(resource);
+        store.hydrate([{ key, value: "old" }]);
+        expect(store.snapshot()).toEqual([{ key, value: "old" }]);
+        if (target === "key") store.invalidateDataKey(key);
+        else store.invalidateData(resource);
+        expect(store.snapshot()).toEqual([]);
+        store.dispose();
+        expect(store.snapshot()).toEqual([]);
+      },
+    );
+
+    it("keeps an invalidated live value in snapshots across dispose", async () => {
+      const resource = dataResource<[], string, string>({
+        key: () => key,
+        load: () => "live",
+        transfer: (value) => `form:${value}`,
+      });
+      const store = createDataStore();
+      await store.ensureData(resource);
+      store.invalidateData(resource);
+      expect(store.snapshot()).toEqual([{ key, value: "form:live" }]);
+      store.dispose();
+      expect(store.snapshot()).toEqual([{ key, value: "form:live" }]);
+    });
+
+    it("warns when another resource reads a key an invalidation named", async () => {
+      const define = () =>
+        dataResource<[], string>({ key: () => key, load: () => "live" });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const store = createDataStore({ initialData: [{ key, value: "init" }] });
+      try {
+        store.invalidateData(define());
+        await store.ensureData(define());
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining("multiple resource definitions"),
+        );
+      } finally {
+        store.dispose();
+        warn.mockRestore();
+      }
+    });
+
+    it("excludes a transfer: false entry named only by an invalidation", () => {
+      const resource = dataResource<[], string>({
+        key: () => key,
+        load: () => "live",
+        transfer: false,
+      });
+      const store = createDataStore({ initialData: [{ key, value: "local" }] });
+      store.invalidateData(resource);
+      expect(store.snapshot()).toEqual([]);
+      store.dispose();
+    });
+
     it("runs an invalidated parked load when the stream ends", async () => {
       const { resource, store } = setup();
       const parked = store.refreshData(resource);

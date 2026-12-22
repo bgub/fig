@@ -164,7 +164,7 @@ Reading a loader result's `then` property may throw. That failure follows normal
 
 Invalidating a hydrate-only entry leaves its current value readable. Only later server or Payload hydration can replace it.
 
-Invalidating a hydrated entry before a resource with a `transfer` function first reads it discards the transfer form. The next load receives `transferred: undefined` and fetches a live value, so a render read may suspend. A later `hydrate` of the key supplies a new form.
+Invalidating a hydrated entry before a resource with a `transfer` function first reads it discards the transfer form. The next load receives `transferred: undefined` and fetches a live value, so a render read may suspend. A later `hydrate` of the key supplies a new form. Snapshots leave out a discarded form once a resource has named the key; until then the store cannot tell a form from a plain value, and passes it through.
 
 The same applies to a form the HTML stream has promised but not yet delivered, whether or not anything has read the key: the form is dropped when it arrives, even if the entry was evicted or reloaded in between. A promised form is likewise dropped once its key gets a value another way, such as an explicit `hydrate`, a completed load, or a watch. A load that starts after the invalidation runs at once. A load already waiting for the form keeps waiting until it arrives or the stream ends, then runs without it, unless an explicit `hydrate` supplies a value first. Invalidating a key before its marker arrives has no effect on the form, because the store does not yet know about it.
 
