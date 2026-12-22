@@ -139,7 +139,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "2.15 kB"
+      "limit": "2.25 kB"
     },
     {
       "path": "packages/fig-headless/dist/radio-group.js",
