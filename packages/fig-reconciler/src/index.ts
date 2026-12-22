@@ -1413,8 +1413,11 @@ export function createRenderer<Container, Instance, TextInstance>(
     // Save/restore rather than force false: a nested flushSync (e.g. unmount()
     // from a commit-phase effect) must not clear the flag while an outer flush is
     // still running, or the outer flush's uncaught errors get misrouted.
+    // Discrete post-event flushes run from a microtask rather than explicit
+    // flushSync(), so they must route uncaught errors to onUncaughtError instead
+    // of rethrowing synchronously.
     const previousFlushingSyncWork = flushingSyncWork;
-    flushingSyncWork = true;
+    if (!discreteOnly) flushingSyncWork = true;
     try {
       for (const root of pendingRoots) {
         if (root.pendingCapture && mode !== "forced") continue;

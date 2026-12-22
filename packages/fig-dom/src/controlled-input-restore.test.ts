@@ -184,3 +184,42 @@ it("keeps a controlled radio checked when an uncontrolled same-name peer is clic
   await act(() => uncontrolled.click());
   expect([controlled.checked, uncontrolled.checked]).toEqual([true, false]);
 });
+
+it("routes uncaught render errors from controlled input handlers through onUncaughtError and still restores sibling roots", async () => {
+  const caught: unknown[] = [];
+  const container1 = document.createElement("div");
+  const container2 = document.createElement("div");
+  document.body.append(container1, container2);
+  const root1 = createRoot(container1, {
+    onUncaughtError(error) {
+      caught.push(error);
+    },
+  });
+  const root2 = createRoot(container2);
+  roots.push(root1, root2);
+
+  function ThrowingControl() {
+    const [broken, setBroken] = useState(false);
+    if (broken) throw new Error("boom-from-input");
+    return h("input", {
+      value: "ok",
+      mix: on("input", () => setBroken(true)),
+    });
+  }
+
+  await act(() => {
+    root1.render(h(ThrowingControl, null));
+    root2.render(h("input", { value: "safe", mix: on("input", () => {}) }));
+  });
+
+  const input1 = container1.querySelector("input")!;
+  const input2 = container2.querySelector("input")!;
+
+  type(input1, "trigger");
+  type(input2, "corrupted");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  expect(caught).toHaveLength(1);
+  expect((caught[0] as Error).message).toBe("boom-from-input");
+  expect(input2.value).toBe("safe");
+});
