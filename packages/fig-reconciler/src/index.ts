@@ -952,8 +952,8 @@ interface FiberRoot<Container, Instance, TextInstance>
   // the state object shared by both fiber generations makes membership
   // generation-agnostic and isolated per root.
   hiddenStates: Set<ActivityState<Instance>>;
-  hiddenPrimaryUpdates: { lane: Lane }[];
-  // Only retain lane markers, never the queued actions or their fibers.
+  // Hidden Suspense primary updates (interleaved === undefined) and hidden
+  // Activity lane markers (interleaved is boolean).
   hiddenUpdates: HiddenUpdate[];
   // Active hydration ownership: shell hydration survives restarts until commit,
   // while selective Suspense/Activity scopes live only for that boundary walk.
@@ -1259,7 +1259,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       ),
       committedCaughtErrors: [],
       hiddenStates: new Set(),
-      hiddenPrimaryUpdates: [],
       hiddenUpdates: [],
       hydrationScope: null,
       hydrationParent: null,
@@ -1496,34 +1495,22 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function markRootCompleted(root: R, remainingLanes: Lanes): void {
     markRootFinished(root, remainingLanes);
-    // A fallback can commit before reaching a hidden sibling's queue. Once
-    // its batch finishes, even that unread update belongs to the next retry.
-    // A discarded render leaves the batch pending and its updates intact.
-    const hiddenPrimary = root.hiddenPrimaryUpdates;
-    if (hiddenPrimary.length > 0) {
-      let pending = 0;
-      for (const update of hiddenPrimary) {
-        if (includesSomeLane(remainingLanes, update.lane))
-          hiddenPrimary[pending++] = update;
-        else update.lane = NoLane;
-      }
-      hiddenPrimary.length = pending;
-    }
-    // Release only the hidden updates that preceded this render if its
-    // lane was reused while rendering. Later updates belong to the next batch.
+    // Release hidden Suspense primary updates once their batch commits, and
+    // hidden Activity markers once their batch commits (keeping interleaved
+    // markers that arrived during this render for the next batch).
     const hidden = root.hiddenUpdates;
     if (hidden.length > 0) {
       let pending = 0;
       for (const marker of hidden) {
         if (
           includesSomeLane(remainingLanes, marker.lane) &&
-          (marker.interleaved ||
+          (marker.interleaved !== false ||
             !includesSomeLane(root.renderLanes, marker.lane))
         ) {
           hidden[pending++] = marker;
         } else {
           marker.lane = NoLane;
-          marker.interleaved = false;
+          if (marker.interleaved) marker.interleaved = false;
         }
       }
       hidden.length = pending;
@@ -1566,6 +1553,26 @@ export function createRenderer<Container, Instance, TextInstance>(
     else scheduleRoot(root);
   }
 
+  function nextRootLanes(
+    root: R,
+    wipLanes = root.renderLanes,
+    excluded = NoLanes,
+  ): Lanes {
+    const blocked = root.suspendedLanes & ~root.pingedLanes;
+    if (blocked !== NoLanes) {
+      for (const marker of root.hiddenUpdates) {
+        if (
+          marker.interleaved !== undefined &&
+          includesSomeLane(blocked, marker.lane)
+        ) {
+          excluded |= OffscreenLane;
+          break;
+        }
+      }
+    }
+    return getNextLanes(root, wipLanes, excluded);
+  }
+
   function scheduleRoot(root: R): void {
     // Scheduled sync work waits for capture readiness. Only a caller that
     // explicitly requires completion before returning may interrupt capture.
@@ -1573,7 +1580,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     markStarvedLanesAsExpired(root, now());
 
-    const nextLanes = getNextLanes(root, root.renderLanes);
+    const nextLanes = nextRootLanes(root);
     if (nextLanes === NoLanes) {
       if (root.pendingLanes === NoLanes) pendingRoots.delete(root);
       return;
@@ -1771,7 +1778,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         nextLanes |= readyLanes;
       }
     } else {
-      nextLanes = getNextLanes(root, root.renderLanes);
+      nextLanes = nextRootLanes(root);
     }
     if (nextLanes === NoLanes && root.wip === null) {
       clearRootCallback(root);
@@ -1788,7 +1795,8 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     if (root.wip === null) {
       root.renderLanes = nextLanes;
-      for (const marker of root.hiddenUpdates) marker.interleaved = false;
+      for (const marker of root.hiddenUpdates)
+        if (marker.interleaved) marker.interleaved = false;
       resetContextStack(root);
       root.finishedWork = createWorkInProgress(root.current, {
         children: null,
@@ -3452,24 +3460,31 @@ export function createRenderer<Container, Instance, TextInstance>(
     if (updates === null) return;
     const { renderLanes } = root;
 
+    let hiddenInWip: boolean | undefined;
     let state = hook.baseState;
     let newBaseState = state;
     let replay: HookUpdate<S>[] | null = null;
     for (const update of updates) {
       // A reveal adds OffscreenLane, but it must not pull in a later
       // batch whose visible updates are still pending. Rebase that update
-      // onto its original lane so it runs with the rest of the batch.
+      // onto its original lane only once its Activity is visible; a
+      // still-hidden Activity keeps its work on OffscreenLane so it cannot
+      // block visible commits.
       const marker = update.hiddenUpdate;
-      const lane =
+      const deferred =
         marker !== undefined &&
         marker.lane !== NoLane &&
         includesSomeLane(renderLanes, OffscreenLane) &&
-        (marker.interleaved || includesSomeLane(root.pendingLanes, marker.lane))
-          ? marker.lane
-          : update.lane;
+        (marker.interleaved ||
+          includesSomeLane(root.pendingLanes, marker.lane));
+      const stillHidden =
+        deferred && (hiddenInWip ??= hiddenAncestor(owner, true) !== null);
+      const lane = deferred && !stillHidden ? marker.lane : update.lane;
       if (
         lane !== NoLane &&
-        (marker?.interleaved || !includesSomeLane(renderLanes, lane))
+        (stillHidden ||
+          marker?.interleaved ||
+          !includesSomeLane(renderLanes, lane))
       ) {
         owner.lanes |= lane;
         if (replay === null) {
@@ -3513,11 +3528,11 @@ export function createRenderer<Container, Instance, TextInstance>(
       const root = rootOfOrNull(hidden);
       if (root !== null) {
         if (hidden.type === null) {
-          root.hiddenPrimaryUpdates.push(update);
+          root.hiddenUpdates.push(update);
         } else if (requestedLane !== OffscreenLane) {
           update.hiddenUpdate = {
             lane: requestedLane,
-            interleaved: root.wip !== null,
+            interleaved: root.finishedWork !== null,
           };
           root.hiddenUpdates.push(update.hiddenUpdate);
         }
@@ -3547,10 +3562,18 @@ export function createRenderer<Container, Instance, TextInstance>(
   // An explicit hidden Activity owns offscreen prerendering even across
   // nested Suspense boundaries. A hidden Suspense primary alone must keep
   // queued updates in the same batch as their visible siblings.
-  function hiddenAncestor(node: F): F | null {
+  function hiddenAncestor(node: F, wip = false): F | null {
     let primary: F | null = null;
     for (let parent = node.return; parent !== null; parent = parent.return) {
-      if (!fiberActivityState(parent)?.hidden) continue;
+      if (
+        wip
+          ? parent.tag !== ActivityTag ||
+            parent.type === null ||
+            !activityHidden(parent.props)
+          : !fiberActivityState(parent)?.hidden
+      ) {
+        continue;
+      }
       if (parent.type !== null) return parent;
       primary = parent;
     }
@@ -4300,7 +4323,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function getParkedCommitCandidate(root: R, readyLanes: Lanes): Lanes {
-    const candidate = getNextLanes(root, NoLanes, readyLanes);
+    const candidate = nextRootLanes(root, NoLanes, readyLanes);
     if (candidate === NoLanes) return NoLanes;
     if (
       getHighestPriorityLane(candidate) < getHighestPriorityLane(readyLanes) ||

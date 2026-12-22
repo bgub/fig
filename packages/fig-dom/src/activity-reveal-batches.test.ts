@@ -1,8 +1,17 @@
-import { Activity, createElement, useState, useTransition } from "@bgub/fig";
+import {
+  Activity,
+  createElement,
+  readPromise,
+  Suspense,
+  useReactive,
+  useState,
+  useTransition,
+} from "@bgub/fig";
 import { expect, it } from "vitest";
 import { createRoot, flushSync } from "./index.ts";
 import { act } from "./act.ts";
 import {
+  deferred,
   FakeElement,
   installFakeDocument,
   waitForHostTurns,
@@ -115,6 +124,7 @@ for (const [childAlsoUpdated, lane, revealDuringRender] of [
       expect(visible(container)).toBe(
         `Outer2Sibling2Child${childAlsoUpdated ? 2 : 1}`,
       );
+      flushSync(() => root.unmount());
     },
   );
 }
@@ -201,5 +211,156 @@ it("rebases a pending transition updater ahead of a sync reveal updater", async 
   expect(visible(container)).toBe("O:0BC:0B");
   await waitForHostTurns(30);
   expect(visible(container)).toBe("O:0ABC:0AB");
+  flushSync(() => root.unmount());
+});
+
+it("keeps a still-hidden Activity offscreen when a sibling batch suspends", async () => {
+  const p1 = deferred<string>();
+  const p2 = deferred<string>();
+  let outerRenders = 0;
+  let setStep!: (n: number) => void;
+  let setHiddenStep!: (n: number) => void;
+  let start!: (fn: () => void) => void;
+  function Outer() {
+    outerRenders += 1;
+    const [step, set] = useState(0);
+    setStep = set;
+    return h(Text, { text: step === 0 ? "Outer0" : readPromise(p1.promise) });
+  }
+  function HiddenChild() {
+    const [step, set] = useState(0);
+    setHiddenStep = set;
+    return h(Text, { text: step === 0 ? "Hidden0" : readPromise(p2.promise) });
+  }
+  function App() {
+    const [, startTransition] = useTransition();
+    start = startTransition;
+    return [
+      h(Suspense, { key: "o", fallback: "Loading" }, h(Outer, null)),
+      h(
+        Activity,
+        { key: "a", mode: "hidden" },
+        h(Suspense, { fallback: "HiddenLoading" }, h(HiddenChild, null)),
+      ),
+    ];
+  }
+  const { container, root } = mount();
+  await act(() => root.render(h(App, null)));
+  start(() => {
+    setStep(1);
+    setHiddenStep(1);
+  });
+  await waitForHostTurns(10);
+  expect(visible(container)).toBe("Outer0");
+  const rendersWhileSuspended = outerRenders;
+  await waitForHostTurns(10);
+  expect(outerRenders).toBe(rendersWhileSuspended);
+
+  await act(() => p1.resolve("Outer1"));
+  expect(visible(container)).toBe("Outer1");
+  flushSync(() => root.unmount());
+});
+
+it("does not promote a still-hidden sibling Activity when another Activity reveals", async () => {
+  const pB = deferred<string>();
+  let setOuter!: (n: number) => void;
+  let setChildA!: (n: number) => void;
+  let setChildB!: (n: number) => void;
+  let setModeA!: (m: "visible" | "hidden") => void;
+  let start!: (fn: () => void) => void;
+  function Outer() {
+    const [step, set] = useState(0);
+    setOuter = set;
+    return h(Text, { text: `Outer${step}` });
+  }
+  function ChildA() {
+    const [step, set] = useState(0);
+    setChildA = set;
+    return h(Text, { text: `A${step}` });
+  }
+  function ChildB() {
+    const [step, set] = useState(0);
+    setChildB = set;
+    return h(Text, { text: step === 0 ? "B0" : readPromise(pB.promise) });
+  }
+  function App() {
+    const [modeA, set] = useState<"visible" | "hidden">("hidden");
+    const [, startTransition] = useTransition();
+    setModeA = set;
+    start = startTransition;
+    return [
+      h(Outer, { key: "o" }),
+      h(Activity, { key: "a", mode: modeA }, h("span", null, h(ChildA, null))),
+      h(
+        Activity,
+        { key: "b", mode: "hidden" },
+        h("span", null, h(ChildB, null)),
+      ),
+    ];
+  }
+  const { container, root } = mount();
+  await act(() => root.render(h(App, null)));
+  start(() => {
+    setOuter(1);
+    setChildA(1);
+    setChildB(1);
+  });
+  flushSync(() => setModeA("visible"));
+  expect(visible(container)).toBe("Outer0A0");
+  await waitForHostTurns(30);
+  expect(visible(container)).toBe("Outer1A1");
+  flushSync(() => root.unmount());
+});
+
+it("keeps a batch dispatched from commit-phase effect cleanup out of an earlier reveal", async () => {
+  let armedCleanup = false;
+  let setOuter!: (n: number) => void;
+  let setChild!: (n: number) => void;
+  let setMode!: (m: "visible" | "hidden") => void;
+  function UnmountingChild() {
+    useReactive((signal) => {
+      signal.addEventListener("abort", () => {
+        if (!armedCleanup) return;
+        armedCleanup = false;
+        setOuter(2);
+        setChild(2);
+      });
+    }, []);
+    return null;
+  }
+  function Outer() {
+    const [step, set] = useState(0);
+    setOuter = set;
+    return [
+      h(Text, { key: "t", text: `Outer${step}` }),
+      step === 0 ? h(UnmountingChild, { key: "u" }) : null,
+    ];
+  }
+  function Child() {
+    const [step, set] = useState(0);
+    setChild = set;
+    return h(Text, { text: `Child${step}` });
+  }
+  function App() {
+    const [mode, set] = useState<"visible" | "hidden">("hidden");
+    setMode = set;
+    return [
+      h(Outer, { key: "o" }),
+      h(Activity, { key: "a", mode }, h("span", null, h(Child, null))),
+    ];
+  }
+  const { container, root } = mount();
+  await act(() => root.render(h(App, null)));
+  armedCleanup = true;
+  setOuter(1);
+  setChild(1);
+  for (let i = 0; i < 30 && visible(container) !== "Outer1"; i++)
+    await waitForHostTurns(1);
+  expect(armedCleanup).toBe(false);
+  expect(visible(container)).toBe("Outer1");
+  flushSync(() => setMode("visible"));
+  expect(visible(container)).toBe("Outer1Child1");
+  await waitForHostTurns(30);
+  expect(visible(container)).toBe("Outer2Child2");
   flushSync(() => root.unmount());
 });

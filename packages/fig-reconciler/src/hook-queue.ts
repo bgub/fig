@@ -5,7 +5,7 @@ export type StateUpdate<S> = S | ((previous: S) => S);
 
 export interface HiddenUpdate {
   lane: Lane;
-  interleaved: boolean;
+  interleaved?: boolean;
 }
 
 export interface HookUpdate<S> {
