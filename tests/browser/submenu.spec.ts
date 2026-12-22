@@ -184,6 +184,10 @@ for (const side of ["right", "left", "bottom", "top"] as const) {
     await expect(child).toBeVisible();
     const popup = await child.boundingBox();
     if (popup === null) throw new Error("Missing popup box");
+    // Drive the transit grace window with a paused page clock so CI IPC
+    // latency between assertions and mouse moves cannot exhaust the 300ms timer.
+    await page.clock.install({ time: 0 });
+    await page.clock.pauseAt(1_000_000);
     const departure = horizontal
       ? {
           x: forward ? box.x + box.width + 2 : box.x - 2,
@@ -207,10 +211,10 @@ for (const side of ["right", "left", "bottom", "top"] as const) {
       (departure.x + arrival.x) / 2,
       (departure.y + arrival.y) / 2,
     );
-    await page.waitForTimeout(180); // Beyond normal close delay, within travel grace.
+    await page.clock.runFor(180); // Beyond normal close delay, within travel grace.
     await expect(child).toBeVisible();
     await page.mouse.move(arrival.x, arrival.y);
-    await page.waitForTimeout(350);
+    await page.clock.runFor(350);
     await expect(child).toBeVisible();
     const returnDeparture = horizontal
       ? { x: forward ? popup.x - 2 : popup.x + popup.width + 2, y: arrival.y }
@@ -229,14 +233,15 @@ for (const side of ["right", "left", "bottom", "top"] as const) {
       (returnDeparture.x + returnArrival.x) / 2,
       (returnDeparture.y + returnArrival.y) / 2,
     );
-    await page.waitForTimeout(180);
+    await page.clock.runFor(180);
     await expect(child).toBeVisible();
     await page.mouse.move(returnArrival.x, returnArrival.y);
-    await page.waitForTimeout(350);
+    await page.clock.runFor(350);
     await expect(child).toBeVisible();
     // Leaving the corridor should close, even when focus stays on the trigger.
     await page.mouse.move(5, 5);
     await page.mouse.move(0, 0);
+    await page.clock.runFor(100);
     await expect(child).toBeHidden();
   });
 }
