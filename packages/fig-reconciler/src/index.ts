@@ -6211,6 +6211,7 @@ export function createRenderer<Container, Instance, TextInstance>(
             }
             owner.lanes = NoLanes;
             owner.childLanes = NoLanes;
+            trackHiddenHookUpdates(root, owner);
           }
           deactivateFiberHooks(owner, cursor.type === null);
         });
@@ -6247,6 +6248,32 @@ export function createRenderer<Container, Instance, TextInstance>(
           prepare,
           hidden || boundaryHidden,
         );
+      }
+    }
+  }
+
+  function trackHiddenHookUpdates(root: R, owner: F): void {
+    for (const hook of owner.memoizedState) {
+      if (hook.kind === StateHook || hook.kind === ActionStateHook) {
+        const queued = hook as QueuedHook;
+        trackHiddenUpdates(root, queued.baseQueue);
+        trackHiddenUpdates(root, queued.queue.pending);
+      }
+    }
+  }
+
+  function trackHiddenUpdates(
+    root: R,
+    updates: readonly HookUpdate<unknown>[] | null,
+  ): void {
+    if (updates === null) return;
+    for (const update of updates) {
+      if (
+        update.lane !== NoLane &&
+        update.lane !== OffscreenLane &&
+        !root.hiddenUpdates.includes(update)
+      ) {
+        root.hiddenUpdates.push(update);
       }
     }
   }
