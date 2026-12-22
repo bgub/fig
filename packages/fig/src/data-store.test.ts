@@ -246,6 +246,70 @@ describe("@bgub/fig", () => {
     expect(evicted).toEqual(['["label","one"]']);
   });
 
+  it("caps finite retention at the longest supported timer delay", () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    const resource = dataResource<[], string>({
+      inactiveRetentionMs: 30 * 24 * 60 * 60 * 1000,
+      key: () => ["long-retention"],
+      load: () => "ready",
+    });
+    const store = createDataStore();
+    try {
+      void store.refreshData(resource);
+      expect(setTimeoutSpy.mock.calls.map(([, delay]) => delay)).toEqual([
+        2 ** 31 - 1,
+      ]);
+    } finally {
+      store.dispose();
+      setTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("still evicts an inactive entry after an unsupported refresh", async () => {
+    vi.useFakeTimers();
+    const evicted: string[] = [];
+    const resource = dataResource<[], string>({
+      key: () => ["unsupported-retention"],
+    });
+    const store = createRendererDataStore<object, null>({
+      getLane: () => null,
+      inactiveRetentionMs: 100,
+      onEntryEvict: (entry) => evicted.push(entry.canonicalKey),
+      schedule: () => undefined,
+    });
+    try {
+      store.hydrate([{ key: ["unsupported-retention"], value: "hydrated" }]);
+      const owner = {};
+      const reads: FigDataReads = new Map();
+      store.readData(resource, [], reads);
+      store.commitDataDependencies(owner, null, reads);
+      store.releaseDataOwner(owner);
+
+      await expect(store.refreshData(resource)).resolves.toMatchObject({
+        status: "unsupported",
+      });
+      vi.advanceTimersByTime(100);
+      expect(evicted).toEqual(['["unsupported-retention"]']);
+    } finally {
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("validates every hydrated key before writing any row", () => {
+    const store = createDataStore();
+    expect(() =>
+      store.hydrate([
+        { key: ["valid"], value: 1 },
+        { key: ["invalid", Number.NaN], value: 2 },
+      ]),
+    ).toThrow("Invalid number in data resource key");
+    expect(store.snapshot()).toEqual([]);
+    store.dispose();
+  });
+
   it.each(["abandoned", "committed"] as const)(
     "holds a cached entry through a render read until it is %s",
     async (outcome) => {
