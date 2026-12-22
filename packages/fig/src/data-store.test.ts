@@ -2487,6 +2487,106 @@ describe("promised transfer forms", () => {
       store.dispose();
     }
   });
+
+  it("clears awaitedForms when watch.publish settles so a later refresh keeps the visible value", async () => {
+    let publishValue: ((value: string) => void) | undefined;
+    const holeError = new Error("hole failed");
+    let loads = 0;
+    const resource = dataResource<[], string, string>({
+      key: () => ["parked-watch-refresh"],
+      load: (context) => {
+        loads += 1;
+        if (loads === 1) {
+          loadContextCapabilities(context)?.attributeError(holeError);
+          return "initial";
+        }
+        return `reloaded-${loads}`;
+      },
+      transfer: (value) => value,
+      watch: ({ publish }) => {
+        publishValue = publish;
+      },
+    });
+    const store = createRendererDataStore<object, null>({
+      getLane: () => null,
+      schedule: () => undefined,
+      watchSources: true,
+    });
+    try {
+      const reads: FigDataReads = new Map();
+      const owner = {};
+      expect(store.readData(resource, [], reads)).toBe("initial");
+      store.commitDataDependencies(owner, null, reads);
+      await Promise.resolve();
+
+      store.invalidateDataError(holeError);
+      store.awaitTransferForms([["parked-watch-refresh"]]);
+      const parked = store.refreshData(resource);
+
+      publishValue!("from-watch");
+      await expect(parked).resolves.toMatchObject({
+        status: "aborted",
+        reason: "superseded",
+      });
+
+      // A refresh before releaseTransferForms must not wipe the published value or park again.
+      const refreshed = store.refreshData(resource);
+      await expect(refreshed).resolves.toEqual({
+        status: "fulfilled",
+        value: "reloaded-2",
+      });
+      expect(store.inspectDataEntries()[0]).toMatchObject({
+        status: "fulfilled",
+        value: "reloaded-2",
+      });
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it("lets a resumed loader during releaseTransferForms hydrate a sibling parked key as seed", async () => {
+    const seedsB: Array<unknown> = [];
+    const resourceA = dataResource<[], string>({
+      key: () => ["release-sibling-a"],
+      load: (context) => {
+        loadContextCapabilities(context)!.hydrate([
+          { key: ["release-sibling-b"], value: "seed-from-a" },
+        ]);
+        return "value-a";
+      },
+    });
+    const resourceB = dataResource<[], string, string>({
+      key: () => ["release-sibling-b"],
+      load: ({ transferred }) => {
+        seedsB.push(transferred);
+        return `b:${transferred ?? "none"}`;
+      },
+      transfer: (value) => value,
+    });
+    const store = createRendererDataStore<object, null>({
+      getLane: () => null,
+      schedule: () => undefined,
+    });
+    try {
+      store.awaitTransferForms([["release-sibling-a"], ["release-sibling-b"]]);
+      const parkedA = store.refreshData(resourceA);
+      const parkedB = store.refreshData(resourceB);
+
+      store.releaseTransferForms();
+
+      await expect(parkedA).resolves.toEqual({
+        status: "fulfilled",
+        value: "value-a",
+      });
+      await expect(parkedB).resolves.toEqual({
+        status: "fulfilled",
+        value: "b:seed-from-a",
+      });
+      expect(seedsB).toEqual(["seed-from-a"]);
+    } finally {
+      store.dispose();
+    }
+  });
 });
 
 function waitForNextMacrotask(): Promise<void> {

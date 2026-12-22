@@ -419,9 +419,11 @@ export function createRendererDataStore<Owner extends object, Lane>(
   }
 
   function releaseTransferForms(): void {
-    const callbacks = [...awaitedForms.values()];
-    awaitedForms.clear();
-    for (const resume of callbacks) resume?.(UNSET);
+    for (const key of [...awaitedForms.keys()]) {
+      const resume = awaitedForms.get(key);
+      awaitedForms.delete(key);
+      resume?.(UNSET);
+    }
   }
 
   function snapshot(): FigDataHydrationEntry[] {
@@ -823,6 +825,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
     loadErrors: WeakSet<object> | null = null,
   ): void {
     clearTimer(entry);
+    awaitedForms.delete(entry.canonicalKey);
     const prevController = entry.valueController;
     const prevPending = entry.pending;
     entry.valueController = loadController;
@@ -1533,9 +1536,11 @@ function encodeKeyValueDev(value: unknown, root: string): string {
   try {
     return encodeValue(value);
   } catch (error) {
-    const path = findInvalidKeyPath(value, root);
-    if (path !== null && error instanceof Error) {
-      throw new Error(`${error.message.slice(0, -1)} at ${path}.`);
+    if (error instanceof Error && !(error instanceof RangeError)) {
+      const path = findInvalidKeyPath(value, root);
+      if (path !== null) {
+        throw new Error(`${error.message.slice(0, -1)} at ${path}.`);
+      }
     }
     throw error;
   }
