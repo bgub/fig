@@ -7,6 +7,7 @@ import {
   useState,
   useBeforePaint,
   useDeferredValue,
+  useSyncExternalStore,
 } from "@bgub/fig";
 import { renderToHtml } from "@bgub/fig-server";
 import { afterEach, expect, it, vi } from "vitest";
@@ -507,10 +508,10 @@ it.each(["default", "idle", "transition"] as const)(
     else {
       // Async transition schedules a second update on the same transition lane
       // after awaiting while the first slice is yielded.
-      void transition(async () => {
+      void transition(async (_signal, update) => {
         bump();
         await gate.promise;
-        bump();
+        update(bump);
       });
     }
 
@@ -520,5 +521,213 @@ it.each(["default", "idle", "transition"] as const)(
     for (const frame of frames) {
       expect(frame[0]).toBe(frame[1]);
     }
+  },
+);
+
+it.each([false, true])(
+  "retries a hiding Suspense boundary when a same-lane interleaved update unblocks it (updates sibling: %s)",
+  async (updateOther) => {
+    const unresolved = new Promise<void>(() => {});
+    let setOther!: StateSetter<number>;
+    let setCount!: StateSetter<number>;
+    let otherRendered = false;
+
+    function Other() {
+      const [n, set] = useState(0);
+      setOther = set;
+      if (n === 1) otherRendered = true;
+      return createElement("span", null, `o:${n}`);
+    }
+    function Child() {
+      const [n, set] = useState(0);
+      setCount = set;
+      if (n === 1) readPromise(unresolved);
+      return createElement("span", null, `c:${n}`);
+    }
+
+    const container = new FakeElement("root");
+    const root = createRoot(container as unknown as Element);
+    roots.push(root);
+    flushSync(() =>
+      root.render([
+        createElement(Other, { key: "o" }),
+        createElement(
+          Suspense,
+          { key: "s", fallback: createElement("i", null, "L") },
+          createElement(Child, { key: "c" }),
+        ),
+      ]),
+    );
+
+    let interleaved = false;
+    const shouldYield = scheduler.shouldYieldToHost;
+    vi.spyOn(scheduler, "shouldYieldToHost").mockImplementation(() => {
+      if (otherRendered && !interleaved) {
+        interleaved = true;
+        scheduler.requestPaint();
+        queueMicrotask(() => {
+          if (updateOther) setOther(2);
+          setCount(2);
+        });
+        return true;
+      }
+      return shouldYield();
+    });
+
+    setOther(1);
+    setCount(1);
+    await waitForHostTurns(25);
+    expect(interleaved).toBe(true);
+    expect(container.textContent).toBe(updateOther ? "o:2c:2" : "o:1c:2");
+  },
+);
+
+it("preserves interleaved updates inside a hiding Suspense primary when retryInconsistentStores discards the fallback", async () => {
+  const unresolved = new Promise<void>(() => {});
+  let storeValue = "A";
+  const listeners = new Set<() => void>();
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  const setStore = (next: string) => {
+    storeValue = next;
+    for (const listener of listeners) listener();
+  };
+
+  let setCount!: StateSetter<number>;
+  let setTrigger!: StateSetter<number>;
+  let storeRenderedX = false;
+
+  function StoreView() {
+    const value = useSyncExternalStore(subscribe, () => storeValue);
+    const [, set] = useState(0);
+    setTrigger = set;
+    if (value === "X") storeRenderedX = true;
+    return createElement("span", null, `s:${value}`);
+  }
+  function Child() {
+    const value = useSyncExternalStore(subscribe, () => storeValue);
+    const [count, set] = useState(0);
+    setCount = set;
+    if (value === "X") readPromise(unresolved);
+    return createElement("span", null, `c:${value}:${count}`);
+  }
+
+  const container = new FakeElement("root");
+  const root = createRoot(container as unknown as Element);
+  roots.push(root);
+  flushSync(() =>
+    root.render([
+      createElement(StoreView, { key: "s" }),
+      createElement(
+        Suspense,
+        { key: "b", fallback: createElement("i", null, "L") },
+        createElement(Child, { key: "c" }),
+      ),
+    ]),
+  );
+  expect(container.textContent).toBe("s:Ac:A:0");
+
+  let interleaved = false;
+  const shouldYield = scheduler.shouldYieldToHost;
+  vi.spyOn(scheduler, "shouldYieldToHost").mockImplementation(() => {
+    if (storeRenderedX && !interleaved) {
+      interleaved = true;
+      scheduler.requestPaint();
+      queueMicrotask(() => {
+        // Flip the store back to "A" without notifying so retryInconsistentStores
+        // detects the tear after Suspense hides its primary and retries synchronously.
+        storeValue = "A";
+        runWithPriority(IdleLane, () => setCount(99));
+      });
+      return true;
+    }
+    return shouldYield();
+  });
+
+  setStore("X");
+  setTrigger(1);
+  await waitForHostTurns(25);
+  expect(interleaved).toBe(true);
+  expect(container.textContent).toBe("s:Ac:A:99");
+});
+
+it.each(["preserved", "root"] as const)(
+  "unblocks %s suspension when a same-lane interleaved update resolves the suspending state",
+  async (kind) => {
+    const unresolved = new Promise<void>(() => {});
+    const gate = deferred<void>();
+    let setOther!: StateSetter<number>;
+    let setCount!: StateSetter<number>;
+    let otherRendered = false;
+
+    function Other() {
+      const [n, set] = useState(0);
+      setOther = set;
+      if (n === 1) otherRendered = true;
+      return createElement("span", null, `o:${n}`);
+    }
+    function Child() {
+      const [n, set] = useState(0);
+      setCount = set;
+      if (n === 1) readPromise(unresolved);
+      return createElement("span", null, `c:${n}`);
+    }
+
+    const container = new FakeElement("root");
+    const root = createRoot(container as unknown as Element);
+    roots.push(root);
+    flushSync(() =>
+      root.render([
+        createElement(Other, { key: "o" }),
+        kind === "preserved"
+          ? createElement(
+              Suspense,
+              { key: "s", fallback: createElement("i", null, "L") },
+              createElement(Child, { key: "c" }),
+            )
+          : createElement(Child, { key: "c" }),
+      ]),
+    );
+    expect(container.textContent).toBe("o:0c:0");
+
+    let interleaved = false;
+    const shouldYield = scheduler.shouldYieldToHost;
+    vi.spyOn(scheduler, "shouldYieldToHost").mockImplementation(() => {
+      if (otherRendered && !interleaved) {
+        interleaved = true;
+        scheduler.requestPaint();
+        queueMicrotask(() => {
+          if (kind === "preserved") {
+            gate.resolve();
+          } else {
+            setOther(2);
+            setCount(2);
+          }
+        });
+        return true;
+      }
+      return shouldYield();
+    });
+
+    if (kind === "preserved") {
+      void transition(async (_signal, update) => {
+        setOther(1);
+        setCount(1);
+        await gate.promise;
+        update(() => {
+          setOther(2);
+          setCount(2);
+        });
+      });
+    } else {
+      setOther(1);
+      setCount(1);
+    }
+
+    await waitForHostTurns(25);
+    expect(interleaved).toBe(true);
+    expect(container.textContent).toBe("o:2c:2");
   },
 );
