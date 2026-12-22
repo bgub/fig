@@ -432,6 +432,10 @@ export interface HostConfig<Container, Instance, TextInstance> {
   getSuspenseBoundary?(
     node: HostNode<Instance, TextInstance>,
   ): DehydratedSuspenseBoundary<Instance, TextInstance> | null;
+  setDehydratedSuspenseVisibility?(
+    boundary: DehydratedSuspenseBoundary<Instance, TextInstance>,
+    hidden: boolean,
+  ): void;
   getEnclosingSuspenseBoundaryStart?(
     target: unknown,
   ): HostNode<Instance, TextInstance> | null;
@@ -6254,8 +6258,14 @@ export function createRenderer<Container, Instance, TextInstance>(
       if (isHiddenBoundary(cursor)) {
         if (hidden === null) setSubtreeVisibility(cursor.child, true);
         else continue;
-      } else if (hidden !== null && isHost(cursor))
-        setHostVisibility(cursor, hidden);
+      } else if (hidden !== null) {
+        if (isHost(cursor)) setHostVisibility(cursor, hidden);
+        else if (cursor.tag === SuspenseTag) {
+          const boundary = dehydratedSuspenseBoundary(cursor);
+          if (boundary !== null)
+            host.setDehydratedSuspenseVisibility?.(boundary, hidden);
+        }
+      }
       setSubtreeVisibility(cursor.child, hidden);
     }
   }

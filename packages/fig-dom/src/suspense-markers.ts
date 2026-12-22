@@ -140,6 +140,80 @@ export function isWithinSuspenseBoundary(
   return false;
 }
 
+// Dehydrated nodes have no props to restore on reveal. Keep their server
+// values through repeated hides and speculative hydration attempts.
+const hiddenText = new WeakMap<Node, string>();
+const hiddenDisplays = new WeakMap<
+  Element,
+  {
+    display: string;
+    priority: string;
+    hadStyle: boolean;
+  }
+>();
+const hiddenBoundaries = new WeakSet<Node>();
+
+export function serverText(node: Node): string | null {
+  return hiddenText.get(node) ?? node.nodeValue;
+}
+
+export function restoreServerDisplay(element: Element): void {
+  const saved = hiddenDisplays.get(element);
+  if (saved === undefined) return;
+  hiddenDisplays.delete(element);
+  const { style } = element as HTMLElement;
+  style.setProperty("display", saved.display, saved.priority);
+  if (!saved.hadStyle && style.length === 0) element.removeAttribute("style");
+}
+
+export function setDehydratedSuspenseVisibility(
+  { start, end }: DehydratedSuspenseBoundary<Element, TextLike>,
+  hidden: boolean,
+): void {
+  if (start.parentNode === null || start.parentNode !== end.parentNode) return;
+  if (hidden) hiddenBoundaries.add(start);
+  else if (!hiddenBoundaries.delete(start)) return;
+
+  for (
+    let node = start.nextSibling;
+    node !== null && node !== end;
+    node = node.nextSibling
+  ) {
+    if (node.nodeType === 8 && suspenseStatus(node) !== null) {
+      // A nested boundary may hydrate independently once this one commits.
+      if (hidden) hiddenBoundaries.add(node);
+      else hiddenBoundaries.delete(node);
+    } else if (node.nodeType === 1) {
+      const element = node as HTMLElement;
+      if (!hidden) restoreServerDisplay(element);
+      else if (!hiddenDisplays.has(element)) {
+        hiddenDisplays.set(element, {
+          display: element.style.display,
+          priority: element.style.getPropertyPriority("display"),
+          hadStyle: element.hasAttribute("style"),
+        });
+        element.style.setProperty("display", "none", "important");
+      }
+    } else if (node.nodeType === 3) {
+      if (hidden) {
+        if (!hiddenText.has(node)) hiddenText.set(node, node.nodeValue!);
+        node.nodeValue = "";
+      } else if (hiddenText.has(node)) {
+        node.nodeValue = hiddenText.get(node)!;
+        hiddenText.delete(node);
+      }
+    }
+  }
+}
+
+export function refreshSuspenseVisibility(
+  boundary: DehydratedSuspenseBoundary<Element, TextLike>,
+): void {
+  // A streamed segment replaces the fallback before invoking its retry.
+  if (hiddenBoundaries.has(boundary.start))
+    setDehydratedSuspenseVisibility(boundary, true);
+}
+
 export function removeSuspenseBoundaryRange(
   boundary: DehydratedSuspenseBoundary<Element, TextLike>,
 ): void {

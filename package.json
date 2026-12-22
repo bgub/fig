@@ -43,7 +43,7 @@
     },
     {
       "path": "packages/fig-dom/dist/index.js",
-      "limit": "40 kB"
+      "limit": "40.2 kB"
     },
     {
       "path": "packages/fig-headless/dist/accordion.js",
@@ -210,7 +210,7 @@
     {
       "name": "Fig DOM all exports with View Transitions",
       "path": "scripts/size-fixtures/fig-dom-all-view-transitions.mjs",
-      "limit": "43.3 kB"
+      "limit": "43.6 kB"
     },
     {
       "path": "packages/fig-reconciler/dist/index.js",
