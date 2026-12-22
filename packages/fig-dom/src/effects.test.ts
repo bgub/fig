@@ -1,6 +1,7 @@
 import {
   Activity,
   createElement,
+  ErrorBoundary,
   readPromise,
   Suspense,
   useBeforeLayout,
@@ -564,6 +565,77 @@ describe("@bgub/fig-dom effects", () => {
     armed = true;
     await act(() => root.render(createElement(App, { dep: 2 })));
     expect(log).toEqual(["A:abort:1", "B:abort:1", "A:setup:2"]);
+    flushSync(() => root.unmount());
+  });
+
+  it("does not run a stale reactive effect after a superseding re-entrant flush throws into an ErrorBoundary", async () => {
+    const log: string[] = [];
+    let setBDep!: (n: number) => void;
+    let bumpTick!: () => void;
+    let armed = false;
+
+    function A({ dep }: { dep: number }) {
+      useReactive(
+        (signal) => {
+          log.push(`A:setup:${dep}`);
+          if (armed && dep === 2) {
+            armed = false;
+            flushSync(() => setBDep(3));
+            flushSync(() => bumpTick());
+          }
+          signal.addEventListener("abort", () => log.push(`A:abort:${dep}`));
+        },
+        [dep],
+      );
+      return null;
+    }
+
+    function B({ dep }: { dep: number }) {
+      useReactive(
+        (signal) => {
+          log.push(`B:setup:${dep}`);
+          signal.addEventListener("abort", () => log.push(`B:abort:${dep}`));
+          if (dep === 3) throw new Error("B3 failed");
+        },
+        [dep],
+      );
+      return null;
+    }
+
+    function Tick() {
+      const [n, setN] = useState(0);
+      bumpTick = () => setN((v) => v + 1);
+      return createElement("span", null, n);
+    }
+
+    function App({ dep }: { dep: number }) {
+      const [overrideB, setOverrideB] = useState<number | null>(null);
+      setBDep = setOverrideB;
+      return [
+        createElement(A, { key: "a", dep }),
+        createElement(
+          ErrorBoundary,
+          { key: "eb", fallback: "caught" },
+          createElement(B, { dep: overrideB ?? dep }),
+        ),
+        createElement(Tick, { key: "t" }),
+      ];
+    }
+
+    const container = new FakeElement("root");
+    const root = createRoot(container as unknown as Element);
+    await act(() => root.render(createElement(App, { dep: 1 })));
+    log.length = 0;
+    armed = true;
+    await act(() => root.render(createElement(App, { dep: 2 })));
+    expect(log).toEqual([
+      "A:abort:1",
+      "B:abort:1",
+      "A:setup:2",
+      "B:setup:3",
+      "B:abort:3",
+    ]);
+    expect(container.textContent).toContain("caught");
     flushSync(() => root.unmount());
   });
 });

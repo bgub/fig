@@ -6663,7 +6663,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     phase: typeof BeforeLayoutEffect | typeof BeforePaintEffect,
   ): void {
     const phaseFlag = effectPhaseFlag(phase);
-    if (!hasAnyFlag(finishedWork, phaseFlag)) return;
+    if ((finishedWork.subtreeFlags & phaseFlag) === 0) return;
     const active: Effect[] = [];
     walkFiberForestPostOrder(
       finishedWork.child,
@@ -6788,7 +6788,10 @@ export function createRenderer<Container, Instance, TextInstance>(
       if (!instance.live || (requirePending && instance.pending !== effect)) {
         continue;
       }
-      if (instance.pending === effect) instance.pending = null;
+      // Keep this effect as the ownership token across the abort pass so a
+      // re-entrant superseding effect (even one that throws and leaves
+      // controller === null) prevents this stale effect from starting in pass 2.
+      instance.pending = effect;
       ready.push(effect);
       retireRun(instance);
     }
@@ -6801,17 +6804,23 @@ export function createRenderer<Container, Instance, TextInstance>(
     return hook.kind === ExternalStoreHook;
   }
 
-  function canStartEffect(instance: EffectInstance): boolean {
+  function canStartEffect(
+    instance: EffectInstance,
+    pending: Effect | null = null,
+  ): boolean {
     return (
-      instance.live && instance.pending === null && instance.controller === null
+      instance.live &&
+      instance.pending === pending &&
+      instance.controller === null
     );
   }
 
   function startEffect(root: R, effect: Effect): void {
     const instance = effect.instance;
-    // An abort listener may unmount/hide the owner, queue a newer effect, or
-    // synchronously start a replacement controller.
-    if (!canStartEffect(instance)) return;
+    // An abort listener or earlier sibling setup may unmount/hide the owner,
+    // queue or flush a newer effect, or synchronously start a controller.
+    if (!canStartEffect(instance, effect)) return;
+    instance.pending = null;
     let runStrict = false;
     if (__DEV__) {
       // Marked before create so renders nested inside the effect carry it
@@ -6835,8 +6844,10 @@ export function createRenderer<Container, Instance, TextInstance>(
       ) {
         // Strict re-run: abort and re-invoke first-time effects so work that
         // ignores its AbortSignal surfaces in development.
+        instance.pending = effect;
         retireRun(instance);
-        if (!canStartEffect(instance)) return;
+        if (!canStartEffect(instance, effect)) return;
+        instance.pending = null;
         controller = new AbortController();
         instance.controller = controller;
         dataStore.run(() => effect.create(controller.signal));
