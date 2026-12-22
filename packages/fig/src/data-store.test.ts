@@ -2248,6 +2248,64 @@ describe("transferred values", () => {
       store.dispose();
     });
 
+    it.each([
+      ["resource", "marked"],
+      ["resource", "unmarked"],
+      ["key", "marked"],
+      ["key", "unmarked"],
+    ] as const)(
+      "after invalidating a hydrated key by %s, drops a later %s row",
+      async (target, marker) => {
+        const keyOf = vi.fn((): DataResourceKey => key);
+        const resource = dataResource<[], string, string>({
+          key: keyOf,
+          load: ({ transferred }) => transferred ?? "live",
+          transfer: (value) => value,
+        });
+        const store = createRendererDataStore<object, null>({
+          getLane: () => null,
+          schedule: () => undefined,
+        });
+        store.hydrate([{ key, value: "initial" }]);
+        if (target === "key") store.invalidateDataKey(key);
+        else {
+          store.invalidateData(resource);
+          expect(keyOf).toHaveBeenCalledTimes(1);
+        }
+        if (marker === "marked") store.awaitTransferForms([key]);
+        store.hydrateMissing([{ key, value: "old" }]);
+        await expect(store.ensureData(resource)).resolves.toBe("live");
+        store.dispose();
+      },
+    );
+
+    it("waits for the form when retrying a load that failed after its marker", async () => {
+      const forms: unknown[] = [];
+      const resource = dataResource<[], string, string>({
+        key: () => key,
+        load: ({ transferred }) => {
+          forms.push(transferred);
+          return transferred ?? Promise.reject(new Error("offline"));
+        },
+        transfer: (value) => value,
+      });
+      const store = createRendererDataStore<object, null>({
+        getLane: () => null,
+        schedule: () => undefined,
+      });
+      const failed = store.refreshData(resource);
+      store.awaitTransferForms([key]);
+      await expect(failed).resolves.toMatchObject({ status: "rejected" });
+      const retried = store.refreshData(resource);
+      expect(forms).toEqual([undefined]);
+      store.hydrateMissing([{ key, value: "form" }]);
+      await expect(retried).resolves.toEqual({
+        status: "fulfilled",
+        value: "form",
+      });
+      store.dispose();
+    });
+
     it("runs an invalidated parked load when the stream ends", async () => {
       const { resource, store } = setup();
       const parked = store.refreshData(resource);

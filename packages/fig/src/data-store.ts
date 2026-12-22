@@ -500,11 +500,19 @@ export function createRendererDataStore<Owner extends object, Lane>(
     ...args: TArgs
   ): void {
     if (disposed) return;
-    const entry = entryFor(resource, args, false);
-    if (entry !== null) invalidateEntry(entry);
-    else if (awaitedForms.size > 0) {
-      discardAwaitedForm(normalizeDataResourceKey(resource.key(...args)));
+    // Not `entryFor`, which would take an unread form out of the entry and let a
+    // late streamed row fill it again.
+    const canonical = normalizeDataResourceKey(resource.key(...args));
+    const entry = entryMap.get(canonical);
+    if (entry === undefined) {
+      discardAwaitedForm(canonical);
+      return;
     }
+    if (__DEV__) {
+      const fingerprint = fingerprintFor(resource, args);
+      diagnoseEntryDrift(entry, resource, canonical, fingerprint);
+    }
+    invalidateEntry(entry);
   }
 
   function invalidateDataError(error: unknown): boolean {
