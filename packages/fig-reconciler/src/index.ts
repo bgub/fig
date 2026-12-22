@@ -6215,7 +6215,6 @@ export function createRenderer<Container, Instance, TextInstance>(
           }
           deactivateFiberHooks(owner, cursor.type === null);
         });
-        continue;
       }
       if (!prepare && changed) {
         const effectiveHidden = hidden || boundaryHidden;
@@ -6254,11 +6253,16 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function trackHiddenHookUpdates(root: R, owner: F): void {
     for (const hook of owner.memoizedState) {
-      if (hook.kind === StateHook || hook.kind === ActionStateHook) {
-        const queued = hook as QueuedHook;
-        trackHiddenUpdates(root, queued.baseQueue);
-        trackHiddenUpdates(root, queued.queue.pending);
+      if (
+        hook.kind !== StateHook &&
+        hook.kind !== TransitionHook &&
+        hook.kind !== ActionStateHook
+      ) {
+        continue;
       }
+      const queued = hook as QueuedHook;
+      trackHiddenUpdates(root, queued.baseQueue);
+      trackHiddenUpdates(root, queued.queue.pending);
     }
   }
 
@@ -6328,7 +6332,11 @@ export function createRenderer<Container, Instance, TextInstance>(
         releaseQueueLanes(queue, candidate.readThrough, retryLanes);
         if (committed.baseQueue !== null) {
           committed.baseQueue = committed.baseQueue.map((update) =>
-            includesSomeLane(update.lane, retryLanes)
+            !update.hiddenUpdate?.interleaved &&
+            includesSomeLane(
+              update.hiddenUpdate?.lane || update.lane,
+              retryLanes,
+            )
               ? { action: update.action, lane: NoLane }
               : update,
           );

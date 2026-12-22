@@ -37,7 +37,8 @@ export function acknowledgeQueue<S>(
 }
 
 // A committed fallback makes attempted updates eligible on its retry lane.
-// Skipped updates and updates arriving after the read boundary keep priority.
+// Skipped updates, interleaved updates, and updates whose visible batch is
+// still pending keep their original priority.
 export function releaseQueueLanes<S>(
   queue: HookQueue<S>,
   through: number,
@@ -46,7 +47,11 @@ export function releaseQueueLanes<S>(
   if (queue.pending === null) return;
   for (let i = 0; i < through - queue.offset; i += 1) {
     const update = queue.pending[i];
-    if ((update.lane & lanes) !== NoLane)
+    if (
+      !update.hiddenUpdate?.interleaved &&
+      ((update.hiddenUpdate?.lane || update.lane) & lanes) !== NoLane
+    ) {
       queue.pending[i] = { action: update.action, lane: NoLane };
+    }
   }
 }
