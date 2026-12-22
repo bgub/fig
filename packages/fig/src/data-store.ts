@@ -68,8 +68,11 @@ interface Entry<Owner extends object> {
   // Single mutually-exclusive retention timer: either preload or inactive.
   timer: TimerHandle | null;
   isPreloadTimer: boolean;
-  // True while `value` holds a hydrated transfer form awaiting its resource.
-  transferred: boolean;
+  // "form" while `value` holds a transfer form: one hydrated and awaiting its
+  // resource, or the live value's own, frozen by `dispose`. "discarded" once a
+  // hydrated form is invalidated; `stale` alone does not mean that, since a
+  // watch that fails or stops sets it too.
+  transferred: false | "form" | "discarded";
   // A transfer form waiting for the next load (`UNSET` when none).
   seed: unknown;
   key: DataResourceKey;
@@ -105,7 +108,16 @@ interface PendingLoad<T> {
 
 type AbortReason = "superseded" | "store-disposed" | "evicted";
 type WatchAbortReason = AbortReason | "released";
-type ParkedResume = (value: unknown) => boolean;
+
+// A transfer form a server stream promised to send later.
+interface AwaitedForm {
+  // The key was invalidated or got a value first, so the form is out of date:
+  // drop it on arrival, and do not make new loads wait for it.
+  discarded: boolean;
+  // Resumes the parked load waiting for the form (null if none yet). Returns
+  // false when that load is no longer current.
+  resume: ((value: unknown) => boolean) | null;
+}
 
 const DataResourceSymbol = Symbol.for("fig.data-resource");
 const DataStoreFactorySymbol = Symbol.for("fig.data-store-factory");
@@ -196,9 +208,9 @@ export function createRendererDataStore<Owner extends object, Lane>(
   host: DataStoreHost<Owner, Lane>,
 ): DataStore<Owner, Lane> {
   const entryMap = new Map<string, Entry<Owner>>();
-  // Keys whose transfer form a server stream promised to send later, mapped to
-  // the parked load callback waiting on that form (or null if none yet).
-  const awaitedForms = new Map<string, ParkedResume | null>();
+  // By canonical key. A discarded form stays until it arrives or the stream
+  // ends, so it outlives the entry's loads, values, and eviction.
+  const awaitedForms = new Map<string, AwaitedForm>();
   const ownerKeyMap = new WeakMap<object, Set<string>>();
   const inactiveRetentionMs =
     host.inactiveRetentionMs ?? DEFAULT_INACTIVE_RETENTION_MS;
@@ -320,7 +332,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
         const transferred = transferValue(entry);
         if (transferred === UNSET) continue;
         entry.value = transferred;
-        entry.transferred = true;
+        entry.transferred = "form";
       } catch (error) {
         if (failure === UNSET) failure = error;
       }
@@ -355,8 +367,21 @@ export function createRendererDataStore<Owner extends object, Lane>(
     replaceValues: boolean,
   ): void {
     const current = entryMap.get(storeKey);
-    const resume = awaitedForms.get(storeKey);
-    awaitedForms.delete(storeKey);
+    const awaited = awaitedForms.get(storeKey);
+    const resume = awaited?.resume;
+    if (awaited !== undefined) {
+      awaited.resume = null;
+      if (replaceValues) {
+        // An explicit hydrate supersedes the streamed form, which may still come.
+        awaited.discarded = true;
+      } else {
+        awaitedForms.delete(storeKey);
+        if (awaited.discarded) {
+          resume?.(UNSET);
+          return;
+        }
+      }
+    }
 
     if (current !== undefined) {
       // A live parked load consumes this form as its seed; a stale callback
@@ -376,7 +401,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
       "fulfilled",
       hydrated.value,
     );
-    entry.transferred = true;
+    entry.transferred = "form";
     entryMap.set(storeKey, entry);
     notifyEntryChange(entry);
   }
@@ -385,23 +410,26 @@ export function createRendererDataStore<Owner extends object, Lane>(
     if (disposed) return;
     for (const key of keys) {
       const canonical = normalizeDataResourceKey(key);
+      if (awaitedForms.has(canonical)) continue;
       const entry = entryMap.get(canonical);
-      if (
-        entry !== undefined &&
-        (entryHasValue(entry) || entry.pending !== null)
-      ) {
-        continue;
-      }
-      if (!awaitedForms.has(canonical)) awaitedForms.set(canonical, null);
+      awaitedForms.set(canonical, {
+        discarded: entry !== undefined && entryHasValue(entry),
+        resume: null,
+      });
     }
   }
 
   function releaseTransferForms(): void {
     for (const key of [...awaitedForms.keys()]) {
-      const resume = awaitedForms.get(key);
+      const resume = awaitedForms.get(key)?.resume;
       awaitedForms.delete(key);
       resume?.(UNSET);
     }
+  }
+
+  function discardAwaitedForm(canonicalKey: string): void {
+    const awaited = awaitedForms.get(canonicalKey);
+    if (awaited !== undefined) awaited.discarded = true;
   }
 
   function snapshot(): FigDataHydrationEntry[] {
@@ -475,8 +503,21 @@ export function createRendererDataStore<Owner extends object, Lane>(
     ...args: TArgs
   ): void {
     if (disposed) return;
-    const entry = entryFor(resource, args, false);
-    if (entry !== null) invalidateEntry(entry);
+    // Not `entryFor`, which would take an unread form out of the entry and let a
+    // late streamed row fill it again.
+    const canonical = normalizeDataResourceKey(resource.key(...args));
+    const entry = entryMap.get(canonical);
+    if (entry === undefined) {
+      discardAwaitedForm(canonical);
+      return;
+    }
+    if (__DEV__) {
+      const fingerprint = fingerprintFor(resource, args);
+      diagnoseEntryDrift(entry, resource, canonical, fingerprint);
+    }
+    // Snapshots need the resource's `transfer` to leave out a discarded form.
+    entry.resource ??= resource as DataResource<unknown[], unknown>;
+    invalidateEntry(entry);
   }
 
   function invalidateDataError(error: unknown): boolean {
@@ -486,7 +527,9 @@ export function createRendererDataStore<Owner extends object, Lane>(
 
     const list: Entry<Owner>[] = [];
     for (const key of keys) {
-      const entry = entryMap.get(normalizeDataResourceKey(key));
+      const canonical = normalizeDataResourceKey(key);
+      discardAwaitedForm(canonical);
+      const entry = entryMap.get(canonical);
       if (entry !== undefined) list.push(entry);
     }
     invalidateEntries(list, error);
@@ -495,13 +538,18 @@ export function createRendererDataStore<Owner extends object, Lane>(
 
   function invalidateDataKey(key: DataResourceKey): void {
     if (disposed) return;
-    const entry = entryMap.get(normalizeDataResourceKey(key));
+    const canonical = normalizeDataResourceKey(key);
+    const entry = entryMap.get(canonical);
     if (entry !== undefined) invalidateEntry(entry);
+    else discardAwaitedForm(canonical);
   }
 
   function invalidateDataPrefix(prefix: DataResourceKey): void {
     if (disposed) return;
     const prefixCanonical = normalizeDataResourceKey(prefix);
+    for (const key of awaitedForms.keys()) {
+      if (canonicalKeyStartsWith(key, prefixCanonical)) discardAwaitedForm(key);
+    }
     const list: Entry<Owner>[] = [];
     for (const entry of entryMap.values()) {
       if (canonicalKeyStartsWith(entry.canonicalKey, prefixCanonical)) {
@@ -719,8 +767,9 @@ export function createRendererDataStore<Owner extends object, Lane>(
       if (__DEV__) diagnoseEntryDrift(current, resource, key, fingerprint);
       current.resource ??= resource as DataResource<unknown[], unknown>;
       if (current.transferred && typeof resource.transfer === "function") {
+        // An invalidated form is out of date, so the next load starts without it.
+        if (current.transferred === "form") current.seed = current.value;
         current.transferred = false;
-        current.seed = current.value;
         current.value = undefined;
         current.status = "pending";
       }
@@ -785,12 +834,12 @@ export function createRendererDataStore<Owner extends object, Lane>(
     load: PendingLoad<TValue> | null = null,
   ): void {
     clearTimer(entry);
-    awaitedForms.delete(entry.canonicalKey);
+    discardAwaitedForm(entry.canonicalKey);
     const prevLoad = entry.valueLoad;
     const prevPending = entry.pending;
     entry.valueLoad = load as PendingLoad<unknown> | null;
     entry.value = value;
-    entry.transferred = transferred;
+    entry.transferred = transferred && "form";
     entry.seed = UNSET;
     settleFulfilled(entry, stale);
     if (load !== null) {
@@ -1018,19 +1067,20 @@ export function createRendererDataStore<Owner extends object, Lane>(
       return Promise.resolve(unsupportedRefreshResult<TValue>(entry));
     }
 
-    // An awaited key has no value (settling clears it) and no other pending load
+    // A key whose form is still wanted has no value and no other pending load
     // (every caller joins one instead of starting over).
-    if (awaitedForms.has(entry.canonicalKey)) {
+    const awaited = awaitedForms.get(entry.canonicalKey);
+    if (awaited?.discarded === false) {
       const parked = createPendingLoad<TValue>(null);
       entry.pending = parked as PendingLoad<unknown>;
       entry.status = "pending";
-      awaitedForms.set(entry.canonicalKey, (value) => {
+      awaited.resume = (value) => {
         if (entry.pending !== parked) return false;
         entry.pending = null;
         if (value !== UNSET) entry.seed = value;
         void startLoad(entry, resource, args, lane).then(parked.resolve);
         return true;
-      });
+      };
       notifyEntryChange(entry);
       return parked.promise;
     }
@@ -1195,8 +1245,11 @@ export function createRendererDataStore<Owner extends object, Lane>(
     lane: Lane = host.getLane(),
     attributedError?: unknown,
   ): void {
+    discardAwaitedForm(entry.canonicalKey);
     entry.invalidationVersion += 1;
     entry.stale = true;
+    entry.seed = UNSET;
+    if (entry.transferred === "form") entry.transferred = "discarded";
     entry.refreshError = UNSET;
     let retiredLoad: PendingLoad<unknown> | null = null;
     if (
@@ -1367,7 +1420,9 @@ function isActive<Owner extends object>(entry: Entry<Owner>): boolean {
 function transferValue<Owner extends object>(entry: Entry<Owner>): unknown {
   const transfer = entry.resource?.transfer;
   if (!entryHasValue(entry) || transfer === false) return UNSET;
-  if (entry.transferred || transfer === undefined) return entry.value;
+  if (transfer === undefined) return entry.value;
+  if (entry.transferred === "discarded") return UNSET;
+  if (entry.transferred === "form") return entry.value;
   const value = transfer(entry.value);
   return value === undefined ? UNSET : value;
 }
