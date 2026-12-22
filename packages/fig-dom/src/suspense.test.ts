@@ -1196,8 +1196,7 @@ describe("@bgub/fig-dom suspense reveal preserves non-suspending siblings", () =
     expect(fallback.textContent).toBe("load");
 
     // Dispatch a state update to a component INSIDE the hidden primary. This
-    // must NOT hang the scheduler (the update is downgraded to the offscreen
-    // lane; it cannot make progress until the boundary reveals).
+    // must NOT hang the scheduler when the retry suspends again.
     flushSync(() => counterSet?.(5));
     await waitForHostTurns();
     // Still suspended — fallback stays IN THE DOM (a speculative reveal must

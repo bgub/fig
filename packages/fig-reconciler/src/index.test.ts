@@ -4116,7 +4116,7 @@ describe("reconciler", () => {
     expect(log).toEqual([]);
   });
 
-  it("does not expose stale hidden state for one commit after a blocked offscreen retry on a retained primary", async () => {
+  it("does not expose stale hidden state for one commit after a blocked retry on a retained primary", async () => {
     const { createRoot, flushSync } = createRenderer(host);
     const container = new TestElement("root");
     const root = createRoot(container);
@@ -4163,13 +4163,13 @@ describe("reconciler", () => {
     expect(container.textContent).toBe("Loading");
 
     // Update the hidden counter while the primary is blocked, then let the
-    // idle/offscreen retry attempt run and re-suspend before reaching Counter.
+    // retry attempt run and re-suspend before reaching Counter.
     setCount(5);
     await waitForHostTurns();
     expect(container.textContent).toBe("Loading");
     expect(observedCounts).toEqual([]);
 
-    // Resolve the promise: reveal must include the parked offscreen update
+    // Resolve the promise: reveal must include the parked update
     // immediately so useBeforePaint never observes stale 0.
     gate.resolve("done");
     await waitForHostTurns();
