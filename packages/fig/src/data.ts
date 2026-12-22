@@ -210,6 +210,7 @@ export interface FigDataStore extends FigDataStoreHandle {
   hydrateMissing(entries: readonly FigDataHydrationEntry[]): void;
   // A server stream promised these keys' transfer forms after a reveal. Their
   // loads wait for the form, as their seed, until `releaseTransferForms`.
+  // Invalidating a promised key drops its form when `hydrateMissing` delivers it.
   awaitTransferForms(keys: readonly DataResourceKey[]): void;
   // The stream ended: loads still waiting on a promised form run without it.
   releaseTransferForms(): void;
