@@ -48,6 +48,11 @@ export {
 } from "./data-store.ts";
 export { validateInstanceNesting, validateTextNesting } from "./dom-nesting.ts";
 export {
+  explicitStyleName,
+  hyphenateStyleName,
+  warnNumericStyle,
+} from "./dom-style.ts";
+export {
   type ActivityProps,
   Assets,
   type AwaitedFigNode,

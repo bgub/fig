@@ -31,7 +31,7 @@ describe("HTML serialization", () => {
         style: {
           "--gap": "1rem",
           backgroundColor: "red",
-          opacity: 0,
+          opacity: "0",
         },
         tabindex: 0,
         value: '<&"',

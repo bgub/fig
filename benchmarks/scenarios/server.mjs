@@ -100,9 +100,9 @@ function createAttributeFixture(rows) {
           "data-index": index,
           hidden: index % 2 === 0,
           style: {
-            "--index": index,
+            "--index": String(index),
             backgroundColor: "white",
-            borderWidth: 1,
+            borderWidth: "1px",
           },
           tabindex: 0,
         },
@@ -119,7 +119,7 @@ function attributeFixtureMarkup(rows) {
     articles +=
       `<article aria-label="Item ${index} &amp; &lt;" class="card" ` +
       `data-index="${index}"${hidden} ` +
-      `style="--index:${index};background-color:white;border-width:1" ` +
+      `style="--index:${index};background-color:white;border-width:1px" ` +
       `tabindex="0">Item ${index} &amp; &lt;</article>`;
   }
   return (

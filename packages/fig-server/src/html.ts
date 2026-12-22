@@ -1,5 +1,11 @@
 import type { Props } from "@bgub/fig";
-import { isPortal, sanitizeUrlAttribute } from "@bgub/fig/internal";
+import {
+  explicitStyleName,
+  hyphenateStyleName,
+  isPortal,
+  sanitizeUrlAttribute,
+  warnNumericStyle,
+} from "@bgub/fig/internal";
 import { escapeAttribute, escapeText } from "./escaping.ts";
 
 export {
@@ -8,6 +14,9 @@ export {
   escapeScriptText,
   escapeText,
 } from "./escaping.ts";
+
+declare const __FIG_DEV__: boolean | undefined;
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
 interface HtmlSink {
   write(chunk: string): void;
@@ -31,16 +40,11 @@ const voidElements = new Set([
 ]);
 
 const attributeNamePattern = /[\s"'<>/=]/;
-const styleNamePattern = /[A-Z]/g;
 const tagNamePattern = /^[A-Za-z][A-Za-z0-9:._-]*$/;
 const validationCacheLimit = 512;
 const validTagNames = new Set<string>();
 const validAttributeNames = new Set<string>();
 const styleNameCache = new Map<string, string>();
-
-function hyphenateStyleLetter(letter: string): string {
-  return `-${letter.toLowerCase()}`;
-}
 
 export function writeText(value: string, sink: HtmlSink): void {
   sink.write(escapeText(value));
@@ -223,16 +227,16 @@ function serializeStyle(value: unknown): string {
     if (!Object.hasOwn(styles, name)) continue;
     const item = styles[name];
     if (emptyValue(item)) continue;
-    if (
-      typeof item !== "string" &&
-      typeof item !== "number" &&
-      typeof item !== "bigint"
-    ) {
+    if (typeof item === "number" || typeof item === "bigint") {
+      if (__DEV__) warnNumericStyle(name, item);
+      continue;
+    }
+    if (typeof item !== "string") {
       throw new Error(`Cannot serialize style property "${name}" to HTML.`);
     }
 
     if (serialized !== "") serialized += ";";
-    serialized += `${styleName(name)}:${String(item)}`;
+    serialized += `${styleName(name)}:${item}`;
   }
 
   return serialized;
@@ -261,7 +265,7 @@ function styleName(name: string): string {
   if (name.charCodeAt(0) === 45 && name.charCodeAt(1) === 45) return name;
   const cached = styleNameCache.get(name);
   if (cached !== undefined) return cached;
-  const converted = name.replace(styleNamePattern, hyphenateStyleLetter);
+  const converted = explicitStyleName(name) ?? hyphenateStyleName(name);
   if (styleNameCache.size < validationCacheLimit) {
     styleNameCache.set(name, converted);
   }

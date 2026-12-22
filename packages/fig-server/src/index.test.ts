@@ -98,7 +98,7 @@ describe("@bgub/fig-server", () => {
           style: {
             backgroundColor: "red",
             "--gap": "1rem",
-            opacity: 0,
+            opacity: "0",
           },
         },
         "Save & <",
