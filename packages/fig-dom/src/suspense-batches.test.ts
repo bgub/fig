@@ -1,9 +1,11 @@
 import {
+  Activity,
   createElement,
   readPromise,
   Suspense,
   transition,
   useActionState,
+  useBeforePaint,
   useState,
   useTransition,
 } from "@bgub/fig";
@@ -232,5 +234,379 @@ it("clears retired useActionState pending state on Suspense reveal even while De
   runGate.resolve();
   await act(() => outer.resolve("ok"));
   expect(visible(container)).toBe("B1A:0:idleO:1");
+  flushSync(() => root.unmount());
+});
+
+for (const revealMode of ["default", "idle"] as const) {
+  it(`does not tear when a pre-fallback transition commits before a ${revealMode} reveal`, async () => {
+    const setters: ((fn: (n: number) => number) => void)[] = [];
+    const seen: string[] = [];
+    const { container, root } = mount();
+
+    function Counter({ id, gateAt }: { id: number; gateAt?: number }) {
+      const [n, setN] = useState(0);
+      setters[id] = setN;
+      if (gateAt !== undefined && n === gateAt) {
+        readPromise(getText(`gate:${id}:${n}`).promise);
+      }
+      useBeforePaint(() => {
+        seen.push(visible(container));
+      });
+      return h("span", null, `${n}`);
+    }
+
+    await act(() =>
+      root.render([
+        h(Counter, { key: "outer", id: 0 }),
+        h(
+          Suspense,
+          { key: "s", fallback: h("span", null, "F") },
+          h(Counter, { key: "inner", id: 1, gateAt: 1 }),
+        ),
+      ]),
+    );
+    seen.length = 0;
+
+    // 1. Transition queues +1 on both counters while Suspense is visible;
+    //    inner suspends at 1, so the transition stays pending on both fibers.
+    await act(() =>
+      transition(() => {
+        for (const set of setters) set((n) => n + 1);
+      }),
+    );
+
+    // 2. Default queues +1 on both counters; outer commits 1, inner suspends
+    //    at 1 and hides behind the fallback. Then the transition commits outer=2
+    //    while inner's primary is hidden with cleared lanes.
+    await act(() => {
+      for (const set of setters) set((n) => n + 1);
+    });
+    expect(visible(container)).toBe("2F");
+
+    // 3. A third update advances both counters past the gated value and reveals
+    //    inner. Inner must include the committed transition update (3,3), never (3,2).
+    const step = () => {
+      for (const set of setters) set((n) => n + 1);
+    };
+    await act(() => (revealMode === "idle" ? idle(step) : step()));
+
+    expect(visible(container)).toBe("33");
+    expect(seen.length).toBeGreaterThan(0);
+    for (const frame of seen) {
+      if (frame.includes("F")) continue;
+      expect(frame[0]).toBe(frame[1]);
+    }
+    flushSync(() => root.unmount());
+  });
+}
+
+it("applies a pre-fallback transition update on the reveal commit without a stale frame", async () => {
+  let setCount!: (fn: (n: number) => number) => void;
+  let setBlock!: (v: boolean) => void;
+  const blocker = deferred<string>();
+  const seen: string[] = [];
+  const { container, root } = mount();
+
+  function Counter() {
+    const [n, setN] = useState(0);
+    setCount = setN;
+    useBeforePaint(() => {
+      seen.push(visible(container));
+    });
+    return h("span", null, `C${n}`);
+  }
+  function Blocker() {
+    const [blocked, set] = useState(false);
+    setBlock = set;
+    if (blocked) readPromise(blocker.promise);
+    return h("span", null, blocked ? "B1" : "B0");
+  }
+
+  await act(() =>
+    root.render(
+      h(Suspense, { fallback: h("span", null, "Loading") }, [
+        h(Blocker, { key: "b" }),
+        h(Counter, { key: "c" }),
+      ]),
+    ),
+  );
+  expect(visible(container)).toBe("B0C0");
+
+  // Queue a transition update on Counter and a default fallback trigger on Blocker
+  // in the same turn so DefaultLane hides the primary before TransitionLane commits.
+  await act(() => {
+    transition(() => setCount((n) => n + 1));
+    setBlock(true);
+  });
+  expect(visible(container)).toBe("Loading");
+
+  seen.length = 0;
+  await act(() => blocker.resolve("ok"));
+  expect(visible(container)).toBe("B1C1");
+  expect(seen).toEqual(["B1C1"]);
+  flushSync(() => root.unmount());
+});
+
+it("keeps repeated hide/reveal cycles consistent while a transition stays suspended elsewhere", async () => {
+  const outerGate = deferred<string>();
+  const blocker1 = deferred<string>();
+  const blocker2 = deferred<string>();
+  let setOuter!: (fn: (n: number) => number) => void;
+  let setInner!: (fn: (n: number) => number) => void;
+  let setBlock!: (n: number) => void;
+  const seen: string[] = [];
+  const { container, root } = mount();
+
+  function Outer() {
+    const [n, setN] = useState(0);
+    setOuter = setN;
+    if (n === 1) readPromise(outerGate.promise);
+    return h("span", null, `O${n}`);
+  }
+  function Blocker() {
+    const [b, set] = useState(0);
+    setBlock = set;
+    if (b === 1) readPromise(blocker1.promise);
+    if (b === 2) readPromise(blocker2.promise);
+    return h("span", null, `B${b}`);
+  }
+  function Inner() {
+    const [n, setN] = useState(0);
+    setInner = setN;
+    useBeforePaint(() => {
+      seen.push(visible(container));
+    });
+    return h("span", null, `I${n}`);
+  }
+
+  await act(() =>
+    root.render([
+      h(Suspense, { key: "o", fallback: h("span", null, "OF") }, h(Outer)),
+      h(Suspense, { key: "i", fallback: h("span", null, "IF") }, [
+        h(Blocker, { key: "b" }),
+        h(Inner, { key: "c" }),
+      ]),
+    ]),
+  );
+  expect(visible(container)).toBe("O0B0I0");
+
+  // Transition suspends on Outer while Inner is visible.
+  await act(() =>
+    transition(() => {
+      setOuter((n) => n + 1);
+      setInner((n) => n + 1);
+    }),
+  );
+  expect(visible(container)).toBe("O0B0I0");
+
+  // Hide and reveal Inner twice while Outer's transition is still suspended.
+  await act(() => setBlock(1));
+  expect(visible(container)).toBe("O0IF");
+  await act(() => blocker1.resolve("ok"));
+  expect(visible(container)).toBe("O0B1I0");
+
+  await act(() => setBlock(2));
+  expect(visible(container)).toBe("O0IF");
+
+  // Now resolve Outer's transition while Inner is hidden, then reveal Inner.
+  await act(() => outerGate.resolve("ok"));
+  expect(visible(container)).toBe("O1IF");
+  seen.length = 0;
+  await act(() => blocker2.resolve("ok"));
+  expect(visible(container)).toBe("O1B2I1");
+  expect(seen).toEqual(["O1B2I1"]);
+  flushSync(() => root.unmount());
+});
+
+it("releases settled useTransition pending decrements when a Suspense primary hides", async () => {
+  const outerGate = deferred<string>();
+  const blocker = deferred<string>();
+  let setOuter!: (v: number) => void;
+  let setBlock!: (v: boolean) => void;
+  let start!: ReturnType<typeof useTransition>[1];
+  const seen: string[] = [];
+  const { container, root } = mount();
+
+  function Outer() {
+    const [n, setN] = useState(0);
+    setOuter = setN;
+    if (n === 1) readPromise(outerGate.promise);
+    return h("span", null, `O${n}`);
+  }
+  function Blocker() {
+    const [blocked, set] = useState(false);
+    setBlock = set;
+    if (blocked) readPromise(blocker.promise);
+    return h("span", null, blocked ? "B1" : "B0");
+  }
+  function Inner() {
+    const [pending, startTransition] = useTransition();
+    start = startTransition;
+    useBeforePaint(() => {
+      seen.push(visible(container));
+    });
+    return h("span", null, pending ? "P1" : "P0");
+  }
+
+  await act(() =>
+    root.render([
+      h(Suspense, { key: "o", fallback: h("span", null, "OF") }, h(Outer)),
+      h(Suspense, { key: "i", fallback: h("span", null, "IF") }, [
+        h(Blocker, { key: "b" }),
+        h(Inner, { key: "c" }),
+      ]),
+    ]),
+  );
+  expect(visible(container)).toBe("O0B0P0");
+
+  // Synchronous transition callback settles immediately (queuing -1 on TransitionLane)
+  // while Outer suspends on that TransitionLane.
+  await act(() => {
+    start(() => setOuter(1));
+  });
+  expect(visible(container)).toBe("O0B0P1");
+
+  // Hide Inner behind Suspense fallback, then resolve Outer so TransitionLane commits.
+  await act(() => setBlock(true));
+  expect(visible(container)).toBe("O0IF");
+  await act(() => outerGate.resolve("ok"));
+  expect(visible(container)).toBe("O1IF");
+
+  seen.length = 0;
+  await act(() => blocker.resolve("ok"));
+  expect(visible(container)).toBe("O1B1P0");
+  expect(seen).toEqual(["O1B1P0"]);
+  flushSync(() => root.unmount());
+});
+
+it("tracks inner Suspense updates when an outer Activity hides in the same commit", async () => {
+  const setters: ((fn: (n: number) => number) => void)[] = [];
+  let setHidden!: (v: boolean) => void;
+  const seen: string[] = [];
+  const { container, root } = mount();
+
+  function Counter({ id, gateAt }: { id: number; gateAt?: number }) {
+    const [n, setN] = useState(0);
+    setters[id] = setN;
+    if (gateAt !== undefined && n === gateAt) {
+      readPromise(getText(`act-gate:${id}:${n}`).promise);
+    }
+    useBeforePaint(() => {
+      seen.push(visible(container));
+    });
+    return h("span", null, `${n}`);
+  }
+  function App() {
+    const [hidden, set] = useState(false);
+    setHidden = set;
+    return [
+      h(Counter, { key: "outer", id: 0 }),
+      h(
+        Activity,
+        { key: "act", mode: hidden ? "hidden" : "visible" },
+        h(
+          Suspense,
+          { fallback: h("span", null, "F") },
+          h(Counter, { key: "inner", id: 1, gateAt: 1 }),
+        ),
+      ),
+    ];
+  }
+
+  await act(() => root.render(h(App)));
+  seen.length = 0;
+
+  await act(() =>
+    transition(() => {
+      for (const set of setters) set((n) => n + 1);
+    }),
+  );
+  await act(() => {
+    setHidden(true);
+    for (const set of setters) set((n) => n + 1);
+  });
+  expect(visible(container)).toBe("2");
+
+  seen.length = 0;
+  await act(() => {
+    setHidden(false);
+    for (const set of setters) set((n) => n + 1);
+  });
+  expect(visible(container)).toBe("33");
+  expect(seen.length).toBeGreaterThan(0);
+  for (const frame of seen) {
+    if (frame.includes("F")) continue;
+    expect(frame[0]).toBe(frame[1]);
+  }
+  flushSync(() => root.unmount());
+});
+
+it("preserves hidden Activity batch markers when revealing into a Suspense fallback", async () => {
+  const outerGate = deferred<string>();
+  const blocker = deferred<string>();
+  let setOuter!: (fn: (n: number) => number) => void;
+  let setInner!: (fn: (n: number) => number) => void;
+  let setHidden!: (v: boolean) => void;
+  let setBlock!: (v: boolean) => void;
+  const { container, root } = mount();
+
+  function Outer() {
+    const [n, setN] = useState(0);
+    setOuter = setN;
+    if (n === 1) readPromise(outerGate.promise);
+    return h("span", null, `O${n}`);
+  }
+  function Inner() {
+    const [n, setN] = useState(0);
+    setInner = setN;
+    return h("span", null, `I${n}`);
+  }
+  function Blocker() {
+    const [blocked, set] = useState(false);
+    setBlock = set;
+    if (blocked) readPromise(blocker.promise);
+    return h("span", null, blocked ? "B1" : "B0");
+  }
+  function App() {
+    const [hidden, set] = useState(true);
+    setHidden = set;
+    return [
+      h(Suspense, { key: "o", fallback: h("span", null, "OF") }, h(Outer)),
+      h(
+        Activity,
+        { key: "a", mode: hidden ? "hidden" : "visible" },
+        h(Suspense, { fallback: h("span", null, "IF") }, [
+          h(Inner, { key: "i" }),
+          h(Blocker, { key: "b" }),
+        ]),
+      ),
+    ];
+  }
+
+  await act(() => root.render(h(App)));
+  expect(visible(container)).toBe("O0");
+
+  // Queue a transition while Activity is hidden; Outer suspends on TransitionLane.
+  await act(() =>
+    transition(() => {
+      setOuter((n) => n + 1);
+      setInner((n) => n + 1);
+    }),
+  );
+
+  // Reveal Activity and trigger inner Suspense fallback in the same sync commit.
+  flushSync(() => {
+    setHidden(false);
+    setBlock(true);
+  });
+  expect(visible(container)).toBe("O0IF");
+
+  // Resolving Blocker while Outer is still suspended must keep Inner at I0, not tear to O0I1B1.
+  await act(() => blocker.resolve("ok"));
+  expect(visible(container)).toBe("O0I0B1");
+
+  // Resolving Outer commits the transition cleanly across both counters.
+  await act(() => outerGate.resolve("ok"));
+  expect(visible(container)).toBe("O1I1B1");
   flushSync(() => root.unmount());
 });

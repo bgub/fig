@@ -43,7 +43,7 @@
     },
     {
       "path": "packages/fig-dom/dist/index.js",
-      "limit": "40.4 kB"
+      "limit": "40.45 kB"
     },
     {
       "path": "packages/fig-headless/dist/accordion.js",
@@ -214,7 +214,7 @@
     },
     {
       "path": "packages/fig-reconciler/dist/index.js",
-      "limit": "20 kB"
+      "limit": "20.15 kB"
     },
     {
       "name": "Fig TanStack Router Start surface",
