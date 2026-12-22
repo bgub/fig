@@ -1,4 +1,4 @@
-import { getCurrentDataStore, setCurrentDataStore } from "./data.ts";
+import { getCurrentDataStore, withDataStore } from "./data.ts";
 import { isThenable } from "./thenables.ts";
 
 /** Describes transition options. */
@@ -63,14 +63,8 @@ export function runTransitionScope<T>(
 ): T {
   const signal = controller.signal;
   const store = getCurrentDataStore();
-  const runInScope = <Result>(run: () => Result): Result => {
-    const previousStore = setCurrentDataStore(store);
-    try {
-      return enter(run);
-    } finally {
-      setCurrentDataStore(previousStore);
-    }
-  };
+  const runInScope = <Result>(run: () => Result): Result =>
+    withDataStore(store, () => enter(run));
   const update: TransitionUpdate = (run) => {
     if (signal.aborted) return;
     const result: unknown = runInScope(run);

@@ -225,6 +225,80 @@ export interface FigDataStore extends FigDataStoreHandle {
   ): TValue;
 }
 
+/** Describes data store host. */
+export interface DataStoreHost<Owner extends object, Lane> {
+  getLane(): Lane;
+  inactiveRetentionMs?: number;
+  onEntryChange?: (entry: DataStoreEntrySnapshot) => void;
+  onEntryEvict?: (entry: DataStoreEntrySnapshot) => void;
+  preloadRetentionMs?: number;
+  schedule(owner: Owner, lane: Lane): void;
+  readonly watchSources?: boolean;
+}
+
+/** Describes data store. */
+export interface DataStore<
+  Owner extends object = object,
+  Lane = unknown,
+> extends FigDataStore {
+  readonly host: DataStoreHost<Owner, Lane>;
+  // Settled entries for the given canonical keys, in the given order, each
+  // preceded by ensured dependencies declaring a transfer function. Server
+  // renderers use it to stream the rows a boundary read. With `deferred`,
+  // those dependencies are collected there instead, in the same order, for
+  // the caller to send after the rows derived from them.
+  snapshotKeys(
+    canonicalKeys: Iterable<string>,
+    deferred?: FigDataHydrationEntry[],
+  ): FigDataHydrationEntry[];
+  // Only the dependencies `snapshotKeys` would collect into `deferred`,
+  // without transferring the given keys' own entries. Server renderers use it
+  // for the shell, whose reads the document's snapshot delivers.
+  snapshotDependencies(
+    canonicalKeys: Iterable<string>,
+  ): FigDataHydrationEntry[];
+}
+
+export const DataStoreControllerSymbol = Symbol.for(
+  "fig.data-store-controller",
+);
+
+export interface DataStoreControllerState {
+  host: FigDataStoreHost | null;
+}
+
+/** Checks whether data store controller. */
+export function isDataStoreController(
+  value: unknown,
+): value is FigDataStoreController {
+  return isObjectLike(value) && Object.hasOwn(value, DataStoreControllerSymbol);
+}
+
+/** Attach data store. */
+export function attachDataStore(
+  controller: FigDataStoreController,
+  host: FigDataStoreHost,
+  initialData?: readonly FigDataHydrationEntry[],
+): DataStore {
+  if (initialData !== undefined) {
+    throw new Error(
+      "Pass initialData to createDataStore(), not the renderer, when adopting a data store.",
+    );
+  }
+  const state = (
+    controller as FigDataStoreController &
+      Record<symbol, DataStoreControllerState | undefined>
+  )[DataStoreControllerSymbol];
+  if (state === undefined) {
+    throw new Error("dataStore must be created with createDataStore().");
+  }
+  if (state.host !== null) {
+    throw new Error("A data store can only be adopted by one Fig renderer.");
+  }
+  state.host = host;
+  return controller as unknown as DataStore;
+}
+
 // The host callbacks a renderer hands to the data-store factory. Structurally
 // compatible with @bgub/fig's DataStoreHost so its renderer store can
 // register directly.
@@ -312,6 +386,19 @@ export function setCurrentDataStore(
   return previousStore;
 }
 
+/** Runs a callback with `store` installed as the ambient data store. */
+export function withDataStore<T>(
+  store: FigDataStore | null,
+  callback: () => T,
+): T {
+  const previousStore = setCurrentDataStore(store);
+  try {
+    return callback();
+  } finally {
+    setCurrentDataStore(previousStore);
+  }
+}
+
 /** Marks data resource error. */
 export function markDataResourceError(
   error: unknown,
@@ -321,7 +408,7 @@ export function markDataResourceError(
   // registry is GC-safe and cannot cross-attribute. Primitive rejection values
   // would collide by value and accumulate forever in a plain Map, so a thrown
   // primitive simply carries no resource-key metadata.
-  if (!isAttributableError(error)) return;
+  if (!isObjectLike(error)) return;
 
   let keys = objectDataErrors.get(error);
   if (keys === undefined) {
@@ -338,7 +425,7 @@ export function markDataResourceError(
 export function dataResourceKeysForError(
   error: unknown,
 ): DataResourceKey[] | undefined {
-  if (!isAttributableError(error)) return undefined;
+  if (!isObjectLike(error)) return undefined;
 
   const keys = objectDataErrors.get(error);
   return keys === undefined ? undefined : [...keys];
@@ -351,10 +438,9 @@ function sameDataResourceKey(a: DataResourceKey, b: DataResourceKey): boolean {
   );
 }
 
-// The single rule for which errors can carry attribution: identity-keyed
-// (WeakMap/WeakSet) registries require object errors. Shared with the store's
-// per-generation value-error sets so the two can never disagree.
-export function isAttributableError(value: unknown): value is object {
+// Identity-keyed registries (WeakMap/WeakSet) and symbol checks accept objects
+// and functions, excluding null and primitives.
+export function isObjectLike(value: unknown): value is object {
   return (
     (typeof value === "object" || typeof value === "function") && value !== null
   );

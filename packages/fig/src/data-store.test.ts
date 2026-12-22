@@ -2328,6 +2328,265 @@ describe("promised transfer forms", () => {
     expect(seeds).toEqual([]);
     store.dispose();
   });
+
+  it("includes the failing path in dev invalid-key errors and normalizes -0", () => {
+    expect(normalizeDataResourceKey(["num", -0])).toBe(
+      normalizeDataResourceKey(["num", 0]),
+    );
+    expect(() =>
+      normalizeDataResourceKey(["user", { bad: Number.NaN }]),
+    ).toThrow("Invalid number in data resource key at key[1].bad.");
+    expect(() =>
+      normalizeDataResourceKey([
+        "user",
+        { bad: undefined as unknown as never },
+      ]),
+    ).toThrow("Invalid undefined data resource key value at key[1].bad.");
+    expect(() =>
+      normalizeDataResourceKey(["user", new Date() as unknown as never]),
+    ).toThrow("Invalid data resource key value at key[1].");
+  });
+
+  it("preserves inactive eviction timer when preloadRetentionMs is Infinity and a dependent ensureData aborts", async () => {
+    vi.useFakeTimers();
+    let resolveChild!: (value: string) => void;
+    const child = dataResource<[], string>({
+      key: () => ["infinite-preload-child"],
+      load: () =>
+        new Promise<string>((resolve) => {
+          resolveChild = resolve;
+        }),
+    });
+    let parentEnsure!: Promise<string>;
+    const parent = dataResource<[], string>({
+      key: () => ["infinite-preload-parent"],
+      load: async ({ data }) => {
+        parentEnsure = data.ensureData(child);
+        return await parentEnsure;
+      },
+    });
+    let supersededParent = false;
+    const store = createRendererDataStore<object, null>({
+      getLane: () => null,
+      schedule: () => undefined,
+      preloadRetentionMs: Number.POSITIVE_INFINITY,
+      inactiveRetentionMs: 100,
+      onEntryChange(entry) {
+        if (
+          !supersededParent &&
+          entry.canonicalKey === '["infinite-preload-child"]' &&
+          entry.status === "fulfilled"
+        ) {
+          supersededParent = true;
+          // Abort the dependent signal after child settles so releaseRetainer
+          // schedules inactive cleanup right before ensureDataUntil's finally.
+          store.hydrate([
+            { key: ["infinite-preload-parent"], value: "hydrated" },
+          ]);
+        }
+      },
+    });
+    try {
+      const parentPromise = store.ensureData(parent).catch((error) => error);
+      resolveChild("ok");
+      await expect(parentEnsure).rejects.toBe("superseded");
+      await parentPromise;
+      expect(
+        store
+          .inspectDataEntries()
+          .some((e) => e.canonicalKey === '["infinite-preload-child"]'),
+      ).toBe(true);
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(
+        store
+          .inspectDataEntries()
+          .some((e) => e.canonicalKey === '["infinite-preload-child"]'),
+      ).toBe(false);
+    } finally {
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels a running inactive timer on preloadData and ensureData when preloadRetentionMs is Infinity", async () => {
+    vi.useFakeTimers();
+    const preloadRes = dataResource<[], string>({
+      key: () => ["infinite-preload-cancel"],
+      load: () => "preloaded",
+    });
+    const ensureRes = dataResource<[], string>({
+      key: () => ["infinite-ensure-cancel"],
+      load: () => "ensured",
+    });
+    const store = createRendererDataStore<object, null>({
+      getLane: () => null,
+      schedule: () => undefined,
+      preloadRetentionMs: Number.POSITIVE_INFINITY,
+      inactiveRetentionMs: 100,
+    });
+    try {
+      // Sync load schedules the 100ms inactive timer since preloadRetentionMs is Infinity.
+      store.preloadData(preloadRes);
+      await store.ensureData(ensureRes);
+
+      await vi.advanceTimersByTimeAsync(60);
+      store.preloadData(preloadRes);
+      expect(await store.ensureData(ensureRes)).toBe("ensured");
+
+      // Past the original 100ms window, both entries must still be retained.
+      await vi.advanceTimersByTimeAsync(60);
+      const keys = store.inspectDataEntries().map((e) => e.canonicalKey);
+      expect(keys).toContain('["infinite-preload-cancel"]');
+      expect(keys).toContain('["infinite-ensure-cancel"]');
+    } finally {
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("validates all loader hydrate keys before writing and warns once per batch on self-key rows", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let batchError: unknown;
+    const resource = dataResource<[], string>({
+      key: () => ["loader-batch-self"],
+      load: (context) => {
+        const caps = loadContextCapabilities(context)!;
+        try {
+          caps.hydrate([
+            { key: ["loader-batch-valid"], value: "should-not-write" },
+            { key: ["loader-batch-invalid", Number.NaN], value: "bad" },
+          ]);
+        } catch (error) {
+          batchError = error;
+        }
+        caps.hydrate([
+          { key: ["loader-batch-self"], value: "skip-1" },
+          { key: ["loader-batch-self"], value: "skip-2" },
+          { key: ["loader-batch-foreign"], value: "applied" },
+        ]);
+        return "own-value";
+      },
+    });
+    const store = createRendererDataStore<object, null>({
+      getLane: () => null,
+      schedule: () => undefined,
+    });
+    try {
+      expect(await store.ensureData(resource)).toBe("own-value");
+      expect(batchError).toBeInstanceOf(Error);
+      const entries = new Map(
+        store.inspectDataEntries().map((e) => [e.canonicalKey, e.value]),
+      );
+      expect(entries.has('["loader-batch-valid"]')).toBe(false);
+      expect(entries.get('["loader-batch-foreign"]')).toBe("applied");
+      expect(entries.get('["loader-batch-self"]')).toBe("own-value");
+      expect(warnSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      warnSpy.mockRestore();
+      store.dispose();
+    }
+  });
+
+  it("clears awaitedForms when watch.publish settles so a later refresh keeps the visible value", async () => {
+    let publishValue: ((value: string) => void) | undefined;
+    const holeError = new Error("hole failed");
+    let loads = 0;
+    const resource = dataResource<[], string, string>({
+      key: () => ["parked-watch-refresh"],
+      load: (context) => {
+        loads += 1;
+        if (loads === 1) {
+          loadContextCapabilities(context)?.attributeError(holeError);
+          return "initial";
+        }
+        return `reloaded-${loads}`;
+      },
+      transfer: (value) => value,
+      watch: ({ publish }) => {
+        publishValue = publish;
+      },
+    });
+    const store = createRendererDataStore<object, null>({
+      getLane: () => null,
+      schedule: () => undefined,
+      watchSources: true,
+    });
+    try {
+      const reads: FigDataReads = new Map();
+      const owner = {};
+      expect(store.readData(resource, [], reads)).toBe("initial");
+      store.commitDataDependencies(owner, null, reads);
+      await Promise.resolve();
+
+      store.invalidateDataError(holeError);
+      store.awaitTransferForms([["parked-watch-refresh"]]);
+      const parked = store.refreshData(resource);
+
+      publishValue!("from-watch");
+      await expect(parked).resolves.toMatchObject({
+        status: "aborted",
+        reason: "superseded",
+      });
+
+      // A refresh before releaseTransferForms must not wipe the published value or park again.
+      const refreshed = store.refreshData(resource);
+      await expect(refreshed).resolves.toEqual({
+        status: "fulfilled",
+        value: "reloaded-2",
+      });
+      expect(store.inspectDataEntries()[0]).toMatchObject({
+        status: "fulfilled",
+        value: "reloaded-2",
+      });
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it("lets a resumed loader during releaseTransferForms hydrate a sibling parked key as seed", async () => {
+    const seedsB: Array<unknown> = [];
+    const resourceA = dataResource<[], string>({
+      key: () => ["release-sibling-a"],
+      load: (context) => {
+        loadContextCapabilities(context)!.hydrate([
+          { key: ["release-sibling-b"], value: "seed-from-a" },
+        ]);
+        return "value-a";
+      },
+    });
+    const resourceB = dataResource<[], string, string>({
+      key: () => ["release-sibling-b"],
+      load: ({ transferred }) => {
+        seedsB.push(transferred);
+        return `b:${transferred ?? "none"}`;
+      },
+      transfer: (value) => value,
+    });
+    const store = createRendererDataStore<object, null>({
+      getLane: () => null,
+      schedule: () => undefined,
+    });
+    try {
+      store.awaitTransferForms([["release-sibling-a"], ["release-sibling-b"]]);
+      const parkedA = store.refreshData(resourceA);
+      const parkedB = store.refreshData(resourceB);
+
+      store.releaseTransferForms();
+
+      await expect(parkedA).resolves.toEqual({
+        status: "fulfilled",
+        value: "value-a",
+      });
+      await expect(parkedB).resolves.toEqual({
+        status: "fulfilled",
+        value: "b:seed-from-a",
+      });
+      expect(seedsB).toEqual(["seed-from-a"]);
+    } finally {
+      store.dispose();
+    }
+  });
 });
 
 function waitForNextMacrotask(): Promise<void> {

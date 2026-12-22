@@ -12,12 +12,15 @@ export {
 } from "./children.ts";
 export { type FigContext, FigContextSymbol, isContext } from "./context.ts";
 export {
+  attachDataStore,
   type DataRefreshResult,
   type DataResource,
   type DataResourceKey,
   type DataResourceKeyInput,
   type DataResourceLoadContext,
+  type DataStore,
   type DataStoreEntrySnapshot,
+  type DataStoreHost,
   dataResourceKeysForError,
   defineLoadContextCapabilities,
   type FigDataEntryStatus,
@@ -29,6 +32,7 @@ export {
   type FigDataStoreHandle,
   type FigDataStoreHost,
   type FigDataStoreOptions,
+  isDataStoreController,
   type LoadContextCapabilities,
   type LoadContextHydrate,
   type LoadContextAttributeError,
@@ -36,14 +40,11 @@ export {
   markDataResourceError,
   resolveCurrentDataStore,
   setCurrentDataStore,
+  withDataStore,
 } from "./data.ts";
 export {
-  attachDataStore,
   createDataStore,
   createRendererDataStore,
-  type DataStore,
-  type DataStoreHost,
-  isDataStoreController,
   normalizeDataResourceKey,
 } from "./data-store.ts";
 export { validateInstanceNesting, validateTextNesting } from "./dom-nesting.ts";

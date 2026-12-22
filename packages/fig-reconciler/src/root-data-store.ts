@@ -8,7 +8,7 @@ import {
   type FigDataStore,
   type FigDataStoreFactory,
   type FigDataStoreHost,
-  setCurrentDataStore,
+  withDataStore,
 } from "@bgub/fig/internal";
 
 // Renderer bundles do not import @bgub/fig. Resources created by that package
@@ -81,14 +81,7 @@ export function createRootDataStore(host: FigDataStoreHost): FigDataStore {
       else awaited = null;
     },
     run<T>(callback: () => T): T {
-      if (inner !== null) return inner.run(callback);
-
-      const previousStore = setCurrentDataStore(store);
-      try {
-        return callback();
-      } finally {
-        setCurrentDataStore(previousStore);
-      }
+      return withDataStore(inner ?? store, callback);
     },
     readData<TArgs extends unknown[], TValue>(
       resource: DataResource<TArgs, TValue>,
@@ -121,8 +114,7 @@ export function createRootDataStore(host: FigDataStoreHost): FigDataStore {
       return inner?.commitDataDependencies(owner, previousOwner, reads) ?? true;
     },
     holdDataRead(reads: FigDataReads, canonicalKey: string): void {
-      if (inner !== null) inner.holdDataRead(reads, canonicalKey);
-      else if (!reads.has(canonicalKey)) reads.set(canonicalKey, undefined);
+      inner?.holdDataRead(reads, canonicalKey);
     },
     releaseDataOwner(owner: object): void {
       inner?.releaseDataOwner(owner);
