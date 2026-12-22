@@ -31,7 +31,6 @@ import {
 } from "./renderer.ts";
 import {
   enclosingSuspenseBoundaryStart,
-  isWithinSuspenseBoundary,
   refreshSuspenseVisibility,
   removeNode,
   removeSuspenseBoundaryRange,
@@ -45,7 +44,6 @@ import {
   isElementNode,
   isEmptyPropValue,
   isHtmlElement,
-  parentOf,
 } from "./tree.ts";
 
 type HydrationNode = Element | TextLike | DocumentType;
@@ -59,6 +57,9 @@ type HydrationCallback = (
 interface HydrationRecord {
   hydrate: HydrationCallback;
   listener: EventListener | null;
+  // Kept per root: each resolves selective hydration against its own tree, so
+  // an outer root's "none" must not shadow a nested root's "blocked".
+  results: WeakMap<Event, HydrationTargetResult>;
 }
 
 interface QueuedReplayableEvent {
@@ -75,14 +76,6 @@ type EarlyEventCarrier = Document & {
 };
 
 const hydrationRecords = new WeakMap<Container, HydrationRecord>();
-// Keyed per (event, root): each root resolves selective hydration against
-// its own tree, so an outer root's "none" must not shadow a nested root's
-// "blocked". The inner WeakMap avoids retaining other roots' containers
-// while a queued replayable event keeps the native event alive.
-const eventHydrationResults = new WeakMap<
-  Event,
-  WeakMap<Container, HydrationTargetResult>
->();
 const queuedReplayableEvents: QueuedReplayableEvent[] = [];
 // Events left over after each root claimed its own, kept per document so
 // later-hydrating roots (multiple containers on one page) still find theirs.
@@ -149,13 +142,12 @@ export function attachHydration(): void {
     },
     getSuspenseBoundary: suspenseBoundaryFor,
     getEnclosingSuspenseBoundaryStart: enclosingSuspenseBoundaryStart,
-    isTargetWithinSuspenseBoundary: isWithinSuspenseBoundary,
+    // Only a boundary around the whole document sits directly in it.
     shouldRecoverSuspenseMismatchAtRoot: (
       container: Container,
-      boundary: Parameters<typeof isWithinSuspenseBoundary>[1],
+      boundary: Parameters<typeof removeSuspenseBoundaryRange>[0],
     ) =>
-      isDocumentContainer(container) &&
-      isWithinSuspenseBoundary(container.documentElement, boundary),
+      isDocumentContainer(container) && boundary.start.parentNode === container,
     registerSuspenseBoundaryRetry: (
       boundary: Parameters<typeof removeSuspenseBoundaryRange>[0],
       retry: () => void,
@@ -167,38 +159,20 @@ export function attachHydration(): void {
     },
     commitHydratedSuspenseBoundary: (
       boundary: Parameters<typeof removeSuspenseBoundaryRange>[0],
-    ) => {
-      (boundary.start as RetriableSuspenseMarker).__figRetry = undefined;
-      if (boundary.status === "completed" && !boundary.forceClientRender) {
-        removeNode(boundary.start);
-        removeNode(boundary.end);
-      } else {
-        removeSuspenseBoundaryRange(boundary);
-      }
-      scheduleReplay();
-    },
-    removeDehydratedSuspenseBoundary: (
-      boundary: Parameters<typeof removeSuspenseBoundaryRange>[0],
-    ) => {
-      (boundary.start as RetriableSuspenseMarker).__figRetry = undefined;
-      // The replay pass drops queued events whose targets left the tree with
-      // the boundary.
-      removeSuspenseBoundaryRange(boundary);
-      scheduleReplay();
-    },
+    ) =>
+      retireBoundary(
+        boundary,
+        boundary.status === "completed" && !boundary.forceClientRender,
+      ),
+    removeDehydratedSuspenseBoundary: retireBoundary,
     completeRootHydration: (container: Container) => {
-      const record = hydrationRecords.get(container);
-      if (record !== undefined)
-        toggleHydrationListeners(container, record, false);
+      toggleHydrationListeners(container, false);
       // Non-discrete early events blocked on the pre-commit shell have no
       // boundary hook to re-drain them; root completion is their backstop.
       scheduleReplay();
     },
-    resumeRootHydration: (container: Container) => {
-      const record = hydrationRecords.get(container);
-      if (record !== undefined)
-        toggleHydrationListeners(container, record, true);
-    },
+    resumeRootHydration: (container: Container) =>
+      toggleHydrationListeners(container, true),
   });
 }
 
@@ -206,10 +180,29 @@ export function registerHydrationRoot(
   container: Container,
   hydrate: HydrationCallback,
 ): void {
-  const record: HydrationRecord = { hydrate, listener: null };
-  hydrationRecords.set(container, record);
-  toggleHydrationListeners(container, record, true);
+  hydrationRecords.set(container, {
+    hydrate,
+    listener: null,
+    results: new WeakMap(),
+  });
+  toggleHydrationListeners(container, true);
   adoptEarlyEvents(container);
+}
+
+function retireBoundary(
+  boundary: Parameters<typeof removeSuspenseBoundaryRange>[0],
+  keepContent?: boolean,
+): void {
+  (boundary.start as RetriableSuspenseMarker).__figRetry = undefined;
+  if (keepContent) {
+    removeNode(boundary.start);
+    removeNode(boundary.end);
+  } else {
+    // The replay pass drops queued events whose targets left the tree with
+    // the boundary.
+    removeSuspenseBoundaryRange(boundary);
+  }
+  scheduleReplay();
 }
 
 function scheduleReplay(): void {
@@ -217,11 +210,8 @@ function scheduleReplay(): void {
 }
 
 function clearHydrationRoot(container: Container): void {
-  const record = hydrationRecords.get(container);
-  if (record !== undefined) {
-    toggleHydrationListeners(container, record, false);
-    hydrationRecords.delete(container);
-  }
+  toggleHydrationListeners(container, false);
+  hydrationRecords.delete(container);
   for (let index = queuedReplayableEvents.length - 1; index >= 0; index -= 1) {
     if (queuedReplayableEvents[index].root === container) {
       queuedReplayableEvents.splice(index, 1);
@@ -229,24 +219,19 @@ function clearHydrationRoot(container: Container): void {
   }
 }
 
-let cachedHydrationEvents: string[] | null = null;
-
-function toggleHydrationListeners(
-  root: Container,
-  record: HydrationRecord,
-  enable: boolean,
-): void {
-  if (enable ? record.listener !== null : record.listener === null) return;
+function toggleHydrationListeners(root: Container, enable: boolean): void {
+  const record = hydrationRecords.get(root);
+  if (record === undefined || enable === (record.listener !== null)) return;
   const listener =
     record.listener ?? ((event: Event) => hydrateForEvent(root, event));
   record.listener = enable ? listener : null;
 
-  for (const type of (cachedHydrationEvents ??= [
+  for (const type of [
     ...discreteEvents,
     ...continuousEvents,
     "mouseenter",
     "mouseleave",
-  ])) {
+  ]) {
     if (enable) {
       root.addEventListener(type, listener, {
         capture: true,
@@ -295,7 +280,7 @@ function adoptEarlyEvents(root: Container): void {
     const event = unclaimed[index];
     if (
       (REPLAYABLE_EVENT_TYPES as readonly string[]).includes(event.type) &&
-      targetWithinRoot(root, event.target)
+      root.contains(event.target as Node | null)
     ) {
       unclaimed.splice(index, 1);
       queueReplayableEvent(root, event);
@@ -316,8 +301,7 @@ function hydrateForEvent(
   const record = hydrationRecords.get(root);
   if (record === undefined || record.listener === null) return "none";
 
-  let results = replay ? undefined : eventHydrationResults.get(event);
-  const cached = results?.get(root);
+  const cached = replay ? undefined : record.results.get(event);
   if (cached !== undefined) return cached;
 
   const priority = eventPriority(event.type);
@@ -325,10 +309,7 @@ function hydrateForEvent(
     record.hydrate(event.target, priority),
   );
   if (!replay) {
-    if (results === undefined) {
-      eventHydrationResults.set(event, (results = new WeakMap()));
-    }
-    results.set(root, result);
+    record.results.set(event, result);
     // Queue only on the fresh computation: the capture hydration listener and
     // the delegated dispatch guard both land here for the same (event, root).
     if (
@@ -362,7 +343,7 @@ function replayQueuedEvents(): void {
     // Liveness is checked against the logical dispatch origin: a portal
     // target lives outside the root container's DOM.
     const anchor = queued.listenerTarget ?? queued.root;
-    if (!targetWithinRoot(anchor, queued.event.target)) {
+    if (!anchor.contains(queued.event.target as Node | null)) {
       queuedReplayableEvents.splice(index, 1);
       continue;
     }
@@ -378,20 +359,6 @@ function replayQueuedEvents(): void {
     }
     index += 1;
   }
-}
-
-function targetWithinRoot(
-  root: Container,
-  target: EventTarget | null,
-): boolean {
-  for (
-    let current: unknown = target;
-    current !== null;
-    current = parentOf(current)
-  ) {
-    if (current === root) return true;
-  }
-  return false;
 }
 
 // Real templates hold children in a content fragment; test doubles hold

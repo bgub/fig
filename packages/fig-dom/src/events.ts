@@ -20,21 +20,15 @@ type Batch = <T>(callback: () => T) => T;
 type RootRun = <T>(callback: () => T) => T;
 
 interface EventSlot {
-  attachment: EventAttachment | null;
   capture: boolean;
   callback: EventCallback;
   controller: AbortController | null;
+  // Set while subscribed: its own element listener, or the shared root entry.
+  listener: EventListener | RootListener | null;
   passive: boolean;
+  root: Container | null;
   type: string;
 }
-
-type EventAttachment =
-  | {
-      element: Element;
-      listener: EventListener;
-      root: Container | null;
-    }
-  | { root: Container };
 
 // Snapshot of one handler invocation, extracted before any handler runs: a
 // re-entrant commit inside a handler may detach slots or swap callbacks
@@ -46,13 +40,15 @@ interface DispatchEntry {
   slot: EventSlot;
 }
 
-// type/capture/passive are stored rather than re-parsed from the listener
-// key: event types may themselves contain the key separator (":").
+// Doubles as its own listener options. type/capture/passive are stored rather
+// than re-parsed from the listener key: event types may themselves contain the
+// key separator (":").
 interface RootListener {
   capture: boolean;
   count: number;
   listener: EventListener;
   passive: boolean;
+  release(this: void): void;
   type: string;
 }
 
@@ -157,8 +153,6 @@ export function updateEvents(
   descriptors: readonly NativeEventDescriptor[],
 ): void {
   const previous = eventSlots.get(element);
-  if (previous === undefined && descriptors.length === 0) return;
-
   if (descriptors.length === 0) {
     detachElementEvents(element);
     return;
@@ -180,13 +174,14 @@ export function updateEvents(
       slot.passive !== passive
     ) {
       if (root === undefined) root = rootFor(element);
-      if (slot !== undefined) removeEventSlot(slot);
+      if (slot !== undefined) removeEventSlot(element, slot);
       slot = {
-        attachment: null,
         capture,
         callback: descriptor.callback,
         controller: null,
+        listener: null,
         passive,
+        root: null,
         type: descriptor.type,
       };
       attachEventSlot(element, root, slot);
@@ -197,7 +192,7 @@ export function updateEvents(
   }
 
   if (previous !== undefined) {
-    for (const slot of previous.values()) removeEventSlot(slot);
+    for (const slot of previous.values()) removeEventSlot(element, slot);
   }
   eventSlots.set(element, next);
 }
@@ -215,7 +210,7 @@ export function attachElementEvents(element: Element): void {
 export function detachElementEvents(element: Element): void {
   const slots = eventSlots.get(element);
   if (slots === undefined) return;
-  for (const slot of slots.values()) removeEventSlot(slot);
+  for (const slot of slots.values()) removeEventSlot(element, slot);
   eventSlots.delete(element);
 }
 
@@ -259,8 +254,8 @@ export function removePortalChild(child: Node): void {
   }
 }
 
-function removeEventSlot(slot: EventSlot): void {
-  detachEventSlot(slot);
+function removeEventSlot(element: Element, slot: EventSlot): void {
+  detachEventSlot(element, slot);
   abortEventSlot(slot);
 }
 
@@ -337,7 +332,7 @@ function extractDispatches(
 
     for (const slot of slots.values()) {
       if (
-        slot.attachment?.root !== root ||
+        slot.root !== root ||
         slot.type !== type ||
         slot.capture !== capture ||
         (passive !== null && slot.passive !== passive)
@@ -415,7 +410,7 @@ function dispatchEventSlot(
     // A slot detached mid-dispatch still ran — it was subscribed when the
     // event fired — but its signal must end aborted per the abort-on-removal
     // contract, even if the handler threw.
-    if (slot.attachment === null) abortEventSlot(slot);
+    if (slot.listener === null) abortEventSlot(slot);
   }
 }
 
@@ -429,107 +424,61 @@ function attachEventSlot(
   root: Container | null,
   slot: EventSlot,
 ): void {
-  if (nonDelegatedEvents.has(slot.type)) {
-    attachDirectEventSlot(element, root, slot);
-  } else {
-    attachDelegatedEventSlot(root, slot);
-  }
-}
+  const { type, capture, passive } = slot;
 
-function attachDirectEventSlot(
-  element: Element,
-  root: Container | null,
-  slot: EventSlot,
-): void {
-  // The root scopes dispatch (root.data.run and friends), same as the
-  // delegated path. The first attach can run before insertion, when the
-  // element's root lookup still resolves null, so a re-attach on the same
-  // element refreshes the root without re-adding the DOM listener.
-  const attachment = slot.attachment;
-  if (attachment !== null) {
-    if (root !== null) attachment.root = root;
+  if (nonDelegatedEvents.has(type)) {
+    // The root scopes dispatch (root.data.run and friends), same as the
+    // delegated path. The first attach can run before insertion, when the
+    // element's root lookup still resolves null, so a re-attach on the same
+    // element refreshes the root without re-adding the DOM listener.
+    slot.root = root ?? slot.root;
+    if (slot.listener !== null) return;
+    slot.listener = (event) =>
+      dispatchEventSlot(slot, element, slot.callback, slot.root, event);
+    element.addEventListener(type, slot.listener, { capture, passive });
     return;
   }
 
-  const listener: EventListener = (event) => {
-    dispatchEventSlot(
-      slot,
-      element,
-      slot.callback,
-      slot.attachment?.root ?? null,
-      event,
-    );
-  };
-  slot.attachment = { element, listener, root };
-  element.addEventListener(slot.type, listener, {
-    capture: slot.capture,
-    passive: slot.passive,
-  });
-}
+  if (root === null || slot.root === root) return;
+  detachEventSlot(element, slot);
+  slot.root = root;
 
-function listenerKey(slot: EventSlot): string {
-  return `${slot.type}:${slot.capture}:${slot.passive}`;
-}
-
-function listen(target: Container, entry: RootListener): void {
-  target.addEventListener(entry.type, entry.listener, {
-    capture: entry.capture,
-    passive: entry.passive,
-  });
-}
-
-function unlisten(target: Container, entry: RootListener): void {
-  target.removeEventListener(entry.type, entry.listener, entry.capture);
-}
-
-function attachDelegatedEventSlot(
-  root: Container | null,
-  slot: EventSlot,
-): void {
-  if (root === null || slot.attachment?.root === root) return;
-  detachEventSlot(slot);
-  slot.attachment = { root };
-
-  const record = containerRecords.get(root)!;
-  const { type, capture, passive } = slot;
-  const key = listenerKey(slot);
-  let entry = record.listeners.get(key);
+  const { listeners, targets } = containerRecords.get(root)!;
+  const key = `${type}:${capture}:${passive}`;
+  let entry = listeners.get(key);
   if (entry === undefined) {
     entry = {
       capture,
       count: 0,
       listener: (event) => dispatchRootEvent(root, capture, passive, event),
       passive,
+      release() {
+        listeners.delete(key);
+        for (const target of targets.keys()) unlisten(target, entry!);
+      },
       type,
     };
-    record.listeners.set(key, entry);
-    for (const target of record.targets.keys()) listen(target, entry);
+    listeners.set(key, entry);
+    for (const target of targets.keys()) listen(target, entry);
   }
   entry.count++;
+  slot.listener = entry;
 }
 
-function releaseRootListener(root: Container, key: string): void {
-  const record = containerRecords.get(root);
-  const entry = record?.listeners.get(key);
-  if (!record || !entry || --entry.count > 0) return;
-  record.listeners.delete(key);
-  for (const target of record.targets.keys()) unlisten(target, entry);
+function detachEventSlot(element: Element, slot: EventSlot): void {
+  const { listener } = slot;
+  slot.listener = slot.root = null;
+  if (typeof listener === "function")
+    element.removeEventListener(slot.type, listener, slot.capture);
+  else if (listener !== null && --listener.count === 0) listener.release();
 }
 
-function detachEventSlot(slot: EventSlot): void {
-  const attachment = slot.attachment;
-  if (attachment === null) return;
-  slot.attachment = null;
+function listen(target: Container, entry: RootListener): void {
+  target.addEventListener(entry.type, entry.listener, entry);
+}
 
-  if ("element" in attachment) {
-    attachment.element.removeEventListener(
-      slot.type,
-      attachment.listener,
-      slot.capture,
-    );
-  } else {
-    releaseRootListener(attachment.root, listenerKey(slot));
-  }
+function unlisten(target: Container, entry: RootListener): void {
+  target.removeEventListener(entry.type, entry.listener, entry);
 }
 
 function eventPath(
@@ -537,47 +486,28 @@ function eventPath(
   listenerTarget: Container,
   event: Event,
 ): Element[] {
-  const path: Element[] = [];
-  const composedPath = event.composedPath?.();
-  const index = composedPath?.indexOf(listenerTarget) ?? -1;
-  let child: EventTarget | null | undefined;
-
-  if (index !== -1) {
-    for (let i = 0; i < index; i += 1) {
-      const node = composedPath![i];
-      if (isElementNode(node)) path.push(node);
-    }
-    child = composedPath![index - 1];
-  } else {
+  const composed = event.composedPath?.() ?? [];
+  const index = composed.indexOf(listenerTarget);
+  // A spent event being replayed no longer has a composed path.
+  const path = composed.slice(0, Math.max(index, 0));
+  if (index === -1) {
     for (
       let current = event.target;
       current && current !== listenerTarget;
       current = parentOf(current)
-    ) {
-      child = current;
-      if (isElementNode(current)) path.push(current);
-    }
+    )
+      path.push(current);
   }
-
-  appendLogicalPortalPath(path, root, child);
-  return path;
-}
-
-function appendLogicalPortalPath(
-  path: Element[],
-  root: Container,
-  child: EventTarget | null | undefined,
-): void {
-  const portal = child && portalChildren.get(child);
-  if (portal?.root !== root) return;
 
   // Jump from each portal child directly to its logical parent, skipping
   // the physical target even when another portal shares it.
-  let cursor: Node | null = portal.logicalParent;
+  const portal = portalChildren.get(path[path.length - 1]);
+  let cursor: Node | null = portal?.root === root ? portal.logicalParent : null;
   while (cursor !== null && cursor !== root) {
-    if (isElementNode(cursor)) path.push(cursor);
+    path.push(cursor);
     cursor = portalChildren.get(cursor)?.logicalParent ?? parentOf(cursor);
   }
+  return path.filter(isElementNode);
 }
 
 export function listenerTargetFor(
