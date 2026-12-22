@@ -31,7 +31,7 @@ Revealing makes the existing nodes visible again and re-arms deferred effects in
 
 Hidden updates can prerender at idle priority. Fig keeps the committed visibility in an `ActivityState` shared by both fiber generations, so even an old setter knows that its tree is hidden. Newly placed or updated host nodes are hidden as they commit.
 
-On reveal, Fig includes pending offscreen work in the render and commits it with the visibility change. The user never sees a half-updated hidden tree. Pending transition and action slots are retired when the tree hides, so `isPending` cannot remain stuck after reveal.
+On reveal, Fig includes pending offscreen work in the render and commits it with the visibility change. If a later or lower-priority batch updates the hidden tree while its visible siblings are still pending, a reveal before that batch commits shows only the earlier batch. This holds even when both batches use the same lane. Pending transition and action slots are retired when the tree hides, so `isPending` cannot remain stuck after reveal.
 
 ## Server Rendering And Hydration
 

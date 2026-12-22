@@ -3,7 +3,13 @@ import { type Lane, type Lanes, NoLane } from "./lanes.ts";
 
 export type StateUpdate<S> = S | ((previous: S) => S);
 
+export interface HiddenUpdate {
+  lane: Lane;
+  interleaved?: boolean;
+}
+
 export interface HookUpdate<S> {
+  hiddenUpdate?: HiddenUpdate;
   readonly action: StateUpdate<S>;
   // Released to NoLane when a batch commits before reaching a hidden Suspense queue.
   lane: Lane;

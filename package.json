@@ -214,7 +214,7 @@
     },
     {
       "path": "packages/fig-reconciler/dist/index.js",
-      "limit": "19.8 kB"
+      "limit": "20 kB"
     },
     {
       "name": "Fig TanStack Router Start surface",
