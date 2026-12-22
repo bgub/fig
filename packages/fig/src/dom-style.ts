@@ -1,4 +1,4 @@
-const vendorPrefix = /^(?:ms|[Ww]ebkit|[Mm]oz|O)[A-Z]/;
+const vendorPrefix = /^(?:[Mm]s|[Ww]ebkit|[Mm]oz|O)[A-Z]/;
 
 // Use explicit CSS names for aliases and prefixes that CSSOM implementations
 // don't consistently expose through camel-cased property assignment.

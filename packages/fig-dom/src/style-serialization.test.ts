@@ -50,15 +50,17 @@ it("matches hydrated float, vendor prefixes and case-sensitive custom properties
   const style = {
     cssFloat: "left",
     msTransform: "none",
+    MsFlexAlign: "center",
     WebkitTransform: "none",
     webkitLineClamp: "2",
     MozTransform: "none",
     mozAppearance: "none",
+    OTransform: "none",
     "--myColor": "red",
   };
   const html = await ssr(h("div", { style }));
   expect(html).toContain(
-    'style="float:left;-ms-transform:none;-webkit-transform:none;-webkit-line-clamp:2;-moz-transform:none;-moz-appearance:none;--myColor:red"',
+    'style="float:left;-ms-transform:none;-ms-flex-align:center;-webkit-transform:none;-webkit-line-clamp:2;-moz-transform:none;-moz-appearance:none;-o-transform:none;--myColor:red"',
   );
   const container = document.createElement("div");
   container.innerHTML = html;
