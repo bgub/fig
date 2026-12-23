@@ -2678,6 +2678,38 @@ describe("ViewTransition", () => {
       container.remove();
     }
   });
+
+  it("keeps author names published by a commit that drops the new surface", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const ownerDocument = document as unknown as MockViewTransitionDocument;
+    const previousStart = ownerDocument.startViewTransition;
+    ownerDocument.startViewTransition = (update) => {
+      update();
+      return { finished: Promise.resolve(), ready: Promise.resolve() };
+    };
+    const view = (update: string, style: Record<string, string>) =>
+      createElement(
+        ViewTransition,
+        { update },
+        createElement("section", { style }, update),
+      );
+
+    try {
+      const root = createRoot(container);
+      await act(() => root.render(view("auto", {})));
+      await act(() =>
+        transition(() =>
+          root.render(view("none", { viewTransitionName: "mine" })),
+        ),
+      );
+
+      expect(surfaceStyle(container).viewTransitionName).toBe("mine");
+    } finally {
+      ownerDocument.startViewTransition = previousStart;
+      container.remove();
+    }
+  });
 });
 
 function surfaceStyle(container: Element): CSSStyleDeclaration & {

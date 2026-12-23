@@ -7,14 +7,10 @@ import {
   type Lanes,
 } from "./lanes.ts";
 
-interface ActiveTransitionOptions {
+interface TransitionOptionsRecord {
   interrupt: boolean;
+  // Open scopes on an active lane. Unused once recorded on a root.
   scopes: number;
-  types: Set<string>;
-}
-
-interface RecordedTransitionOptions {
-  interrupt: boolean;
   types: Set<string>;
 }
 
@@ -23,11 +19,24 @@ export interface RootTransitionOptions {
   types: string[];
 }
 
-const activeTransitions: Array<ActiveTransitionOptions | undefined> = [];
+const activeTransitions: Array<TransitionOptionsRecord | undefined> = [];
 const rootTransitionOptions = new WeakMap<
   object,
-  Map<Lane, RecordedTransitionOptions>
+  Map<Lane, TransitionOptionsRecord>
 >();
+
+function createRecord(): TransitionOptionsRecord {
+  return { interrupt: false, scopes: 0, types: new Set() };
+}
+
+function mergeOptions(
+  target: TransitionOptionsRecord,
+  interrupt: boolean,
+  types: Iterable<string> = [],
+): void {
+  if (interrupt) target.interrupt = true;
+  for (const type of types) target.types.add(type);
+}
 
 export function getCurrentTransitionTypes(
   lane: Lane,
@@ -46,21 +55,13 @@ export function getRootTransitionOptions(
   root: object,
   renderLanes: Lanes,
 ): RootTransitionOptions {
-  const result: RootTransitionOptions = {
-    interrupt: false,
-    types: [],
-  };
-  const optionsByLane = rootTransitionOptions.get(root);
-  if (optionsByLane === undefined) return result;
-
-  const types = new Set<string>();
-  for (const [lane, options] of optionsByLane) {
-    if (!includesSomeLane(renderLanes, lane)) continue;
-    if (options.interrupt) result.interrupt = true;
-    for (const type of options.types) types.add(type);
+  const merged = createRecord();
+  for (const [lane, options] of rootTransitionOptions.get(root) ?? []) {
+    if (includesSomeLane(renderLanes, lane)) {
+      mergeOptions(merged, options.interrupt, options.types);
+    }
   }
-  result.types = [...types];
-  return result;
+  return { interrupt: merged.interrupt, types: [...merged.types] };
 }
 
 function retainTransitionOptions(
@@ -68,30 +69,17 @@ function retainTransitionOptions(
   options: TransitionOptions | undefined,
 ): (() => void) | undefined {
   const index = laneToIndex(lane);
-  let transition = activeTransitions[index];
+  const interrupt = options?.viewTransition === "interrupt";
   if (
-    transition === undefined &&
+    activeTransitions[index] === undefined &&
     options?.types === undefined &&
-    options?.viewTransition !== "interrupt"
+    !interrupt
   ) {
     return undefined;
   }
-  if (transition === undefined) {
-    transition = {
-      interrupt: false,
-      scopes: 0,
-      types: new Set(),
-    };
-    activeTransitions[index] = transition;
-  }
+  const transition = (activeTransitions[index] ??= createRecord());
   transition.scopes += 1;
-
-  if (options?.types !== undefined) {
-    for (const type of options.types) transition.types.add(type);
-  }
-  if (options?.viewTransition === "interrupt") {
-    transition.interrupt = true;
-  }
+  mergeOptions(transition, interrupt, options?.types);
 
   return () => {
     transition.scopes -= 1;
@@ -112,11 +100,10 @@ function recordRootTransitionOptions(root: object, lane: Lane): void {
   }
   let pending = optionsByLane.get(lane);
   if (pending === undefined) {
-    pending = { interrupt: false, types: new Set() };
+    pending = createRecord();
     optionsByLane.set(lane, pending);
   }
-  if (active.interrupt) pending.interrupt = true;
-  for (const type of active.types) pending.types.add(type);
+  mergeOptions(pending, active.interrupt, active.types);
 }
 
 function completeRootTransitionOptions(

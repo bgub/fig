@@ -116,7 +116,7 @@ Two live boundaries resolving to the same unpaired name cause a development warn
 
 ## Measurement And Commit
 
-Before mutation, Fig measures old surfaces and temporarily applies transition names. Exits already outside the viewport are removed from the plan.
+Before mutation, Fig measures old surfaces and temporarily applies transition names. Exits already outside the viewport are removed from the plan. Each side is measured in full before any name on it is written, so a commit forces one layout per side rather than one per surface.
 
 The host then runs the normal mutation work inside one `document.startViewTransition` callback. Before the browser captures the new state, Fig measures again:
 
@@ -125,7 +125,7 @@ The host then runs the normal mutation work inside one `document.startViewTransi
 - layout-only candidates animate only when their geometry changed; and
 - a resize that affects parent layout keeps the root snapshot active.
 
-If a layout candidate did not move, Fig removes its live name and hides the already-captured old pseudo-group with a zero-duration animation. Author styles are restored when the transition becomes ready. Hosts without measurement support keep every candidate.
+If a layout candidate did not move, Fig removes its live name and hides the already-captured old pseudo-group with a zero-duration animation. Author styles are restored when the transition becomes ready. They come from the props last committed to each host element, so a stale capture restores the previous styles and a published one keeps the new styles. Hosts without measurement support keep every candidate.
 
 During a streamed reveal, hydration may attach while the browser is capturing annotated surfaces. Hydration diagnostics ignore inline `view-transition-name` and `view-transition-class` declarations that match the element's `data-fig-vt-*` annotations; when every inline declaration matches, the `style` attribute itself is also omitted from the diagnostic. Unrelated server-only styles on the same element are still reported.
 
@@ -150,7 +150,7 @@ Only commit waits. Rendering continues normally:
 
 Sync and default-lane commits never park behind an already-running animation; work arriving during capture preparation follows the capture rules below. Unannotated server reveals do not park either. A 60-second safeguard releases a commit or reveal if the prior browser transition never settles.
 
-From preparation until browser readiness restores surface styles, the capture owns the root, including when the browser runs mutation synchronously but defers readiness. Hook implementations and before-layout effects publish inside the actual mutation transaction, so callbacks invoked during the deferred interval still observe the committed tree. If store snapshots changed before mutation, Fig abandons the stale capture, cancels its planned surfaces and root snapshot, restores the previously committed author styles, suppresses its transition callbacks, and retries the render after releasing the capture. Restoration uses the new surface props only after successful mutation; a stale capture cannot publish speculative `view-transition-name` or `view-transition-class` styles. The capture retains its exact commit candidate: mutation returns an explicit committed, stale, or failed outcome, and capture release cannot complete a newer candidate. Errors thrown there follow the normal root uncaught-error path. Hosts without the reconciler's suspension hook fall back to the same chained wait in Fig DOM.
+From preparation until browser readiness restores surface styles, the capture owns the root, including when the browser runs mutation synchronously but defers readiness. Hook implementations and before-layout effects publish inside the actual mutation transaction, so callbacks invoked during the deferred interval still observe the committed tree. If store snapshots changed before mutation, Fig abandons the stale capture, cancels its planned surfaces and root snapshot, restores the previously committed author styles, suppresses its transition callbacks, and retries the render after releasing the capture. Restoration reads the committed props, which change only after successful mutation; a stale capture cannot publish speculative `view-transition-name` or `view-transition-class` styles. The capture retains its exact commit candidate: mutation returns an explicit committed, stale, or failed outcome, and capture release cannot complete a newer candidate. Errors thrown there follow the normal root uncaught-error path. Hosts without the reconciler's suspension hook fall back to the same chained wait in Fig DOM.
 
 Stale or failed candidates cancel the entire native animation and release the document lock immediately, without waiting for browser readiness or the discarded animation's completion. Transition-priority retries therefore cannot park behind their own abandoned capture. Author styles are restored and late callbacks remain inert even when native cancellation is unavailable or throws.
 

@@ -46,7 +46,6 @@ function commitViewTransition(
   let transition: RunningViewTransition | undefined;
   let releaseTransition: (() => void) | null = null;
   let chained = false;
-  let failedBeforeMutate = false;
   let restoreRootName: (() => void) | null = null;
   let cancelSnapshots: (() => void) | null = null;
   let mutationResult: ViewTransitionMutationResult | null = null;
@@ -124,7 +123,7 @@ function commitViewTransition(
       // transition still runs can re-associate the live root with its
       // (force-hidden) captured group, which paints the page blank for the
       // rest of the animation.
-      const settleAfterTransition = transitionSettled(transition);
+      const settled = transitionSettled(transition);
       const ready = (): void => {
         if (captureReleased || interrupted) return;
         if (!didMutate) {
@@ -136,18 +135,15 @@ function commitViewTransition(
         }
         completeCapture(transition?.ready !== undefined);
       };
-      if (transition === undefined || settleAfterTransition === undefined) {
+      if (transition === undefined || settled === undefined) {
         ready();
         completeTransition();
       } else {
-        const activeTransition = transition;
-        (activeTransition.ready ?? settleAfterTransition).then(ready, () => {
-          if (activeTransition.ready !== undefined || !didMutate) interrupt();
-          else completeCapture(false);
-        });
-        onSettled(settleAfterTransition, () => {
-          if (!captureReleased) interrupt();
-          else completeTransition();
+        (transition.ready ?? settled).then(ready, interrupt);
+        // Interrupting is a no-op once readiness released the capture.
+        onSettled(settled, () => {
+          interrupt();
+          completeTransition();
         });
       }
       // Install native rejection handlers before cancellation can reject ready,
@@ -158,17 +154,8 @@ function commitViewTransition(
         // A chained run has no caller to report a fallback to and the
         // reconciler stays frozen until mutate runs: commit unanimated.
         // A synchronous run reports `false` so the caller falls back.
-        if (chained) {
-          didMutate = true;
-          try {
-            mutate();
-          } finally {
-            completeTransition();
-          }
-        } else {
-          failedBeforeMutate = true;
-          completeTransition();
-        }
+        if (chained) interrupt();
+        else completeTransition();
         return;
       }
       completeTransition();
@@ -195,8 +182,8 @@ function commitViewTransition(
   }
 
   run();
-  if (failedBeforeMutate) return false;
-  return captureReleased ? "committed" : { interrupt };
+  if (!captureReleased) return { interrupt };
+  return didMutate && "committed";
 }
 
 // Remove the root element from the new capture, remembering how to restore
