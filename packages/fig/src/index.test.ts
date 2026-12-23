@@ -443,6 +443,31 @@ describe("@bgub/fig", () => {
     });
   });
 
+  it("keeps the href of a non-preload link that carries an image source set", () => {
+    const sheet = stylesheet("/a.css", { imagesrcset: "/a.png 1x" } as never);
+
+    expect(assetResourceHostProps(sheet)).toEqual({
+      href: "/a.css",
+      rel: "stylesheet",
+    });
+  });
+
+  it("reads each meta attribute once", () => {
+    const reads: string[] = [];
+    const attributes: Record<string, string> = {
+      content: "Fig",
+      name: "description",
+    };
+
+    expect(
+      assetResourceFromHostAttributes("meta", (name) => {
+        reads.push(name);
+        return attributes[name];
+      }),
+    ).toEqual({ content: "Fig", kind: "meta", name: "description" });
+    expect(reads).toEqual([...new Set(reads)]);
+  });
+
   it("fills owned asset host props in place", () => {
     const props: Record<string, string | true> = {
       "data-fig-hydration-skip": true,

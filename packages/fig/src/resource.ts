@@ -285,8 +285,9 @@ export function assetResourceKey(resource: FigAssetResource): string {
   if (resource.key !== undefined) return `${resource.kind}:${resource.key}`;
 
   if (resource.kind === "meta") {
-    const name = metaIdentityNames.find((name) => resource[name] !== undefined);
-    return `meta:${name}:${resource[name!]}`;
+    let name: (typeof metaIdentityNames)[number] = "http-equiv";
+    for (name of metaIdentityNames) if (resource[name] !== undefined) break;
+    return `meta:${name}:${resource[name]}`;
   }
   if (resource.kind === "preload") {
     return `preload:${resource.as}:${
@@ -377,11 +378,13 @@ export function assetResourceHostProps(
     return props;
   }
 
-  // Each kind declares only some of these, so the rest are undefined.
+  // Each kind declares only some of these, so the rest are undefined. Only a
+  // preload may replace its href with an image source set.
   const link: Partial<
     Omit<StylesheetResource, "kind"> & Omit<PreloadResource, "kind">
   > = resource;
-  const imagesrcset = link.imagesrcset || undefined;
+  const imagesrcset =
+    (resource.kind === "preload" && resource.imagesrcset) || undefined;
   props.rel = resource.kind;
   if (imagesrcset === undefined) set("href", link.href);
   set("as", link.as);
@@ -446,18 +449,25 @@ export function assetResourceFromHostValues(
 function metaResourceFromHost(
   prop: (name: string) => unknown,
 ): MetaResource | null {
-  const names = metaIdentityNames.filter(
-    (name) => readProp(prop, name) !== undefined,
-  );
-  if (names.length !== 1) return null;
-  const [name] = names;
-  const identity = { kind: "meta", [name]: readProp(prop, name) };
-  if (name === "charset") return identity as unknown as MetaResource;
+  let identity: string | undefined;
+  let value: string | undefined;
+  let ambiguous = false;
+  for (const name of metaIdentityNames) {
+    const candidate = readProp(prop, name);
+    if (candidate === undefined) continue;
+    ambiguous = identity !== undefined;
+    identity = name;
+    value = candidate;
+  }
+  if (identity === undefined || ambiguous) return null;
 
-  const content = readProp(prop, "content");
-  return content === undefined
-    ? null
-    : ({ ...identity, content } as unknown as MetaResource);
+  const resource: Record<string, string> = { kind: "meta", [identity]: value! };
+  if (identity !== "charset") {
+    const content = readProp(prop, "content");
+    if (content === undefined) return null;
+    resource.content = content;
+  }
+  return resource as unknown as MetaResource;
 }
 
 function hasBooleanAttribute(value: unknown): boolean {
