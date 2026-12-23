@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { assets, createElement as h, preload } from "@bgub/fig";
+import { assets, createElement as h, preload, title } from "@bgub/fig";
 import { afterEach, expect, it, vi } from "vitest";
 import { createRoot, flushSync, insertAssetResources } from "./index.ts";
 
@@ -66,6 +66,28 @@ it("invalidates discovery when mutation records have already been delivered", as
     original,
   );
 });
+
+it.each(["raw", "declarative"])(
+  "reinserts an externally removed %s title when its claim updates",
+  (mode) => {
+    const root = createRoot(document.createElement("div"));
+    const render = (value: string) =>
+      flushSync(() =>
+        root.render(
+          mode === "raw" ? h("title", null, value) : assets(title(value)),
+        ),
+      );
+
+    render("First");
+    document.head.querySelector("title")!.remove();
+    render("Second");
+    expect(document.head.querySelectorAll("title")).toHaveLength(1);
+    expect(document.head.textContent).toBe("Second");
+
+    flushSync(() => root.unmount());
+    expect(document.head.querySelector("title")).toBe(null);
+  },
+);
 
 function serverLink(href: string) {
   const link = document.createElement("link");

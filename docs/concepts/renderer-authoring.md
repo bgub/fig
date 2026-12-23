@@ -47,7 +47,6 @@ Suspense hydration adds a complete group for:
 
 - parsing dehydrated boundaries;
 - finding enclosing boundaries;
-- checking containment;
 - installing retries;
 - committing hydration;
 - finishing and resuming root hydration (`completeRootHydration`, and optional `resumeRootHydration` when revealing a dehydrated Activity exposes new dehydrated Suspense boundaries); and

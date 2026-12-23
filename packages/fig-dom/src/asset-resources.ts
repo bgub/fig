@@ -17,7 +17,6 @@ import { updateBind } from "./bind.ts";
 import { eventDescriptorsFromProps } from "./event-descriptor.ts";
 import { updateEvents } from "./events.ts";
 import {
-  createMetadataClaims,
   type MetadataClaims,
   releaseMetadataClaimEntry,
   setMetadataClaim,
@@ -61,21 +60,18 @@ export function commitAssetResources(
 
   for (const key of previousByKey.keys()) {
     if (!nextByKey.has(key)) {
-      const entry = registry.metadata.get(key);
-      if (entry !== undefined)
-        releaseMetadataClaim(registry, key, entry, owner);
+      releaseMetadataClaim(registry, key, owner);
     }
   }
 
   for (const [key, resource] of nextByKey) {
     if (isMetadataResource(resource)) {
-      const existing = previousByKey.has(key)
-        ? registry.metadata.get(key)
-        : undefined;
-      const props = metadataResourceProps(resource);
-      if (existing !== undefined)
-        setMetadataClaim(existing, owner, props, true);
-      else acquireMetadataClaim(registry, resource, props, owner);
+      acquireMetadataClaim(
+        registry,
+        resource,
+        metadataResourceProps(resource),
+        owner,
+      );
     } else if (!previousByKey.has(key)) {
       const element =
         findPersistent(registry, key) ??
@@ -159,28 +155,8 @@ export function releaseDocumentResource(
   const key = resourceKeys.get(element);
   if (registry === null || key === undefined) return;
 
-  const metadata = registry.metadata.get(key);
-  if (metadata !== undefined) {
-    releaseMetadataClaim(registry, key, metadata, owner);
-    return;
-  }
-
-  releasePersistentResource(registry, element, key);
-}
-
-function releasePersistentResource(
-  registry: DocumentResources,
-  element: Element,
-  key: string,
-): void {
-  // An element displaced by a rekey collision is untracked. Forget it unless
-  // another key still references it; persistent browser effects stay live.
-  if (registry.persistent.get(key)?.element !== element) {
-    for (const entry of registry.persistent.values()) {
-      if (entry.element === element) return;
-    }
-    resourceKeys.delete(element);
-  }
+  // Delivery assets stay: their browser effects outlive any one owner.
+  releaseMetadataClaim(registry, key, owner);
 }
 
 export function updateHoistedResource(
@@ -202,25 +178,19 @@ export function updateHoistedResource(
   const registry = currentDocumentResources();
   const previousKey = resourceKeys.get(element);
   const key = assetResourceKey(resource);
-  const metadata =
-    registry === null || previousKey === undefined
-      ? undefined
-      : registry.metadata.get(previousKey);
 
-  if (metadata !== undefined) {
-    const metadataResource = resource as MetadataResource;
-    if (key === previousKey) {
-      setMetadataClaim(
-        metadata,
-        owner,
-        metadataClaimProps(metadataResource, nextProps),
-        true,
-      );
-      return metadata.element;
-    }
-
-    releaseMetadataClaim(registry!, previousKey!, metadata, owner);
-    return acquireMetadataClaim(registry!, metadataResource, nextProps, owner);
+  if (
+    registry !== null &&
+    previousKey !== undefined &&
+    registry.metadata.has(previousKey)
+  ) {
+    if (key !== previousKey) releaseMetadataClaim(registry, previousKey, owner);
+    return acquireMetadataClaim(
+      registry,
+      resource as MetadataResource,
+      nextProps,
+      owner,
+    );
   }
 
   if (registry === null || previousKey === undefined || key === previousKey) {
@@ -228,7 +198,6 @@ export function updateHoistedResource(
     return element;
   }
 
-  releasePersistentResource(registry, element, previousKey);
   return acquireHoistedPersistent(registry, type, null, nextProps, owner, key);
 }
 
@@ -375,7 +344,6 @@ function acquireMetadataClaim(
   candidate?: Element,
 ): Element {
   const key = assetResourceKey(resource);
-  const claimProps = metadataClaimProps(resource, props);
   let entry = registry.metadata.get(key);
 
   if (entry === undefined) {
@@ -383,12 +351,24 @@ function acquireMetadataClaim(
       findDocumentResource(registry, key) ??
       candidate ??
       document.createElement(resource.kind);
-    entry = createMetadataClaims(element, resource.kind, owner, claimProps);
+    entry = {
+      byOwner: new Map(),
+      element,
+      kind: resource.kind,
+      rendered: {},
+      winner: owner,
+    };
     registry.metadata.set(key, entry);
     resourceKeys.set(element, key);
-  } else {
-    setMetadataClaim(entry, owner, claimProps);
   }
+  // The resource parser has already read promise-valued title children. Store
+  // that resolved value so applying a claim cannot overwrite it with empty
+  // text by inspecting the original thenable again during commit.
+  setMetadataClaim(
+    entry,
+    owner,
+    resource.kind === "title" ? { ...props, children: resource.value } : props,
+  );
 
   return attachDocumentResource(registry, entry.element);
 }
@@ -396,10 +376,10 @@ function acquireMetadataClaim(
 function releaseMetadataClaim(
   registry: DocumentResources,
   key: string,
-  entry: MetadataClaims,
   owner: AssetResourceOwner,
 ): void {
-  if (!releaseMetadataClaimEntry(entry, owner)) return;
+  const entry = registry.metadata.get(key);
+  if (entry === undefined || !releaseMetadataClaimEntry(entry, owner)) return;
   registry.metadata.delete(key);
   resourceKeys.delete(entry.element);
   detachSubtree(entry.element);
@@ -408,7 +388,7 @@ function releaseMetadataClaim(
 
 function metadataResourceProps(resource: MetadataResource): Props {
   return resource.kind === "title"
-    ? { children: resource.value }
+    ? {}
     : {
         charset: resource.charset,
         content: resource.content,
@@ -417,15 +397,6 @@ function metadataResourceProps(resource: MetadataResource): Props {
         name: resource.name,
         property: resource.property,
       };
-}
-
-function metadataClaimProps(resource: MetadataResource, props: Props): Props {
-  // The resource parser has already read promise-valued title children. Store
-  // that resolved value so applying a claim cannot overwrite it with empty
-  // text by inspecting the original thenable again during commit.
-  return resource.kind === "title"
-    ? { ...props, children: resource.value }
-    : props;
 }
 
 function isMetadataResource(
@@ -539,22 +510,14 @@ function isCriticalStylesheet(resource: FigAssetResource): boolean {
 }
 
 function isPendingStylesheetElement(element: Element): boolean {
-  return (
-    "sheet" in element &&
-    (element as { sheet: StyleSheet | null }).sheet === null
-  );
+  return (element as HTMLLinkElement).sheet === null;
 }
 
 function whenResourceSettled(element: Element): Promise<void> {
   return new Promise<void>((resolve) => {
-    const settle = () => {
-      element.removeEventListener("load", settle);
-      element.removeEventListener("error", settle);
-      resolve();
-    };
     // Resolve on error too: a failed stylesheet must not block reveal forever.
-    element.addEventListener("load", settle);
-    element.addEventListener("error", settle);
+    element.addEventListener("load", () => resolve(), { once: true });
+    element.addEventListener("error", () => resolve(), { once: true });
   });
 }
 

@@ -100,46 +100,6 @@ export function enclosingSuspenseBoundaryStart(
   return null;
 }
 
-export function isWithinSuspenseBoundary(
-  target: unknown,
-  boundary: DehydratedSuspenseBoundary<Element, TextLike>,
-): boolean {
-  if (!isNode(target)) return false;
-
-  const { start, end } = boundary;
-  const startParent = start.parentNode;
-  const endParent = end.parentNode;
-  if (startParent === null && endParent === null) return false;
-
-  for (let node: Node | null = target; node !== null; node = node.parentNode) {
-    if (node === start || node === end) return false;
-
-    if (startParent !== null && node.parentNode === startParent) {
-      for (
-        let sibling: Node | null = node;
-        sibling !== null;
-        sibling = sibling.previousSibling
-      ) {
-        if (sibling === start) return true;
-        if (sibling === end) return false;
-      }
-      return false;
-    }
-    if (endParent !== null && node.parentNode === endParent) {
-      for (
-        let sibling: Node | null = node;
-        sibling !== null;
-        sibling = sibling.nextSibling
-      ) {
-        if (sibling === end) return true;
-      }
-      return false;
-    }
-  }
-
-  return false;
-}
-
 // Dehydrated nodes have no props to restore on reveal. Keep their server
 // values through repeated hides and speculative hydration attempts.
 const hiddenText = new WeakMap<Node, string>();
@@ -212,6 +172,17 @@ export function refreshSuspenseVisibility(
   // A streamed segment replaces the fallback before invoking its retry.
   if (hiddenBoundaries.has(boundary.start))
     setDehydratedSuspenseVisibility(boundary, true);
+}
+
+/** Whether a direct child of the boundary's parent sits between its markers. */
+export function rangeContains(
+  { start, end }: DehydratedSuspenseBoundary<Element, TextLike>,
+  child: Node,
+): boolean {
+  let node: Node | null = start;
+  while (node !== null && node !== end && node !== child)
+    node = node.nextSibling;
+  return node === child;
 }
 
 export function removeSuspenseBoundaryRange(

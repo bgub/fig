@@ -138,6 +138,12 @@ export class FakeElement {
     return this.tagName;
   }
 
+  contains(node: FakeElement | FakeText | FakeComment | null): boolean {
+    for (let current = node; current; current = current.parentNode)
+      if (current === this) return true;
+    return false;
+  }
+
   get firstChild(): FakeElement | FakeText | FakeComment | null {
     return this.childNodes[0] ?? null;
   }

@@ -14,34 +14,12 @@ export interface MetadataClaims {
   winner: AssetResourceOwner;
 }
 
-export function createMetadataClaims(
-  element: Element,
-  kind: "title" | "meta",
-  owner: AssetResourceOwner,
-  props: Props,
-): MetadataClaims {
-  const claims: MetadataClaims = {
-    byOwner: new Map(),
-    element,
-    kind,
-    rendered: {},
-    winner: owner,
-  };
-  setMetadataClaim(claims, owner, props);
-  return claims;
-}
-
 export function setMetadataClaim(
   claims: MetadataClaims,
   owner: AssetResourceOwner,
   props: Props,
-  update?: boolean,
 ): void {
   const known = claims.byOwner.has(owner);
-  if (update && !known) {
-    if (__DEV__) throw new Error("Expected a live metadata claim.");
-    return;
-  }
   claims.byOwner.set(owner, props);
   if (!known) claims.winner = owner;
   if (claims.winner === owner) applyWinner(claims, props);

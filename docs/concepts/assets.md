@@ -69,7 +69,7 @@ Delivery assets and metadata have different lifetimes:
 - **Delivery assets**—stylesheets, scripts, hints, and fonts—are reference-counted, but remain after their last owner leaves. Removing the element cannot undo a fetch or script execution.
 - **Metadata**—title and meta—uses live claims. Each key has one shared DOM element. The most recently acquired visible owner wins; when it leaves, Fig restores the latest remaining claim. The element disappears when no claims remain.
 
-Updating a shadowed metadata claim changes its fallback value without moving it ahead of the current winner. Suspended and discarded work cannot publish metadata. A visible Suspense fallback owns its metadata until primary content reveals, at which point Fig swaps both the UI and metadata together.
+Updating a shadowed metadata claim changes its fallback value without moving it ahead of the current winner. If outside code removed the shared element from `<head>`, an update to any of its claims inserts it again. Suspended and discarded work cannot publish metadata. A visible Suspense fallback owns its metadata until primary content reveals, at which point Fig swaps both the UI and metadata together.
 
 `meta(options)` accepts exactly one identity shape: `{ charset }`, `{ name, content }`, `{ property, content }`, or `{ "http-equiv", content }`, with an optional explicit key. Contradictory shapes are type errors. Raw `<meta>` tags enter the registry only when they satisfy the same rule.
 

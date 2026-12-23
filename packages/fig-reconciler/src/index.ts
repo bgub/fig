@@ -444,10 +444,6 @@ export interface HostConfig<Container, Instance, TextInstance> {
   getEnclosingSuspenseBoundaryStart?(
     target: unknown,
   ): HostNode<Instance, TextInstance> | null;
-  isTargetWithinSuspenseBoundary?(
-    target: unknown,
-    boundary: DehydratedSuspenseBoundary<Instance, TextInstance>,
-  ): boolean;
   shouldRecoverSuspenseMismatchAtRoot?(
     container: Container,
     boundary: DehydratedSuspenseBoundary<Instance, TextInstance>,
@@ -509,7 +505,6 @@ export type HostSuspenseHydrationConfig<Container, Instance, TextInstance> =
       HostConfig<Container, Instance, TextInstance>,
       | "getSuspenseBoundary"
       | "getEnclosingSuspenseBoundaryStart"
-      | "isTargetWithinSuspenseBoundary"
       | "registerSuspenseBoundaryRetry"
       | "commitHydratedSuspenseBoundary"
       | "completeRootHydration"
@@ -1398,19 +1393,6 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function dehydratedBoundaryForTarget(root: R, target: unknown): F | null {
     if (host.getEnclosingSuspenseBoundaryStart === undefined) {
-      // The marker index is already in tree order. Hosts without reverse
-      // lookup only need to test the remaining dehydrated ranges.
-      if (host.isTargetWithinSuspenseBoundary) {
-        for (const fiber of root.dehydratedBoundaries.values()) {
-          if (
-            host.isTargetWithinSuspenseBoundary(
-              target,
-              dehydratedSuspenseBoundary(fiber)!,
-            )
-          )
-            return fiber;
-        }
-      }
       return null;
     }
 
