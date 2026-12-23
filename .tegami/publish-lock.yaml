@@ -1,46 +1,166 @@
 core:changelogs:
-  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-tanstack-router\":\n    type: patch\n---\n\n## Fix lifecycle and cancellation edge cases found by formal verification\n\n- Release pending payload asset gates when `decodePayloadStream` aborts after stream EOF, and detach the abort listener once all pending gates settle.\n- Retire `watchController` when a value-less data resource's `watch` callback throws synchronously so push-only resources restart cleanly after invalidation without looping when a value is visible, and clear stale `parkedLoad` callbacks whenever an entry's pending load is replaced or settled.\n- Continue draining remaining queued tasks in the reconciler scheduler if a task callback throws.\n- Preserve outer navigation attempt state across reentrant `runNavigationAttempt` calls in the TanStack Router navigation broker.\n"
-    filename: fix-lifecycle-edge-cases.md
+  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n  \"@bgub/fig-server\":\n    type: patch\n---\n\n## Block JavaScript URLs in host attributes\n\nFig now replaces `javascript:` URLs in `href`, `src`, `action`, `formaction`, and `xlink:href` with a URL that throws when used. This applies to client mounts, updates, and server-rendered HTML.\n"
+    filename: block-javascript-urls.md
     v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-refresh\":\n    type: minor\n  \"@bgub/fig-vite\":\n    type: patch\n---\n\n## Harden Fast Refresh lifecycle, boundary validation, and cross-file custom hooks\n\n- **Reconciler (`@bgub/fig-reconciler`):** Track all dev roots via `WeakRef` so lazy/code-split roots created before `virtual:fig-refresh` loads still refresh without retaining un-unmounted test roots; replace transient global `staleFamilies` tracking with persistent per-family epochs to avoid post-commit double-remount loops and delayed Suspense/Activity hook mismatches; recover tripped `ErrorBoundary` instances and crashed roots on the next refresh; invalidate `useMemo`, `useCallback`, and effect hooks once on in-place refreshes; and keep suspended `Suspense` fallbacks intact when hidden primaries refresh.\n- **Refresh runtime (`@bgub/fig-refresh`):** Export `isRefreshBoundary` for validating updated module namespaces and add optional runtime `getCustomHooks` signature resolution on `setSignature` so components calling imported library or cross-file custom hooks preserve state across compatible edits.\n- **Vite plugin (`@bgub/fig-vite`):** Require exported components before self-accepting (preventing zero-export entry points from re-running `createRoot`), validate updated exports in `import.meta.hot.accept` and call `import.meta.hot.invalidate` on incompatible export changes, emit signatures for custom-hook modules and `getCustomHooks` for module-scoped external hooks, scope signature binding keys to stateful hooks, preserve query strings in family IDs, normalize `/@fs/` imports across platforms, support anonymous default-exported components and ES decorators, and pre-filter non-component/non-hook modules before invoking Babel.\n"
-    filename: hmr-fast-refresh-fixes.md
+  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n---\n\n## Fix data retention and hydration edge cases\n\n- Cap finite retention at the longest delay `setTimeout` supports (about 24.8 days) instead of evicting almost immediately.\n- Keep inactive cleanup scheduled when `refreshData` is called on a resource with no loader.\n- Validate every key passed to `hydrate` before writing any entry.\n"
+    filename: data-store-retention-hydrate.md
     v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig-tanstack-router\":\n    type: patch\n---\n\n## Keep route swaps inside the navigation transition and forward view-transition types\n\n- `RouterProvider` now owns the rendered match snapshot in lane-aware Fig state instead of reading live per-match external stores during render. `Matches`, `Outlet`, `Match`, `HeadContent`, `Scripts`, `useMatches`, and route-match hooks (including cross-route `{ from }` reads) all read from that snapshot, while `Transitioner` syncs non-navigation store updates (such as background reloads) only when no transition commit is pending. Urgent updates (such as Router Core's `isFetching` updates during `beforeLoad`) can no longer commit the next route synchronously and skip `<ViewTransition>` morphs or Suspense semantics on cached, preloaded, param-only, or back/forward navigations.\n- Pending UI offered by Router Core after `pendingMs` now commits urgently so routes sharing a `Suspense` boundary reveal their fallback.\n- `viewTransition: { types }` on `navigate`, `<Link>`, and `defaultViewTransition` now resolves transition types and forwards them to Fig's `transition(..., { types })`.\n"
-    filename: router-transition-route-tree.md
+  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n---\n\n## Reload hydrated data invalidated before its first read\n\n- Invalidating a hydrated or awaited transfer form before a resource consumes it now discards the form, so the next load fetches a live value instead of rebuilding the old one and marking it fresh.\n- Invalidating a key whose streamed transfer form is still on its way now drops that form when it arrives, even if nothing had read the key yet. An explicit `hydrate` after the invalidation still applies.\n- A streamed transfer form that arrives after its key got a value another way is always dropped, so it can no longer replace newer data after an invalidation or eviction.\n"
+    filename: invalidate-unread-transfer-form.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n---\n\n## Shrink asset helpers and built-in components\n\nStylesheet, preload, module preload, and preconnect assets share one code path, and bundlers can drop built-in components such as `Activity` when an app does not use them.\n"
+    filename: simplify-asset-helpers.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Simplify data store internals and reduce bundle size\n\n- Unify data store entry settlement, failure, retention timers, and parked transfer-form resumption while eliminating boxed state wrappers, eager error `WeakSet`s, and redundant key-encoding allocations.\n- Pass lanes directly into `publish()` instead of retaining `entry.lane`, preventing stale transition lanes from leaking into later watch failures.\n- Share `withDataStore` and move controller attachment helpers into `data.ts` to keep renderer store stubs decoupled from `data-store.ts`.\n"
+    filename: simplify-data-store.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n---\n\n## Shrink and speed up the Payload decoder\n\nThe Payload decoder uses less code, and large payloads that arrive in several chunks decode faster.\n\n`decodePayloadStream` now throws when its stream is already locked by another reader. Previously the returned promise never settled.\n"
+    filename: simplify-payload-decoder.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-server\":\n    type: patch\n---\n\n## Preserve inline CSS and JavaScript during server rendering\n\nKeep operators such as `>` and `&&` intact in HTML script and style text, protect against premature closing tags, and recognize the escaped source during hydration.\n"
+    filename: ssr-raw-text.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n  \"@bgub/fig-server\":\n    type: patch\n---\n\n## Align SSR style serialization with DOM rendering\n\nServer rendering now ignores numeric and bigint style values and warns in development, just like the DOM renderer. Server rendering and hydration agree on CSS names for `cssFloat` and vendor-prefixed properties.\n"
+    filename: ssr-style-serialization.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-dom\":\n    type: patch\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Restore controlled inputs after ignored edits\n\nText inputs, textareas, checkboxes, radio groups, and selects now return to their committed values when an event handler leaves state unchanged. Accepted text edits keep the caret in place.\n"
+    filename: controlled-input-restore.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-dom\":\n    type: patch\n  \"@bgub/fig-server\":\n    type: patch\n---\n\n## Preserve streamed Suspense insertion context and retire orphaned segments\n\n- Track WHATWG HTML parser insertion context (`table`, `tbody`/`thead`/`tfoot`, `tr`, `colgroup`, `svg`, `math`, MathML text integration points, and SVG/MathML HTML integration points) on server segments so streamed Suspense boundaries and partial segments parse in the right namespace and table insertion mode.\n- Close implicit `<tbody>`/`<colgroup>` containers around `<table>`-direct Suspense boundary markers so bare `<tr>`/`<col>` children cannot swallow boundary comments.\n- Clean up outer staging wrappers (`<table hidden>`, `<math>`) on reveal, partial fill, and error cleanup, and remove orphaned staged segments without starting view transitions or updating metadata when a pending boundary or placeholder was already removed on the client.\n- Clear `__figRetry` hooks when dehydrated Suspense boundaries commit or are removed, and align `fig-dom`'s element namespace resolution with WHATWG SVG/MathML integration points.\n"
+    filename: fix-streamed-suspense-context.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-dom\":\n    type: patch\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Hide server content while Suspense hydrates\n\nHiding an Activity now immediately hides server-rendered Suspense content inside it. Siblings outside the boundary stay visible and keep their DOM nodes.\n"
+    filename: hide-dehydrated-suspense.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## Preserve input values when constraints change\n\nFig now sets the input type and constraints before applying form state on mount and update. A range input can receive a larger value and maximum together without clipping the value to the old maximum.\n"
+    filename: input-value-order.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-dom\":\n    type: patch\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Reduce DOM renderer code\n\nEvent listeners, metadata claims, and hydration bookkeeping use less code, which shrinks client bundles.\n\nIf outside code removes a Fig-owned `<title>` or `<meta>` from the document head, the next update to one of its claims inserts it again.\n\nCustom renderers no longer need `isTargetWithinSuspenseBoundary`; it has been removed from `HostConfig`. Use `getEnclosingSuspenseBoundaryStart` to support event-driven hydration.\n"
+    filename: simplify-dom-bookkeeping.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## Smaller reconciler\n\n- Simplify how the reconciler tracks updates that arrive during a yielded render, reducing bundle size.\n- Fix a component inside a Suspense boundary briefly showing older state than the rest of the page, when an interrupted render had been about to show that boundary's fallback.\n- Check that a custom renderer implements the host methods a feature needs only in development, and name the missing method in the error. Production builds no longer run these checks.\n"
+    filename: simplify-interleaved-updates.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-dom\":\n    type: patch\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Speed up View Transition commits\n\nCommits that animate many `ViewTransition` boundaries are several times faster, because every surface is measured before any transition name is written. The planner also uses less code.\n\nAn element keeps its own `view-transition-name` and `view-transition-class` when a commit changes them and stops animating that element. Previously the old values were restored.\n"
+    filename: simplify-view-transitions.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## Fix out-of-sync state after a Suspense boundary falls back\n\n- Components inside a Suspense boundary no longer reveal one update behind the rest of the page. This happened when the boundary suspended before rendering them and another update of the same priority arrived during that render.\n"
+    filename: torn-suspense-reveal.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-headless\":\n    type: patch\n---\n\n## Preserve native focus moves before Popover open commits\n\n`usePopover` no longer re-focuses `[autofocus]` on commit when native `showPopover()` already handled initial autofocus, preventing focus from being stolen back from controls focused before the open render commits. `usePopupParts` also observes document `focusin` during pending native opens so tabbing out before commit still dismisses the popup.\n"
+    filename: popover-native-focus-race.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Bound runaway synchronous work in `act()`\n\n`act()` now rejects with a diagnostic when synchronous work repeatedly refills its queue and prevents it from settling.\n"
+    filename: act-flush-limit.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Keep Activity reveals consistent with surrounding content\n\nA synchronous reveal now waits to show hidden updates from a later batch until the surrounding content updates with them.\n"
+    filename: activity-reveal-batches.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Prevent infinite updates from uncached external store snapshots\n\nFig now throws during development rendering when consecutive `getSnapshot` calls disagree. In all builds, repeated store changes between render and subscription or mutation hit the maximum update depth instead of hanging the tab.\n"
+    filename: cache-store-snapshots.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n### Bug Fixes\n\n- Buffer hook updates dispatched while a concurrent render is yielded in an interleaved queue until the render finishes or resets, preventing torn commits when a same-lane batch arrives between time slices.\n"
+    filename: concurrent-interleaved-restart.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Retry suspended initial values in useDeferredValue\n\nWhen a mount suspends without a Suspense boundary, Fig can now show the initial value as soon as its data resolves while the final value is still loading. This also prevents `act()` from looping on the suspended mount.\n"
+    filename: deferred-mount.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Run effect aborts children-first and before setups\n\nEffect phases (`useBeforeLayout`, `useBeforePaint`, and `useReactive`) now execute children-first and run every abort in a phase before any setup begins, matching React so sibling resource handoffs cannot be clobbered. Subtree deletions, root unmounts, and Activity/Suspense hides also abort children before their parents.\n"
+    filename: effect-teardown-order.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Skip exits for hidden ViewTransition boundaries\n\nWhen an Activity reveals and replaces a keyed ViewTransition in the same commit, only the new boundary enters. The previously hidden boundary no longer fires an exit callback.\n"
+    filename: hidden-activity-exit.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Revert suspended optimistic updates when the action settles\n\nSuspense restores the committed value without waiting for the discarded optimistic value's data to load.\n"
+    filename: optimistic-suspense-revert.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Keep Suspense updates together\n\n- Prevent a Suspense boundary from revealing part of a discarded batch while a sibling is still suspended.\n"
+    filename: suspense-batch.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Track pending hook updates when a Suspense primary hides\n\nPending hook updates queued while a Suspense primary was visible are now tracked when the boundary switches to its fallback, so they are released once their batch commits on the visible tree instead of causing torn frames or dropped updates on reveal.\n"
+    filename: suspense-hidden-pending-updates.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Retry Suspense fallbacks when pending pre-fallback batches resolve\n\nWhen a Suspense boundary falls back while its primary still holds pending updates from another batch (such as an Idle or Transition batch queued while visible or inside a hidden Activity), those lanes are now retained on the Suspense boundary so it retries and reveals atomically once that batch resolves.\n"
+    filename: suspense-retry-pending-batch.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-tanstack-router\":\n    type: patch\n---\n\n## Remove stale development CSS after hydration\n\nTanStack Start now hands stylesheet updates over to Vite after hydration, so deleting a CSS declaration during hot reload takes effect without a page refresh.\n"
+    filename: router-dev-styles.md
+    v: 0.0.0
+  - content: "---\npackages:\n  \"@bgub/fig-tanstack-router\":\n    type: patch\n---\n\n## Speed up links and head tags in the router adapter\n\n`Link` mounts faster, route head tags render faster, and apps that do not use `useBlocker` no longer bundle its navigation bookkeeping.\n"
+    filename: simplify-router-adapter.md
     v: 0.0.0
 core:packages:
   - changelogIds:
-      - fix-lifecycle-edge-cases.md
+      - block-javascript-urls.md
+      - data-store-retention-hydrate.md
+      - invalidate-unread-transfer-form.md
+      - simplify-asset-helpers.md
+      - simplify-data-store.md
+      - simplify-payload-decoder.md
+      - ssr-raw-text.md
+      - ssr-style-serialization.md
     id: npm:@bgub/fig
     updated: true
-  - id: npm:@bgub/fig-dom
-    updated: true
-  - id: npm:@bgub/fig-headless
-    updated: false
   - changelogIds:
-      - fix-lifecycle-edge-cases.md
-      - hmr-fast-refresh-fixes.md
+      - block-javascript-urls.md
+      - controlled-input-restore.md
+      - fix-streamed-suspense-context.md
+      - hide-dehydrated-suspense.md
+      - input-value-order.md
+      - simplify-dom-bookkeeping.md
+      - simplify-interleaved-updates.md
+      - simplify-view-transitions.md
+      - ssr-raw-text.md
+      - ssr-style-serialization.md
+      - torn-suspense-reveal.md
+    id: npm:@bgub/fig-dom
+    updated: true
+  - changelogIds:
+      - popover-native-focus-race.md
+    id: npm:@bgub/fig-headless
+    updated: true
+  - changelogIds:
+      - act-flush-limit.md
+      - activity-reveal-batches.md
+      - cache-store-snapshots.md
+      - concurrent-interleaved-restart.md
+      - controlled-input-restore.md
+      - deferred-mount.md
+      - effect-teardown-order.md
+      - hidden-activity-exit.md
+      - hide-dehydrated-suspense.md
+      - optimistic-suspense-revert.md
+      - simplify-data-store.md
+      - simplify-dom-bookkeeping.md
+      - simplify-interleaved-updates.md
+      - simplify-view-transitions.md
+      - ssr-raw-text.md
+      - suspense-batch.md
+      - suspense-hidden-pending-updates.md
+      - suspense-retry-pending-batch.md
+      - torn-suspense-reveal.md
     id: npm:@bgub/fig-reconciler
     updated: true
+  - id: npm:@bgub/fig-refresh
+    updated: false
   - changelogIds:
-      - hmr-fast-refresh-fixes.md
-    id: npm:@bgub/fig-refresh
-    updated: true
-  - id: npm:@bgub/fig-server
+      - block-javascript-urls.md
+      - fix-streamed-suspense-context.md
+      - ssr-raw-text.md
+      - ssr-style-serialization.md
+    id: npm:@bgub/fig-server
     updated: true
   - id: npm:@bgub/fig-tanstack-db
     updated: false
   - changelogIds:
-      - fix-lifecycle-edge-cases.md
-      - router-transition-route-tree.md
+      - router-dev-styles.md
+      - simplify-router-adapter.md
     id: npm:@bgub/fig-tanstack-router
-    updated: true
-  - changelogIds:
-      - hmr-fast-refresh-fixes.md
-    id: npm:@bgub/fig-vite
     updated: true
   - id: npm:@bgub/fig-tanstack-start
     updated: true
+  - id: npm:@bgub/fig-vite
+    updated: false
 npm:packages:
   - distTag: latest
     id: npm:@bgub/fig
@@ -59,9 +179,9 @@ npm:packages:
   - distTag: latest
     id: npm:@bgub/fig-tanstack-router
   - distTag: latest
-    id: npm:@bgub/fig-vite
-  - distTag: latest
     id: npm:@bgub/fig-tanstack-start
+  - distTag: latest
+    id: npm:@bgub/fig-vite
   - id: npm:@bgub/fig-demo-client
   - id: npm:@bgub/fig-demo-payload
   - id: npm:@bgub/fig-demo-ssr

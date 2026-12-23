@@ -1,3 +1,13 @@
+## @bgub/fig-tanstack-router@2.1.5
+
+### Remove stale development CSS after hydration
+
+TanStack Start now hands stylesheet updates over to Vite after hydration, so deleting a CSS declaration during hot reload takes effect without a page refresh.
+
+### Speed up links and head tags in the router adapter
+
+`Link` mounts faster, route head tags render faster, and apps that do not use `useBlocker` no longer bundle its navigation bookkeeping.
+
 ## @bgub/fig-tanstack-router@2.1.4
 
 ### Fix lifecycle and cancellation edge cases found by formal verification

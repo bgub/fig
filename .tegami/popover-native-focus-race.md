@@ -1,7 +1,8 @@
 ---
 packages:
   "@bgub/fig-headless":
-    type: patch
+    replay:
+      - exit-prerelease(npm:@bgub/fig-headless)
 ---
 
 ## Preserve native focus moves before Popover open commits

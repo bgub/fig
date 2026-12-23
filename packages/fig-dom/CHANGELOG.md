@@ -1,3 +1,60 @@
+## @bgub/fig-dom@2.3.2
+
+### Block JavaScript URLs in host attributes
+
+Fig now replaces `javascript:` URLs in `href`, `src`, `action`, `formaction`, and `xlink:href` with a URL that throws when used. This applies to client mounts, updates, and server-rendered HTML.
+
+### Restore controlled inputs after ignored edits
+
+Text inputs, textareas, checkboxes, radio groups, and selects now return to their committed values when an event handler leaves state unchanged. Accepted text edits keep the caret in place.
+
+### Preserve streamed Suspense insertion context and retire orphaned segments
+
+- Track WHATWG HTML parser insertion context (`table`, `tbody`/`thead`/`tfoot`, `tr`, `colgroup`, `svg`, `math`, MathML text integration points, and SVG/MathML HTML integration points) on server segments so streamed Suspense boundaries and partial segments parse in the right namespace and table insertion mode.
+- Close implicit `<tbody>`/`<colgroup>` containers around `<table>`-direct Suspense boundary markers so bare `<tr>`/`<col>` children cannot swallow boundary comments.
+- Clean up outer staging wrappers (`<table hidden>`, `<math>`) on reveal, partial fill, and error cleanup, and remove orphaned staged segments without starting view transitions or updating metadata when a pending boundary or placeholder was already removed on the client.
+- Clear `__figRetry` hooks when dehydrated Suspense boundaries commit or are removed, and align `fig-dom`'s element namespace resolution with WHATWG SVG/MathML integration points.
+
+### Hide server content while Suspense hydrates
+
+Hiding an Activity now immediately hides server-rendered Suspense content inside it. Siblings outside the boundary stay visible and keep their DOM nodes.
+
+### Preserve input values when constraints change
+
+Fig now sets the input type and constraints before applying form state on mount and update. A range input can receive a larger value and maximum together without clipping the value to the old maximum.
+
+### Reduce DOM renderer code
+
+Event listeners, metadata claims, and hydration bookkeeping use less code, which shrinks client bundles.
+
+If outside code removes a Fig-owned `<title>` or `<meta>` from the document head, the next update to one of its claims inserts it again.
+
+Custom renderers no longer need `isTargetWithinSuspenseBoundary`; it has been removed from `HostConfig`. Use `getEnclosingSuspenseBoundaryStart` to support event-driven hydration.
+
+### Smaller reconciler
+
+- Simplify how the reconciler tracks updates that arrive during a yielded render, reducing bundle size.
+- Fix a component inside a Suspense boundary briefly showing older state than the rest of the page, when an interrupted render had been about to show that boundary's fallback.
+- Check that a custom renderer implements the host methods a feature needs only in development, and name the missing method in the error. Production builds no longer run these checks.
+
+### Speed up View Transition commits
+
+Commits that animate many `ViewTransition` boundaries are several times faster, because every surface is measured before any transition name is written. The planner also uses less code.
+
+An element keeps its own `view-transition-name` and `view-transition-class` when a commit changes them and stops animating that element. Previously the old values were restored.
+
+### Preserve inline CSS and JavaScript during server rendering
+
+Keep operators such as `>` and `&&` intact in HTML script and style text, protect against premature closing tags, and recognize the escaped source during hydration.
+
+### Align SSR style serialization with DOM rendering
+
+Server rendering now ignores numeric and bigint style values and warns in development, just like the DOM renderer. Server rendering and hydration agree on CSS names for `cssFloat` and vendor-prefixed properties.
+
+### Fix out-of-sync state after a Suspense boundary falls back
+
+- Components inside a Suspense boundary no longer reveal one update behind the rest of the page. This happened when the boundary suspended before rendering them and another update of the same priority arrived during that render.
+
 ## @bgub/fig-dom@2.3.0
 
 ### Improve runtime performance and shrink TanStack adapter bundles
