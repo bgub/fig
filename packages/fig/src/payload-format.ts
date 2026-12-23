@@ -188,51 +188,27 @@ function createJsonPayloadDecoder(
   onRow: (row: PayloadRow) => void,
 ): PayloadRowDecoder {
   const decoder = new TextDecoder();
-  let buffer = "";
-  let searchStart = 0;
+  let partial = "";
 
-  function processBufferedLines(): void {
-    let lineStart = 0;
+  // Only text after the last newline is carried over, so a row split across
+  // many chunks is appended to rather than searched again.
+  function push(text: string): void {
+    const lines = text.split("\n");
+    lines[0] = partial + lines[0];
+    partial = lines.pop()!;
+    for (const line of lines) processLine(line);
+  }
 
-    for (;;) {
-      const newlineIndex = buffer.indexOf("\n", searchStart);
-      if (newlineIndex === -1) {
-        searchStart = buffer.length;
-        break;
-      }
-      processPayloadLine(buffer.slice(lineStart, newlineIndex), onRow);
-      lineStart = newlineIndex + 1;
-      searchStart = lineStart;
-    }
-
-    if (lineStart > 0) {
-      buffer = buffer.slice(lineStart);
-      searchStart -= lineStart;
-    }
+  function processLine(line: string): void {
+    if (line.length > 0) onRow(JSON.parse(line) as PayloadRow);
   }
 
   return {
-    decode(chunk) {
-      buffer += decoder.decode(chunk, { stream: true });
-      processBufferedLines();
-    },
+    decode: (chunk) => push(decoder.decode(chunk, { stream: true })),
     flush() {
-      buffer += decoder.decode();
-      if (buffer.length > 0) {
-        const line = buffer;
-        buffer = "";
-        searchStart = 0;
-        processPayloadLine(line, onRow);
-      }
+      push(`${decoder.decode()}\n`);
     },
   };
-}
-
-function processPayloadLine(
-  line: string,
-  onRow: (row: PayloadRow) => void,
-): void {
-  if (line.length > 0) onRow(JSON.parse(line) as PayloadRow);
 }
 
 /**

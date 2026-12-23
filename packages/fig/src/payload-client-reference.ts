@@ -58,101 +58,57 @@ export function createPayloadClientReferenceResolver(
   return resolver;
 }
 
-interface ElementDelivery {
-  assets?: readonly FigAssetResource[];
-  gate?: Promise<void>;
+export interface ElementDelivery {
+  assets: readonly FigAssetResource[];
+  gate: Promise<void> | undefined;
 }
 
 // Delivery belongs to the decoded element, not its stable component type. A
 // newer decode therefore cannot re-suspend an already-mounted island.
-const elementDelivery = new WeakMap<Props, ElementDelivery>();
+export const elementDelivery = new WeakMap<Props, ElementDelivery>();
 
-/** Owns client-reference identity and per-decode delivery state. */
-export class PayloadClientReferences {
-  private readonly entries: Map<string, ElementType<any>> | undefined;
-  private readonly rows = new Map<number, ElementDelivery>();
+export function resolveClientComponent(
+  resolve: ResolveClientReference | undefined,
+  reference: PayloadClientReference,
+  hasDelivery: boolean,
+): ElementType<any> {
+  const entries = resolve && resolverEntries.get(resolve);
+  const existing = entries?.get(reference.id);
+  if (existing !== undefined) return existing;
 
-  constructor(private readonly resolve?: ResolveClientReference) {
-    this.entries =
-      resolve === undefined ? undefined : resolverEntries.get(resolve);
+  let resolved: ReturnType<ResolveClientReference>;
+  try {
+    resolved = resolve?.(reference);
+  } catch (error) {
+    resolved = Promise.reject(error);
   }
 
-  register(
-    rowId: number,
-    reference: PayloadClientReference,
-    gate: Promise<void> | null,
-    assets: readonly FigAssetResource[] | null,
-  ): ElementType<any> {
-    const hasDelivery = gate !== null || assets !== null;
-    if (hasDelivery) {
-      const delivery: ElementDelivery = {};
-      if (gate !== null) delivery.gate = gate;
-      if (assets !== null) delivery.assets = assets;
-      this.rows.set(rowId, delivery);
-
-      if (gate !== null) {
-        void gate.then(() => {
-          delete delivery.gate;
-          if (delivery.assets === undefined) this.rows.delete(rowId);
-        });
-      }
-    }
-
-    return this.resolveComponent(reference, hasDelivery);
+  if (resolved === undefined) {
+    // Never cache a missing manifest entry: a later decode may resolve it.
+    return function PayloadUnresolvedClientComponent(): never {
+      throw new Error(
+        `Cannot render client reference "${reference.id}" because decodePayloadStream was not configured with a matching resolveClientReference.`,
+      );
+    };
   }
 
-  attach(rowId: number, props: Props): void {
-    const delivery = this.rows.get(rowId);
-    if (delivery !== undefined) elementDelivery.set(props, delivery);
+  // A direct synchronous component needs no wrapper when identity does not
+  // need resolver ownership and this decode has no delivery state.
+  if (entries === undefined && !isThenable(resolved) && !hasDelivery) {
+    return resolved as ElementType<any>;
   }
 
-  private resolveComponent(
-    reference: PayloadClientReference,
-    hasDelivery: boolean,
-  ): ElementType<any> {
-    const existing = this.entries?.get(reference.id);
-    if (existing !== undefined) return existing;
-
-    let resolved: ReturnType<ResolveClientReference>;
-    try {
-      resolved = this.resolve?.(reference);
-    } catch (error) {
-      resolved = Promise.reject(error);
-    }
-
-    if (resolved === undefined) {
-      // Never cache a missing manifest entry: a later decode may resolve it.
-      return function PayloadUnresolvedClientComponent(): never {
-        throw new Error(
-          `Cannot render client reference "${reference.id}" because decodePayloadStream was not configured with a matching resolveClientReference.`,
-        );
-      };
-    }
-
-    const asyncResolved = isThenable(resolved);
-    // A direct synchronous component needs no wrapper when identity does not
-    // need resolver ownership and this decode has no delivery state.
-    if (this.entries === undefined && !asyncResolved && !hasDelivery) {
-      return resolved as ElementType<any>;
-    }
-
-    const component = clientReferenceWrapper(
-      resolved,
-      asyncResolved,
-      reference.id,
-    );
-    this.entries?.set(reference.id, component);
-    return component;
-  }
+  const component = clientReferenceWrapper(resolved, reference.id);
+  entries?.set(reference.id, component);
+  return component;
 }
 
 function clientReferenceWrapper(
   resolved: ElementType<any> | PromiseLike<ElementType<any>>,
-  asyncResolved: boolean,
   referenceId: string,
 ): ElementType<any> {
   let render: (props: Props) => FigNode;
-  if (asyncResolved) {
+  if (isThenable(resolved)) {
     const pending = Promise.resolve(resolved as PromiseLike<ElementType<any>>);
     trackThenable(pending);
     let type: ElementType<any> | null = null;
@@ -179,9 +135,9 @@ function clientReferenceWrapper(
       gate: delivery?.gate,
       props,
     });
-    return delivery?.assets === undefined
-      ? content
-      : attachAssets(delivery.assets, content);
+    return delivery?.assets.length
+      ? attachAssets(delivery.assets, content)
+      : content;
   };
 }
 

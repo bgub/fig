@@ -1032,6 +1032,74 @@ describe("decodePayloadStream", () => {
     expect((renderNode(root) as FigElement).type).toBe("i");
   });
 
+  it("decodes rows split at any byte, including blank lines and an unterminated last row", async () => {
+    const text = [
+      JSON.stringify(model(1, "é😀")),
+      "",
+      JSON.stringify(model(0, ["$p", 1])),
+    ].join("\n");
+    const bytes = new TextEncoder().encode(text);
+
+    for (let size = 1; size <= bytes.length; size += 1) {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let start = 0; start < bytes.length; start += size)
+            controller.enqueue(bytes.slice(start, start + size));
+          controller.close();
+        },
+      });
+      await expect(decodePayloadStream(stream)).resolves.toBe("é😀");
+    }
+  });
+
+  it("throws when the stream is already locked", () => {
+    const stream = streamFromRows([model(0, "root")]);
+    stream.getReader();
+    expect(() => decodePayloadStream(stream)).toThrow(TypeError);
+  });
+
+  it("rejects a client row whose resolver aborts the decode", async () => {
+    const controller = new AbortController();
+    const completions: string[] = [];
+    const value = decodePayloadStream(
+      streamFromRows([{ id: 0, tag: "client", value: { id: "Island" } }]),
+      {
+        onStreamDone: ({ status }) => completions.push(status),
+        resolveClientReference() {
+          controller.abort();
+          return () => null;
+        },
+        signal: controller.signal,
+      },
+    );
+    await expect(value).rejects.toThrow("Payload decode aborted.");
+    expect(completions).toEqual(["aborted"]);
+  });
+
+  it("reports completion once when a hole observer aborts during teardown", async () => {
+    const controller = new AbortController();
+    const holes: unknown[] = [];
+    const completions: string[] = [];
+    await decodePayloadStream(
+      streamFromRows([
+        model(0, [
+          ["$l", 1],
+          ["$l", 2],
+        ]),
+      ]),
+      {
+        onHoleError: (error) => {
+          holes.push(error);
+          controller.abort();
+        },
+        onStreamDone: ({ status }) => completions.push(status),
+        signal: controller.signal,
+      },
+    );
+    await expect.poll(() => completions).toEqual(["aborted"]);
+    expect(holes).toHaveLength(1);
+  });
+
   it("swallows a rejecting async onStreamDone observer", async () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => {

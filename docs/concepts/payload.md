@@ -230,6 +230,7 @@ Each decode creates fresh element objects. Normal keys and reconciliation preser
 
 | Failure | Result |
 | --- | --- |
+| Stream already locked by another reader | `decodePayloadStream` throws synchronously. |
 | Transport or protocol failure before root | Decode promise rejects; `onStreamDone` reports failure. |
 | Root `error` row | Decode promise rejects with the digest-carrying error. |
 | Hole `error` row | That hole rejects into its nearest ErrorBoundary; the root remains published. |
