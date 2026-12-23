@@ -7,7 +7,6 @@ import {
   readPromise,
   Suspense,
   useBeforePaint,
-  useCallback,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -27,6 +26,7 @@ import { dataStoreFromContext } from "./data-context.ts";
 import {
   MatchContext,
   MatchesContext,
+  type MatchesPresenter,
   readRouterContext,
   RouterContext,
   useRouter,
@@ -83,36 +83,32 @@ export function RouterProvider<TRouter extends AnyRouter = RegisteredRouter>({
   }));
   const matches =
     rendered.router === router ? rendered.matches : router.stores.matches.get();
-  const committedMatches = useMemo<{ current: Array<AnyRouteMatch> | null }>(
-    () => ({ current: null }),
-    [router],
-  );
-  const renderMatches = useCallback(
-    (nextMatches: Array<AnyRouteMatch>) => {
-      setRendered((previous) =>
-        previous.router === router && previous.matches === nextMatches
-          ? previous
-          : { matches: nextMatches, router },
-      );
-    },
-    [router],
-  );
-  const retireMatches = useCallback(
-    (superseded: Array<AnyRouteMatch>) => {
-      setRendered((previous) => {
-        if (previous.router !== router || previous.matches !== superseded) {
-          return previous;
-        }
-        const committed = committedMatches.current;
-        if (committed === null || committed === superseded) return previous;
-        return { matches: committed, router };
-      });
-    },
-    [committedMatches, router],
-  );
+  const presenter = useMemo<MatchesPresenter>(() => {
+    const presenter: MatchesPresenter = {
+      committed: null,
+      render(matches) {
+        setRendered((previous) =>
+          previous.router === router && previous.matches === matches
+            ? previous
+            : { matches, router },
+        );
+      },
+      retire(superseded) {
+        setRendered((previous) => {
+          const { committed } = presenter;
+          return previous.router !== router ||
+            previous.matches !== superseded ||
+            committed === null ||
+            committed === superseded
+            ? previous
+            : { matches: committed, router };
+        });
+      },
+    };
+    return presenter;
+  }, [router]);
 
-  for (const key in options) {
-    if (!Object.hasOwn(options, key)) continue;
+  if (Object.keys(options).length > 0) {
     if ("context" in options) {
       options.context = {
         ...router.options.context,
@@ -120,22 +116,17 @@ export function RouterProvider<TRouter extends AnyRouter = RegisteredRouter>({
       };
     }
     router.update(options as never);
-    break;
   }
 
   const manifest = router.ssr?.manifest;
   const contextValue = useMemo(
-    () => ({ committedMatches, manifest, ownerDocument, router }),
-    [committedMatches, manifest, ownerDocument, router],
+    () => ({ manifest, ownerDocument, presenter, router }),
+    [presenter, manifest, ownerDocument, router],
   );
   const transitioner =
     (isServer ?? router.isServer)
       ? createElement(ServerTransitioner)
-      : createElement(Transitioner, {
-          committedMatches,
-          render: renderMatches,
-          retire: retireMatches,
-        });
+      : createElement(Transitioner, { presenter });
 
   return createElement(
     RouterContext,
@@ -150,16 +141,16 @@ const ServerTransitioner =
   (isServer ?? true) ? () => null : (undefined as never);
 
 export function Matches(): FigNode {
-  const { committedMatches, router } = readRouterContext();
+  const { presenter, router } = readRouterContext();
   const matches = readRenderedMatches(router);
   useBeforePaint(() => {
-    if (committedMatches !== undefined) committedMatches.current = matches;
+    if (presenter !== undefined) presenter.committed = matches;
     const acknowledgement = router._rendered;
     if (acknowledgement?.[0] === matches) {
       settleTransition(acknowledgement, true);
     }
     return undefined;
-  }, [committedMatches, matches, router]);
+  }, [presenter, matches, router]);
   const firstRouteId = matches[0]?.routeId;
   const content =
     firstRouteId === undefined

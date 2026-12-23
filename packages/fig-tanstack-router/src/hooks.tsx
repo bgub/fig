@@ -60,17 +60,24 @@ export type RouteMatchResult<
     : MakeRouteMatchUnion<TRouter>
   : TSelected;
 
+export interface MatchesPresenter {
+  /** The matches on screen, or null before the first commit. */
+  committed: Array<AnyRouteMatch> | null;
+  render: (matches: Array<AnyRouteMatch>) => void;
+  /** Goes back to the committed matches if `superseded` is still pending. */
+  retire: (superseded: Array<AnyRouteMatch>) => void;
+}
+
 interface RouterContextValue {
-  committedMatches?: { current: Array<AnyRouteMatch> | null };
   manifest?: Manifest;
   ownerDocument: Document | undefined;
+  presenter?: MatchesPresenter;
   router: AnyRouter;
 }
 
 export const RouterContext = createContext<RouterContextValue | null>(null);
 export const MatchesContext = createContext<Array<AnyRouteMatch> | null>(null);
 export const MatchContext = createContext<AnyRouteMatch | null>(null);
-const noSelection = Symbol("no selection");
 export function useRouter<
   TRouter extends AnyRouter = RegisteredRouter,
 >(): TRouter {
@@ -85,40 +92,44 @@ export function readRouterContext(): RouterContextValue {
   return value;
 }
 
-function applyStructuralSharing<TSelected>(
-  previous: { value: TSelected | typeof noSelection },
-  next: TSelected,
+// Applies `select`, keeping the parts of the previous result that did not
+// change when structural sharing is on.
+function selectValue<TValue, TSelected>(
+  previous: { value: unknown },
+  value: TValue,
+  select: ((value: TValue) => TSelected) | undefined,
   structuralSharing: boolean,
 ): TSelected {
-  if (structuralSharing && previous.value !== noSelection) {
-    next = replaceEqualDeep(previous.value, next);
-  }
-  previous.value = next;
-  return next;
+  const next = select === undefined ? value : select(value);
+  return (previous.value = structuralSharing
+    ? replaceEqualDeep(previous.value, next)
+    : next) as TSelected;
+}
+
+const createPreviousValue = (): { value: unknown } => ({ value: undefined });
+
+function sharesStructure(
+  router: AnyRouter,
+  options: { structuralSharing?: boolean } | undefined,
+): boolean {
+  return (
+    options?.structuralSharing ??
+    router.options.defaultStructuralSharing ??
+    false
+  );
 }
 
 function useStoreSelector<TValue, TSelected = TValue>(
   router: AnyRouter,
   options?: SelectRouteValue<TValue, TSelected>,
-): ((value: TValue) => TSelected) | undefined {
-  const previous = useMemo<{
-    value: TSelected | typeof noSelection;
-  }>(() => ({ value: noSelection }), []);
+): (value: TValue) => TSelected {
+  const previous = useMemo(createPreviousValue, []);
   const select = options?.select;
-  const structuralSharing =
-    options?.structuralSharing ??
-    router.options.defaultStructuralSharing ??
-    false;
-  const selector = useCallback(
-    (value: TValue) =>
-      applyStructuralSharing(
-        previous,
-        (select === undefined ? value : select(value)) as TSelected,
-        structuralSharing,
-      ),
+  const structuralSharing = sharesStructure(router, options);
+  return useCallback(
+    (value: TValue) => selectValue(previous, value, select, structuralSharing),
     [previous, select, structuralSharing],
   );
-  return select === undefined && !structuralSharing ? undefined : selector;
 }
 
 export function useRouterState<
@@ -217,29 +228,21 @@ export function useMatchValue<TValue>(
         ? renderedMatches.find((candidate) => candidate.routeId === from)
         : router.stores.getMatchStore(from).get();
   }
-  const previous = useMemo<{ value: unknown }>(
-    () => ({ value: noSelection }),
-    [],
-  );
+  const previous = useMemo(createPreviousValue, []);
   if (match === undefined) {
     if (shouldThrow) {
       throw new Error(
         `Could not find an active match for ${from ? `route ${JSON.stringify(from)}` : "the nearest route"}.`,
       );
     }
-    previous.value = noSelection;
+    previous.value = undefined;
     return undefined;
   }
-  const select = options?.select;
-  const structuralSharing =
-    options?.structuralSharing ??
-    router.options.defaultStructuralSharing ??
-    false;
-  const raw = (key === null ? match : match[key]) as TValue;
-  return applyStructuralSharing(
+  return selectValue(
     previous,
-    select === undefined ? raw : select(raw),
-    structuralSharing,
+    (key === null ? match : match[key]) as TValue,
+    options?.select,
+    sharesStructure(router, options),
   );
 }
 
@@ -414,10 +417,10 @@ export function useMatches<
 ): UseMatchesResult<TRouter, TSelected> {
   const router = useRouter<TRouter>();
   const matches = readContext(MatchesContext) ?? router.stores.matches.get();
-  const select = useStoreSelector(router, options);
-  return (
-    select === undefined ? matches : select(matches as never)
-  ) as UseMatchesResult<TRouter, TSelected>;
+  return useStoreSelector(
+    router,
+    options,
+  )(matches as never) as UseMatchesResult<TRouter, TSelected>;
 }
 
 export type UseMatchRouteOptions<

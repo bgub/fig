@@ -58,10 +58,11 @@ type ShouldBlockArgs<TRouter extends AnyRouter> = {
   next: BlockerLocationUnion<TRouter>;
 };
 
-type PendingBlockerEvaluation<TRouter extends AnyRouter> =
-  ShouldBlockArgs<TRouter> & {
-    resolve?: (shouldBlock: boolean) => void;
-  };
+type PendingBlockerEvaluation<TRouter extends AnyRouter> = {
+  args: ShouldBlockArgs<TRouter>;
+  // Set once the blocker asked for a decision.
+  resolve?: (shouldBlock: boolean) => void;
+};
 
 export type ShouldBlockFn<TRouter extends AnyRouter = RegisteredRouter> = (
   args: ShouldBlockArgs<TRouter>,
@@ -105,80 +106,59 @@ export function useBlocker<
     (signal) => {
       if (disabled) return undefined;
       const pendingEvaluations: Array<PendingBlockerEvaluation<TRouter>> = [];
-      const publishDecision = (
-        decision: PendingBlockerEvaluation<TRouter>,
-      ): void => {
-        setResolver({
-          action: decision.action,
-          current: decision.current,
-          next: decision.next,
-          proceed: () => settleDecision(decision, false),
-          reset: () => settleDecision(decision, true),
-          status: "blocked",
-        });
+      const publishDecision = (): void => {
+        const evaluation = pendingEvaluations[0];
+        setResolver(
+          evaluation?.resolve === undefined
+            ? idleBlockerResolver
+            : {
+                ...evaluation.args,
+                proceed: () => settle(evaluation, false),
+                reset: () => settle(evaluation, true),
+                status: "blocked",
+              },
+        );
       };
-      const publishNextDecision = (): void => {
-        const nextEvaluation = pendingEvaluations[0];
-        if (nextEvaluation?.resolve === undefined) {
-          setResolver(idleBlockerResolver);
-        } else {
-          publishDecision(nextEvaluation);
-        }
-      };
-      const discardEvaluation = (
+      const settle = (
         evaluation: PendingBlockerEvaluation<TRouter>,
+        blocked: boolean,
       ): void => {
         const index = pendingEvaluations.indexOf(evaluation);
         if (index === -1) return;
         pendingEvaluations.splice(index, 1);
-        if (index === 0) publishNextDecision();
-      };
-      const settleDecision = (
-        decision: PendingBlockerEvaluation<TRouter>,
-        shouldBlock: boolean,
-      ): void => {
-        const index = pendingEvaluations.indexOf(decision);
-        if (index === -1) return;
-        pendingEvaluations.splice(index, 1);
-        decision.resolve!(shouldBlock);
-        if (index === 0) publishNextDecision();
+        evaluation.resolve?.(blocked);
+        if (index === 0) publishDecision();
       };
       const unregister = registerNavigationBlocker(router, {
         enableBeforeUnload: shouldEnableBeforeUnload,
         blockerFn: async (args) => {
           if (signal.aborted) return false;
-          const current = blockerLocation(router, args.currentLocation);
-          const next = blockerLocation(router, args.nextLocation);
           const evaluation: PendingBlockerEvaluation<TRouter> = {
-            action: args.action,
-            current,
-            next,
+            args: {
+              action: args.action,
+              current: blockerLocation(router, args.currentLocation),
+              next: blockerLocation(router, args.nextLocation),
+            },
           };
           if (withResolver) pendingEvaluations.push(evaluation);
           let blocked: boolean;
           try {
-            blocked = await shouldBlock({
-              action: args.action,
-              current,
-              next,
-            });
+            blocked = await shouldBlock({ ...evaluation.args });
           } catch (error) {
-            if (withResolver) discardEvaluation(evaluation);
+            settle(evaluation, false);
             if (signal.aborted) return false;
             throw error;
           }
           if (signal.aborted) return false;
           if (!withResolver) return blocked;
           if (!blocked) {
-            discardEvaluation(evaluation);
+            settle(evaluation, false);
             return false;
           }
 
           return new Promise<boolean>((resolve) => {
             evaluation.resolve = resolve;
-            if (pendingEvaluations[0] === evaluation) {
-              publishDecision(evaluation);
-            }
+            if (pendingEvaluations[0] === evaluation) publishDecision();
           });
         },
       });

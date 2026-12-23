@@ -7,7 +7,6 @@ import {
   type FigNode,
 } from "@bgub/fig";
 import {
-  assetResourceDestination,
   assetResourceFromHostValues,
   preventAssetResourceHoist,
 } from "@bgub/fig/internal";
@@ -260,8 +259,11 @@ export function renderRouterHeadTags(
       nodes.push(createElement(DevStylesLink, { key: DEV_STYLES_ATTR, tag }));
       continue;
     }
-    const resource = resourceFromTag(tag);
-    if (resource === null || assetResourceDestination(resource) !== "head") {
+    // Route assets already left out every link and script Fig can load, so only
+    // metadata can still become a resource here.
+    const resource =
+      tag.tag === "title" || tag.tag === "meta" ? resourceFromTag(tag) : null;
+    if (resource === null) {
       nodes.push(renderPositionedRouterTag(tag, ownerDocument));
     } else {
       resources.push(resource);
@@ -365,24 +367,11 @@ function collectTag(
 }
 
 function resourceFromTag(tag: RouterManagedTag): FigAssetResource | null {
-  const attrs = tag.attrs;
+  const props = nativeAttributes(tag.attrs);
   return assetResourceFromHostValues(
     tag.tag,
-    attrs === undefined ? emptyAttr : (name) => readNativeAttr(attrs, name),
+    (name) => props[name],
     tag.children,
     true,
   );
-}
-
-function emptyAttr(): undefined {
-  return undefined;
-}
-
-function readNativeAttr(attrs: Record<string, unknown>, name: string): unknown {
-  const direct = attrs[name];
-  if (direct !== undefined) return direct;
-  for (const camel in htmlAttributeNames) {
-    if (htmlAttributeNames[camel] === name) return attrs[camel];
-  }
-  return undefined;
 }

@@ -70,8 +70,10 @@ type ResolvedLinkTarget = {
   toHref: string | undefined;
 };
 
+// Props the anchor never receives as authored: router options, and attributes
+// that Link computes itself.
 const linkOnlyProps = new Set(
-  "__proto__ _fromLocation activeOptions activeProps bind children disabled from hash hashScrollIntoView href ignoreBlocker inactiveProps mask mix params preload preloadDelay reloadDocument replace resetScroll search startTransition state to unsafeRelative viewTransition".split(
+  "__proto__ _fromLocation activeOptions activeProps aria-current aria-disabled bind children data-status data-transitioning disabled from hash hashScrollIntoView href ignoreBlocker inactiveProps mask mix params preload preloadDelay reloadDocument replace resetScroll search startTransition state target to unsafeRelative viewTransition".split(
     " ",
   ),
 );
@@ -171,8 +173,8 @@ function ClientLink<
   );
 
   const { anchorProps, stateBind, stateMix } = buildAnchorProps(props, target);
-  const { disabled } = props;
   const preload =
+    props.disabled ||
     props.reloadDocument ||
     target.external ||
     target.dangerous ||
@@ -181,14 +183,15 @@ function ClientLink<
       : (props.preload ?? router.options.defaultPreload);
   const preloadDelay =
     props.preloadDelay ?? router.options.defaultPreloadDelay ?? 0;
-  const intentPreload = preload === "intent";
-  const activeIntentPreload = intentPreload && !disabled;
   const renderedChildren =
     typeof props.children === "function"
       ? props.children({ isActive: target.isActive, isTransitioning })
       : props.children;
 
-  const preloadRoute = useStableEvent(() => {
+  // An intent timer can fire between a commit that changed the mode and the
+  // effect below that clears the timer.
+  const preloadRoute = useStableEvent((mode: typeof preload) => {
+    if (preload !== mode) return;
     void router
       .preloadRoute<TFrom, TTo, TMaskFrom, TMaskTo>(props)
       .catch((error: unknown) => {
@@ -196,21 +199,17 @@ function ClientLink<
       });
   });
 
-  useBeforePaint(() => {
-    if (disabled || !intentPreload) cancelPendingPreload(lifecycle);
-    return undefined;
-  }, [disabled, intentPreload, lifecycle]);
-
   useReactive(() => {
-    if (!disabled && preload === "render") preloadRoute();
-  }, [disabled, preload, preloadRoute, router, target.toHref]);
+    if (preload !== "intent") cancelPendingPreload(lifecycle);
+    if (preload === "render") preloadRoute("render");
+  }, [lifecycle, preload, preloadRoute, router, target.toHref]);
 
   const viewportBind = useCallback(
     (element: HTMLAnchorElement, signal: AbortSignal): undefined => {
       const observer = new IntersectionObserver((entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
           observer.disconnect();
-          preloadRoute();
+          preloadRoute("viewport");
         }
       });
       observer.observe(element);
@@ -229,7 +228,7 @@ function ClientLink<
         ? event.currentTarget.getAttribute("target")
         : null);
     if (
-      disabled ||
+      props.disabled ||
       target.dangerous ||
       target.external ||
       props.reloadDocument ||
@@ -251,7 +250,7 @@ function ClientLink<
     setIsTransitioning(true);
     let navigationAttempt: ReturnType<typeof runNavigationAttempt> | undefined;
     const unsubscribe = router.subscribe("onResolved", () => {
-      if (navigationAttempt?.isBlockerPending() !== true) cancelNavigation();
+      if (!navigationAttempt?.blockersPending) cancelNavigation();
     });
     const cancelNavigation = () => {
       unsubscribe();
@@ -267,13 +266,14 @@ function ClientLink<
 
   const clickMixin = useMemo(() => on("click", handleClick), [handleClick]);
   const intentMixins = useMemo(() => {
-    if (!activeIntentPreload) return undefined;
+    if (preload !== "intent") return undefined;
+    const preloadNow = () => preloadRoute("intent");
     const begin = () => {
-      if (preloadDelay === 0) preloadRoute();
+      if (preloadDelay === 0) preloadNow();
       else if (lifecycle.preloadTimeout === undefined) {
         lifecycle.preloadTimeout = setTimeout(() => {
           lifecycle.preloadTimeout = undefined;
-          preloadRoute();
+          preloadNow();
         }, preloadDelay);
       }
     };
@@ -283,11 +283,10 @@ function ClientLink<
       on("mouseleave", cancel),
       on("focus", begin),
       on("blur", cancel),
-      on("touchstart", preloadRoute),
+      on("touchstart", preloadNow),
     ];
-  }, [activeIntentPreload, lifecycle, preloadDelay, preloadRoute]);
-  const activeViewportBind =
-    !disabled && preload === "viewport" ? viewportBind : false;
+  }, [preload, lifecycle, preloadDelay, preloadRoute]);
+  const activeViewportBind = preload === "viewport" && viewportBind;
 
   if (isTransitioning) anchorProps["data-transitioning"] = "transitioning";
   if (activeViewportBind || props.bind || stateBind) {
@@ -385,81 +384,54 @@ function buildAnchorProps<
   props: LinkProps<TFrom, TTo, TMaskFrom, TMaskTo>,
   target: ResolvedLinkTarget,
 ) {
-  const anchorRecord: Record<string, unknown> = {};
-  const sourceProps = props as unknown as Record<string, unknown>;
-  for (const key in sourceProps) {
-    if (!linkOnlyProps.has(key) && Object.hasOwn(sourceProps, key)) {
-      anchorRecord[key] = sourceProps[key];
-    }
-  }
-  const anchorProps = anchorRecord as unknown as AnchorProps;
-
-  const selectedStateProps = target.isActive
-    ? props.activeProps
-    : props.inactiveProps;
+  const { disabled, activeProps, inactiveProps } = props;
+  const selectedStateProps = target.isActive ? activeProps : inactiveProps;
   const stateProps =
     typeof selectedStateProps === "function"
       ? selectedStateProps()
       : selectedStateProps;
-
-  let stateBind: LinkStateProps["bind"];
-  let stateMix: LinkStateProps["mix"];
-  if (stateProps !== undefined) {
-    const {
-      bind: nextBind,
-      class: nextClass,
-      mix: nextMix,
-      style: nextStyle,
-      ...restState
-    } = stateProps;
-    stateBind = nextBind;
-    stateMix = nextMix;
-    Object.assign(anchorProps, restState);
-    if (nextClass != null) {
-      anchorProps.class =
-        typeof anchorProps.class === "string" && typeof nextClass === "string"
-          ? `${anchorProps.class} ${nextClass}`
-          : nextClass;
-    }
-    if (nextStyle != null) {
-      anchorProps.style =
-        typeof anchorProps.style === "object" &&
-        anchorProps.style !== null &&
-        typeof nextStyle === "object" &&
-        nextStyle !== null
-          ? { ...anchorProps.style, ...nextStyle }
-          : nextStyle;
-    }
-  }
+  const anchorProps: AnchorProps = {};
+  copyAnchorProps(anchorProps, props);
+  if (stateProps !== undefined) copyAnchorProps(anchorProps, stateProps);
 
   if (target.isActive) {
     anchorProps["aria-current"] = "page";
     anchorProps["data-status"] = "active";
-  } else {
-    if ("aria-current" in anchorProps) anchorProps["aria-current"] = undefined;
-    if ("data-status" in anchorProps) anchorProps["data-status"] = undefined;
   }
-  if ("data-transitioning" in anchorProps) {
-    anchorProps["data-transitioning"] = undefined;
-  }
-  if (props.disabled) {
+  if (disabled) {
     anchorProps["aria-disabled"] = true;
     anchorProps.role = "link";
-  } else if ("aria-disabled" in anchorProps) {
-    anchorProps["aria-disabled"] = undefined;
   }
   if (!target.dangerous && target.href !== undefined) {
     anchorProps.href = target.href;
-  } else if ("href" in anchorProps) {
-    anchorProps.href = undefined;
   }
-  if (props.target !== undefined) {
-    anchorProps.target = props.target;
-  } else if ("target" in anchorProps) {
-    anchorProps.target = undefined;
-  }
+  if (props.target !== undefined) anchorProps.target = props.target;
 
-  return { anchorProps, stateBind, stateMix };
+  return {
+    anchorProps,
+    stateBind: stateProps?.bind,
+    stateMix: stateProps?.mix,
+  };
+}
+
+// Later sources win, except that `class` strings and `style` objects combine.
+function copyAnchorProps(anchorProps: object, source: object): void {
+  const to = anchorProps as Record<string, unknown>;
+  const from = source as Record<string, unknown>;
+  for (const key in from) {
+    if (linkOnlyProps.has(key) || !Object.hasOwn(from, key)) continue;
+    const previous = to[key];
+    let value = from[key];
+    if (key === "class" || key === "style") {
+      if (value == null) continue;
+      if (typeof previous === "string" && typeof value === "string") {
+        value = `${previous} ${value}`;
+      } else if (typeof previous === "object" && typeof value === "object") {
+        value = { ...previous, ...value };
+      }
+    }
+    to[key] = value;
+  }
 }
 
 function cancelPendingPreload(lifecycle: ClientLinkLifecycle): void {

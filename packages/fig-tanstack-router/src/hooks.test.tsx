@@ -84,6 +84,39 @@ describe("router hooks", () => {
     expect(stableValues.at(-1)).toBe(stableBeforeUpdate);
   });
 
+  it("keeps an explicit structural sharing choice when the default changes", async () => {
+    const values: object[] = [];
+    const select = (state: { status: string }) => ({
+      stable: { label: "stable" },
+      status: state.status,
+    });
+    let structuralSharing: false | undefined;
+    const rootRoute = createRootRoute({
+      component: () => {
+        const selected = useRouterState({ select, structuralSharing });
+        values.push(selected.stable);
+        return createElement("span", null, selected.status);
+      },
+    });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute,
+    });
+    const root = createRoot(document.createElement("div"));
+    mountedRoots.push(root);
+
+    await router.load();
+    await act(() => root.render(createElement(RouterProvider, { router })));
+    structuralSharing = false;
+    router.update({ defaultStructuralSharing: true } as never);
+    await act(() => router.stores.status.set("pending"));
+    const before = values.at(-1);
+    await act(() => router.stores.status.set("idle"));
+
+    expect(values.at(-1)).toEqual(before);
+    expect(values.at(-1)).not.toBe(before);
+  });
+
   it("selects locations and optionally reads inactive matches", async () => {
     const rootRoute = createRootRoute({
       component: () => {
