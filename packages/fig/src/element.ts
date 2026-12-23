@@ -198,34 +198,33 @@ export const FigSuspenseSymbol = Symbol.for("fig.suspense");
 /** The Fig view transition symbol. */
 export const FigViewTransitionSymbol = Symbol.for("fig.view-transition");
 
+// Renderers give built-ins their behavior by brand; called directly, one only
+// returns its children.
+function createBuiltin(brand: symbol) {
+  return Object.assign((props: { children?: FigNode }) => props.children, {
+    $$typeof: brand,
+  });
+}
+
 /** The assets. */
-export const Assets: FigAssets = Object.assign(
-  (props: Props & { children?: FigNode }) => props.children,
-  { $$typeof: FigAssetsSymbol },
-);
+export const Assets: FigAssets = /* @__PURE__ */ createBuiltin(FigAssetsSymbol);
 
 /** The error boundary. */
-export const ErrorBoundary: FigErrorBoundary = Object.assign(
-  (props: ErrorBoundaryProps) => props.children,
-  { $$typeof: FigErrorBoundarySymbol },
+export const ErrorBoundary: FigErrorBoundary = /* @__PURE__ */ createBuiltin(
+  FigErrorBoundarySymbol,
 );
 
 /** The suspense. */
-export const Suspense: FigSuspense = Object.assign(
-  (props: SuspenseProps) => props.children,
-  { $$typeof: FigSuspenseSymbol },
-);
+export const Suspense: FigSuspense =
+  /* @__PURE__ */ createBuiltin(FigSuspenseSymbol);
 
 /** The activity. */
-export const Activity: FigActivity = Object.assign(
-  (props: ActivityProps) => props.children,
-  { $$typeof: FigActivitySymbol },
-);
+export const Activity: FigActivity =
+  /* @__PURE__ */ createBuiltin(FigActivitySymbol);
 
 /** The view transition. */
-export const ViewTransition: FigViewTransition = Object.assign(
-  (props: ViewTransitionProps) => props.children,
-  { $$typeof: FigViewTransitionSymbol },
+export const ViewTransition: FigViewTransition = /* @__PURE__ */ createBuiltin(
+  FigViewTransitionSymbol,
 );
 
 /** Creates element. */

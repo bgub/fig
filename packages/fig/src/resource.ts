@@ -231,24 +231,23 @@ export function meta(options: MetaResourceOptions): MetaResource {
   return { ...options, kind: "meta" };
 }
 
+const resourceKinds: readonly FigAssetResource["kind"][] = [
+  "stylesheet",
+  "preload",
+  "modulepreload",
+  "script",
+  "preconnect",
+  "title",
+  "meta",
+];
+
 /** Checks whether Fig asset resource. */
 export function isFigAssetResource(value: unknown): value is FigAssetResource {
   if (typeof value !== "object" || value === null || !("kind" in value)) {
     return false;
   }
 
-  switch (value.kind) {
-    case "stylesheet":
-    case "preload":
-    case "modulepreload":
-    case "script":
-    case "preconnect":
-    case "title":
-    case "meta":
-      return true;
-    default:
-      return false;
-  }
+  return resourceKinds.includes(value.kind as FigAssetResource["kind"]);
 }
 
 /** Client reference assets. */
@@ -268,6 +267,14 @@ export function clientReferenceAssets(
   return Array.isArray(list) ? list : [];
 }
 
+// The attributes that can identify a <meta>. A valid one has exactly one.
+const metaIdentityNames = [
+  "charset",
+  "name",
+  "property",
+  "http-equiv",
+] as const;
+
 /** Asset resource key. */
 export function assetResourceKey(resource: FigAssetResource): string {
   // A document carries a single <title>; collapse every title to one key even
@@ -277,26 +284,18 @@ export function assetResourceKey(resource: FigAssetResource): string {
 
   if (resource.key !== undefined) return `${resource.kind}:${resource.key}`;
 
-  switch (resource.kind) {
-    case "stylesheet":
-      return `stylesheet:${resource.href}`;
-    case "preload": {
-      const imagesrcset = resource.imagesrcset || undefined;
-      return `preload:${resource.as}:${
-        imagesrcset === undefined
-          ? (resource.href ?? "")
-          : `${imagesrcset}\n${resource.imagesizes ?? ""}`
-      }`;
-    }
-    case "modulepreload":
-      return `modulepreload:${resource.href}`;
-    case "script":
-      return `script:${resource.src}`;
-    case "preconnect":
-      return `preconnect:${resource.href}`;
-    case "meta":
-      return metaResourceKey(resource);
+  if (resource.kind === "meta") {
+    const name = metaIdentityNames.find((name) => resource[name] !== undefined);
+    return `meta:${name}:${resource[name!]}`;
   }
+  if (resource.kind === "preload") {
+    return `preload:${resource.as}:${
+      resource.imagesrcset
+        ? `${resource.imagesrcset}\n${resource.imagesizes ?? ""}`
+        : (resource.href ?? "")
+    }`;
+  }
+  return `${resource.kind}:${resource.kind === "script" ? resource.src : resource.href}`;
 }
 
 /** Asset resource destination. */
@@ -345,6 +344,8 @@ export function assetResourceFromHostAttributes(
   return assetResourceFromHostValues(type, getAttribute, undefined, false);
 }
 
+const resourceKeyAttribute = "data-fig-resource-key";
+
 /** Describes asset resource host props. */
 export type AssetResourceHostProps = Record<string, string | true>;
 
@@ -360,86 +361,39 @@ export function assetResourceHostProps(
 ): AssetResourceHostProps {
   if (resource.kind === "title" || resource.kind === "meta") return props;
 
-  switch (resource.kind) {
-    case "stylesheet":
-      props.rel = "stylesheet";
-      props.href = resource.href;
-      if (resource.key !== undefined) {
-        props["data-fig-resource-key"] = resource.key;
-      }
-      if (resource.precedence !== undefined) {
-        props["data-precedence"] = resource.precedence;
-      }
-      if (resource.media !== undefined) props.media = resource.media;
-      if (resource.crossorigin !== undefined) {
-        props.crossorigin = resource.crossorigin;
-      }
-      break;
-    case "preload": {
-      const imagesrcset = resource.imagesrcset || undefined;
-      props.rel = "preload";
-      if (imagesrcset === undefined && resource.href !== undefined) {
-        props.href = resource.href;
-      }
-      props.as = resource.as;
-      if (resource.key !== undefined) {
-        props["data-fig-resource-key"] = resource.key;
-      }
-      if (resource.type !== undefined) props.type = resource.type;
-      if (resource.crossorigin !== undefined) {
-        props.crossorigin = resource.crossorigin;
-      }
-      if (resource.fetchpriority !== undefined) {
-        props.fetchpriority = resource.fetchpriority;
-      }
-      if (imagesrcset !== undefined) props.imagesrcset = imagesrcset;
-      if (resource.imagesizes !== undefined) {
-        props.imagesizes = resource.imagesizes;
-      }
-      if (resource.referrerpolicy !== undefined) {
-        props.referrerpolicy = resource.referrerpolicy;
-      }
-      break;
-    }
-    case "modulepreload":
-      props.rel = "modulepreload";
-      props.href = resource.href;
-      if (resource.key !== undefined) {
-        props["data-fig-resource-key"] = resource.key;
-      }
-      if (resource.crossorigin !== undefined) {
-        props.crossorigin = resource.crossorigin;
-      }
-      if (resource.fetchpriority !== undefined) {
-        props.fetchpriority = resource.fetchpriority;
-      }
-      break;
-    case "preconnect":
-      props.rel = "preconnect";
-      props.href = resource.href;
-      if (resource.key !== undefined) {
-        props["data-fig-resource-key"] = resource.key;
-      }
-      if (resource.crossorigin !== undefined) {
-        props.crossorigin = resource.crossorigin;
-      }
-      break;
-    case "script":
-      props.src = resource.src;
-      if (resource.module === true) props.type = "module";
-      if (resource.key !== undefined) {
-        props["data-fig-resource-key"] = resource.key;
-      }
-      // Hoisted scripts default to async, but an explicit defer opts into
-      // ordered execution and must not be overridden (async wins over defer in
-      // browsers).
-      if (resource.async ?? resource.defer !== true) props.async = true;
-      if (resource.defer === true) props.defer = true;
-      if (resource.crossorigin !== undefined) {
-        props.crossorigin = resource.crossorigin;
-      }
-      break;
+  const set = (name: string, value: string | undefined): void => {
+    if (value !== undefined) props[name] = value;
+  };
+  if (resource.kind === "script") {
+    props.src = resource.src;
+    if (resource.module === true) props.type = "module";
+    set(resourceKeyAttribute, resource.key);
+    // Hoisted scripts default to async, but an explicit defer opts into
+    // ordered execution and must not be overridden (async wins over defer in
+    // browsers).
+    if (resource.async ?? resource.defer !== true) props.async = true;
+    if (resource.defer === true) props.defer = true;
+    set("crossorigin", resource.crossorigin);
+    return props;
   }
+
+  // Each kind declares only some of these, so the rest are undefined.
+  const link: Partial<
+    Omit<StylesheetResource, "kind"> & Omit<PreloadResource, "kind">
+  > = resource;
+  const imagesrcset = link.imagesrcset || undefined;
+  props.rel = resource.kind;
+  if (imagesrcset === undefined) set("href", link.href);
+  set("as", link.as);
+  set(resourceKeyAttribute, link.key);
+  set("data-precedence", link.precedence);
+  set("media", link.media);
+  set("type", link.type);
+  set("crossorigin", link.crossorigin);
+  set("fetchpriority", link.fetchpriority);
+  set("imagesrcset", imagesrcset);
+  set("imagesizes", link.imagesizes);
+  set("referrerpolicy", link.referrerpolicy);
   return props;
 }
 
@@ -485,35 +439,25 @@ export function assetResourceFromHostValues(
   }
 
   if (resource === null) return null;
-  const key = readProp(prop, "data-fig-resource-key");
+  const key = readProp(prop, resourceKeyAttribute);
   return key === undefined ? resource : { ...resource, key };
 }
 
 function metaResourceFromHost(
   prop: (name: string) => unknown,
 ): MetaResource | null {
-  const charset = readProp(prop, "charset");
-  const httpEquiv = readProp(prop, "http-equiv");
-  const name = readProp(prop, "name");
-  const property = readProp(prop, "property");
-  if (
-    Number(charset !== undefined) +
-      Number(httpEquiv !== undefined) +
-      Number(name !== undefined) +
-      Number(property !== undefined) !==
-    1
-  ) {
-    return null;
-  }
-  if (charset !== undefined) return { charset, kind: "meta" };
+  const names = metaIdentityNames.filter(
+    (name) => readProp(prop, name) !== undefined,
+  );
+  if (names.length !== 1) return null;
+  const [name] = names;
+  const identity = { kind: "meta", [name]: readProp(prop, name) };
+  if (name === "charset") return identity as unknown as MetaResource;
 
   const content = readProp(prop, "content");
-  if (content === undefined) return null;
-  if (httpEquiv !== undefined) {
-    return { content, "http-equiv": httpEquiv, kind: "meta" };
-  }
-  if (name !== undefined) return { content, kind: "meta", name };
-  return { content, kind: "meta", property: property! };
+  return content === undefined
+    ? null
+    : ({ ...identity, content } as unknown as MetaResource);
 }
 
 function hasBooleanAttribute(value: unknown): boolean {
@@ -539,12 +483,11 @@ function linkResourceFromHost(
     return {
       as,
       crossorigin: readCrossorigin(prop),
-      fetchpriority: fetchpriorityProp(readProp(prop, "fetchpriority")),
+      fetchpriority: readFetchpriority(prop),
       href,
-      imagesizes:
-        imagesrcset === undefined ? undefined : readProp(prop, "imagesizes"),
+      imagesizes: imagesrcset && readProp(prop, "imagesizes"),
       imagesrcset,
-      kind: "preload",
+      kind: rel,
       referrerpolicy: readProp(prop, "referrerpolicy"),
       type: readProp(prop, "type"),
     };
@@ -552,81 +495,64 @@ function linkResourceFromHost(
 
   if (href === undefined) return null;
 
-  if (rel === "stylesheet") {
-    return {
-      blocking: prop("blocking") === "none" ? "none" : undefined,
-      crossorigin: readCrossorigin(prop),
-      href,
-      kind: "stylesheet",
-      media: readProp(prop, "media"),
-      // Hoisted elements serialize the canonical data-precedence attribute;
-      // host-rendered <link precedence> keeps the author-facing prop name.
-      precedence: readProp(prop, "precedence", "data-precedence"),
-    };
+  switch (rel) {
+    case "stylesheet":
+      return {
+        blocking: prop("blocking") === "none" ? "none" : undefined,
+        crossorigin: readCrossorigin(prop),
+        href,
+        kind: rel,
+        media: readProp(prop, "media"),
+        // Hoisted elements serialize the canonical data-precedence attribute;
+        // host-rendered <link precedence> keeps the author-facing prop name.
+        precedence:
+          readProp(prop, "precedence") ?? readProp(prop, "data-precedence"),
+      };
+    case "modulepreload":
+      return {
+        crossorigin: readCrossorigin(prop),
+        fetchpriority: readFetchpriority(prop),
+        href,
+        kind: rel,
+      };
+    case "preconnect":
+      return { crossorigin: readCrossorigin(prop), href, kind: rel };
+    default:
+      return null;
   }
-
-  if (rel === "modulepreload") {
-    return {
-      crossorigin: readCrossorigin(prop),
-      fetchpriority: fetchpriorityProp(readProp(prop, "fetchpriority")),
-      href,
-      kind: "modulepreload",
-    };
-  }
-
-  if (rel === "preconnect") {
-    return {
-      crossorigin: readCrossorigin(prop),
-      href,
-      kind: "preconnect",
-    };
-  }
-
-  return null;
 }
 
 function readProp(
   prop: (name: string) => unknown,
-  ...names: string[]
+  name: string,
 ): string | undefined {
-  for (const name of names) {
-    const value = stringProp(prop(name));
-    if (value !== undefined) return value;
-  }
-
-  return undefined;
-}
-
-function stringProp(value: unknown): string | undefined {
-  if (value === undefined || value === null || value === false)
-    return undefined;
+  const value = prop(name);
+  if (!hasBooleanAttribute(value)) return undefined;
   if (
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "bigint" ||
-    value === true
+    typeof value === "object" ||
+    typeof value === "function" ||
+    typeof value === "symbol"
   ) {
-    return String(value);
+    throw new Error(
+      "Resource host props must be serializable during server render.",
+    );
   }
-
-  throw new Error(
-    "Resource host props must be serializable during server render.",
-  );
+  return String(value as string | number | bigint | true);
 }
 
 function readCrossorigin(
   prop: (name: string) => unknown,
 ): CrossOrigin | undefined {
-  return crossoriginProp(readProp(prop, "crossorigin"));
-}
-
-function crossoriginProp(value: unknown): CrossOrigin | undefined {
+  const value = readProp(prop, "crossorigin");
   return value === "anonymous" || value === "use-credentials" || value === ""
     ? value
     : undefined;
 }
 
-function fetchpriorityProp(value: unknown): FetchPriority | undefined {
+function readFetchpriority(
+  prop: (name: string) => unknown,
+): FetchPriority | undefined {
+  const value = readProp(prop, "fetchpriority");
   return value === "high" || value === "low" || value === "auto"
     ? value
     : undefined;
@@ -641,12 +567,4 @@ function textResourceValue(node: FigNode): string {
   if (isThenable(node)) return textResourceValue(readThenable(node));
 
   throw new Error("<title> can only contain text during server render.");
-}
-
-function metaResourceKey(resource: MetaResource): string {
-  if (resource.charset !== undefined) return `meta:charset:${resource.charset}`;
-  if (resource.name !== undefined) return `meta:name:${resource.name}`;
-  if (resource.property !== undefined)
-    return `meta:property:${resource.property}`;
-  return `meta:http-equiv:${resource["http-equiv"]}`;
 }
