@@ -33,6 +33,7 @@ import {
   enclosingSuspenseBoundaryStart,
   refreshSuspenseVisibility,
   removeNode,
+  rangeContains,
   removeSuspenseBoundaryRange,
   restoreServerDisplay,
   serverText,
@@ -142,12 +143,12 @@ export function attachHydration(): void {
     },
     getSuspenseBoundary: suspenseBoundaryFor,
     getEnclosingSuspenseBoundaryStart: enclosingSuspenseBoundaryStart,
-    // Only a boundary around the whole document sits directly in it.
     shouldRecoverSuspenseMismatchAtRoot: (
       container: Container,
       boundary: Parameters<typeof removeSuspenseBoundaryRange>[0],
     ) =>
-      isDocumentContainer(container) && boundary.start.parentNode === container,
+      isDocumentContainer(container) &&
+      rangeContains(boundary, container.documentElement),
     registerSuspenseBoundaryRetry: (
       boundary: Parameters<typeof removeSuspenseBoundaryRange>[0],
       retry: () => void,

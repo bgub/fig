@@ -174,6 +174,17 @@ export function refreshSuspenseVisibility(
     setDehydratedSuspenseVisibility(boundary, true);
 }
 
+/** Whether a direct child of the boundary's parent sits between its markers. */
+export function rangeContains(
+  { start, end }: DehydratedSuspenseBoundary<Element, TextLike>,
+  child: Node,
+): boolean {
+  let node: Node | null = start;
+  while (node !== null && node !== end && node !== child)
+    node = node.nextSibling;
+  return node === child;
+}
+
 export function removeSuspenseBoundaryRange(
   boundary: DehydratedSuspenseBoundary<Element, TextLike>,
 ): void {

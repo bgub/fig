@@ -209,6 +209,47 @@ describe("document hydration", () => {
     expect(serverDocument.querySelector("main")?.textContent).toBe("Client");
   });
 
+  it.each(["before", "after"])(
+    "recovers a mismatch in a boundary %s the html element without clearing the document",
+    async (position) => {
+      const serverDocument = document.implementation.createHTMLDocument("");
+      const html = serverDocument.documentElement;
+      const before = position === "before" ? html : null;
+      for (const data of ["fig:suspense:completed", "/fig:suspense"])
+        serverDocument.insertBefore(serverDocument.createComment(data), before);
+      serverDocument.body.innerHTML = "<main>Ready</main>";
+      const serverMain = serverDocument.querySelector("main");
+      const recoveries: unknown[] = [];
+      // The server markup has no nested boundary, so this one mismatches.
+      const sibling = createElement(
+        Suspense,
+        { key: "sibling", fallback: null },
+        createElement(Suspense, { fallback: null }, null),
+      );
+      const page = createElement(
+        "html",
+        { key: "page" },
+        createElement("head"),
+        createElement("body", null, createElement("main", null, "Ready")),
+      );
+
+      flushSync(() =>
+        hydrateRoot(
+          serverDocument,
+          position === "before" ? [sibling, page] : [page, sibling],
+          {
+            onRecoverableError: (_error, info) =>
+              recoveries.push(info.recovery),
+          },
+        ),
+      );
+      await waitForHostTurns();
+
+      expect(recoveries).toEqual(["suspense"]);
+      expect(serverDocument.querySelector("main")).toBe(serverMain);
+    },
+  );
+
   it("retains document assets through root hydration recovery and updates", () => {
     const previousDocument = globalThis.document;
     const serverDocument = document.implementation.createHTMLDocument("");

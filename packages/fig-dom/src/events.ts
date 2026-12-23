@@ -152,12 +152,12 @@ export function updateEvents(
   element: Element,
   descriptors: readonly NativeEventDescriptor[],
 ): void {
-  const previous = eventSlots.get(element);
   if (descriptors.length === 0) {
     detachElementEvents(element);
     return;
   }
 
+  const previous = eventSlots.get(element);
   const next = new Map<string, EventSlot>();
   let root: Container | null | undefined;
 
