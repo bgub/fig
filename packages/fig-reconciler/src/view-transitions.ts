@@ -243,11 +243,13 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
       insideBoundary: boolean,
       layoutChanged: boolean,
     ): void {
-      for (let cursor = node; cursor !== null; cursor = cursor.sibling) {
-        if ((cursor.flags & PlacementFlag) !== 0 && cursor.alternate !== null) {
-          layoutChanged = true;
-          break;
-        }
+      for (
+        let cursor = node;
+        !layoutChanged && cursor !== null;
+        cursor = cursor.sibling
+      ) {
+        layoutChanged =
+          (cursor.flags & PlacementFlag) !== 0 && cursor.alternate !== null;
       }
 
       for (let cursor = node; cursor !== null; cursor = cursor.sibling) {
@@ -286,7 +288,11 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
           }
           if (exitsByName.size > 0) {
             walkFiberForest(cursor.child, (nested) => {
-              if (nested.tag === PortalTag || isStablyHiddenBoundary(nested)) {
+              if (
+                exitsByName.size === 0 ||
+                nested.tag === PortalTag ||
+                isStablyHiddenBoundary(nested)
+              ) {
                 return false;
               }
               if (nested.tag === ViewTransitionTag) pairWithExit(nested);
@@ -597,7 +603,8 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
 
           if (offscreen || (!surface.mustAnimate && !moved)) {
             surface.skipped = true;
-            restoreSurface(surface);
+            // This runs after the mutation, so the host has committed.
+            host.restore(surface.instance, surface.fiber.committedProps!);
             oldSurface!.skipped = true;
             result.canceledNames.push(surface.name);
             continue;
@@ -625,23 +632,23 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
     return result;
   }
 
-  // The author's styles are whatever the last commit published. A stale capture
-  // never publishes, so its surfaces still resolve to the previous props.
-  function restoreSurface({
-    fiber,
-    instance,
-  }: ViewTransitionSurface<Instance>): void {
-    host.restore(instance, fiber.committedProps ?? fiber.props);
-  }
-
+  // The author's styles are whatever the last commit published. A host that
+  // never committed (a stale capture's new side) has none, and may share a
+  // persistent instance with a surface that did.
   function restoreViewTransitionSurfaces(
     plan: ViewTransitionPlan<Instance>,
   ): void {
-    const byInstance = new Map<Instance, ViewTransitionSurface<Instance>>();
-    for (const surface of [...plan.oldSurfaces, ...plan.newSurfaces]) {
-      byInstance.set(surface.instance, surface);
+    const propsByInstance = new Map<Instance, Props>();
+    for (const surfaces of [plan.oldSurfaces, plan.newSurfaces]) {
+      for (const { fiber, instance } of surfaces) {
+        if (fiber.committedProps !== null) {
+          propsByInstance.set(instance, fiber.committedProps);
+        }
+      }
     }
-    for (const surface of byInstance.values()) restoreSurface(surface);
+    for (const [instance, props] of propsByInstance) {
+      host.restore(instance, props);
+    }
   }
 
   function dispatchViewTransitionCallbacks(
@@ -651,19 +658,23 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
     const groups = new Map<PlannerFiber, ViewTransitionSurface<Instance>[]>();
     // New surfaces own enter, update, and share callbacks. Exit has no new
     // side, so its committed boundary owns the callback instead.
-    for (const surface of [
-      ...plan.newSurfaces,
-      ...plan.oldSurfaces.filter(isExit),
-    ]) {
-      if (surface.skipped) continue;
-      const group = groups.get(surface.boundary);
-      if (group === undefined) groups.set(surface.boundary, [surface]);
-      else group.push(surface);
+    for (const surfaces of [plan.newSurfaces, plan.oldSurfaces]) {
+      for (const surface of surfaces) {
+        const { boundary, skipped } = surface;
+        if (
+          skipped ||
+          (surfaces === plan.oldSurfaces && !isExit(surface)) ||
+          (boundary.props as ViewTransitionProps).onTransition === undefined
+        ) {
+          continue;
+        }
+        const group = groups.get(boundary);
+        if (group === undefined) groups.set(boundary, [surface]);
+        else group.push(surface);
+      }
     }
 
     for (const [boundary, group] of groups) {
-      const callback = (boundary.props as ViewTransitionProps).onTransition;
-      if (callback === undefined) continue;
       const surfaces = group.map((surface) => {
         const { instance, name, peer } = surface;
         const paired = peer !== null && !peer.skipped;
@@ -680,7 +691,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
         surfaces,
         types: plan.options.types,
       };
-      callback(event, signal);
+      (boundary.props as ViewTransitionProps).onTransition!(event, signal);
     }
   }
 
