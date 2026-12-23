@@ -45,6 +45,22 @@ it("restores once, after the last of several edits in one task", async () => {
   expect(input.value).toBe("a");
 });
 
+it("skips the earlier restoration when one event object is dispatched twice", async () => {
+  const { container, root } = mount();
+  await act(() => root.render(h("input", { value: "a" })));
+  const input = container.querySelector("input")!;
+  const event = new Event("input", { bubbles: true });
+  const seen: string[] = [];
+  input.value = "ab";
+  input.dispatchEvent(event);
+  queueMicrotask(() => seen.push(input.value));
+  input.value = "abc";
+  input.dispatchEvent(event);
+  await Promise.resolve();
+  expect(seen).toEqual(["abc"]);
+  expect(input.value).toBe("a");
+});
+
 it("leaves an input alone once its handler removes it", async () => {
   function App() {
     const [shown, setShown] = useState(true);

@@ -25,8 +25,8 @@ interface EventSlot {
   // Absent on a control's restoration slot, which runs `restore` instead.
   callback: EventCallback | undefined;
   controller: AbortController | null;
-  // The latest event waiting for this slot's restoration.
-  restoring: Event | null;
+  // Counts scheduled restorations; only the latest one runs.
+  restores: number;
   restore: RestoreDescriptor["restore"] | undefined;
   // Set while subscribed: its own element listener, or the shared root entry.
   listener: EventListener | RootListener | null;
@@ -111,19 +111,13 @@ export function setEventBatching(nextBatch: Batch, flush: () => void): void {
 // Let the rest of the delegated handlers observe the native edit. Commit
 // accepted edits before restoring, so a matching value never moves the caret.
 // A newer event or a removed slot (no listener) cancels the restoration.
-function scheduleRestore(
-  slot: EventSlot,
-  element: Element,
-  event: Event,
-): void {
-  slot.restoring = event;
-  const pending = () => slot.restoring === event && slot.listener !== null;
+function scheduleRestore(slot: EventSlot, element: Element): void {
+  const id = ++slot.restores;
+  const pending = () => slot.restores === id && slot.listener !== null;
   queueMicrotask(() => {
     if (!pending()) return;
     flushDiscreteUpdates();
-    if (!pending()) return;
-    slot.restoring = null;
-    slot.restore!(element);
+    if (pending()) slot.restore!(element);
   });
 }
 
@@ -193,7 +187,7 @@ export function updateEvents(
         listener: null,
         passive,
         restore: descriptor.restore,
-        restoring: null,
+        restores: 0,
         root: null,
         type: descriptor.type,
       };
@@ -401,7 +395,7 @@ function dispatchEventSlot(
 ): void {
   // Restoration is internal: it needs no signal, batch, or event priority.
   if (callback === undefined) {
-    scheduleRestore(slot, element, event);
+    scheduleRestore(slot, element);
     return;
   }
 
