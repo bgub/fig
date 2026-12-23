@@ -5,7 +5,6 @@
  */
 import type {
   Props,
-  ViewTransitionCallback,
   ViewTransitionClass,
   ViewTransitionEvent,
   ViewTransitionPhase,
@@ -125,12 +124,14 @@ export interface ViewTransitionHostConfig<Container, Instance> {
 interface ViewTransitionSurface<Instance> {
   boundary: PlannerFiber;
   className: string | null;
+  fiber: PlannerFiber;
   instance: Instance;
   measurement: ViewTransitionSurfaceMeasurement | null;
   mustAnimate: boolean;
   name: string;
+  // The surface that shares this name on the other side of the commit.
+  peer: ViewTransitionSurface<Instance> | null;
   phase: ViewTransitionPhase;
-  props: Props;
   skipped: boolean;
 }
 
@@ -141,14 +142,9 @@ interface ViewTransitionPlan<Instance> {
   rootAffected: boolean;
 }
 
-interface ViewTransitionCollection<Instance> {
-  changedBoundaries: Set<PlannerFiber> | null;
-  exitsByName: Map<string, PlannerFiber>;
-  plan: ViewTransitionPlan<Instance>;
-}
-
 const ViewTransitionEligibleLanes =
   TransitionLanes | RetryLanes | DeferredLane | IdleLane;
+const ChangeMask = MutationMask | DeletionFlag;
 
 /** Creates view transition commit coordinator. */
 export function createViewTransitionCommitCoordinator<Container, Instance>(
@@ -177,43 +173,178 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
     ) {
       return null;
     }
-    const options = getRootTransitionOptions(root, root.renderLanes);
-    const plan: ViewTransitionPlan<Instance> = {
-      newSurfaces: [],
-      oldSurfaces: [],
-      options,
-      rootAffected: false,
-    };
-    const collection: ViewTransitionCollection<Instance> = {
-      changedBoundaries: null,
-      exitsByName: new Map(),
-      plan,
-    };
 
-    if (hasDeletions) {
-      collectDeletedViewTransitions(root, finishedWork, collection);
+    const oldSurfaces: ViewTransitionSurface<Instance>[] = [];
+    const newSurfaces: ViewTransitionSurface<Instance>[] = [];
+    // Deleted boundaries: the outermost ones exit, and any with an explicit
+    // name can instead pair with an appearing boundary.
+    const exits = new Set<PlannerFiber>();
+    const exitsByName = new Map<string, PlannerFiber>();
+    const changedBoundaries = new Set<PlannerFiber>();
+    let rootAffected = false;
+
+    for (const entry of root.attempt.commitIndex) {
+      if (entry.deletions !== null && !wasHiddenByActivity(entry)) {
+        for (const deletion of entry.deletions) collectExits(deletion, true);
+      }
+      // Host updates never enter subtreeFlags, so attribute each one to its
+      // nearest boundary here.
+      if ((entry.flags & HostUpdateMask) === 0) continue;
+      let sawPortal = false;
+      let parent = entry.return;
+      while (parent !== null && parent.tag !== ViewTransitionTag) {
+        if (parent.tag === PortalTag) sawPortal = true;
+        parent = parent.return;
+      }
+      if (parent === null) rootAffected = true;
+      else if (!sawPortal) changedBoundaries.add(parent);
     }
-    collection.changedBoundaries = attributeQueuedHostUpdates(root, plan);
-    collectFinishedViewTransitions(
-      finishedWork.child,
-      false,
-      false,
-      false,
-      collection,
-    );
-    if (__DEV__ && !plan.rootAffected && devFlagRootAffected(finishedWork)) {
+    if (__DEV__) assertDeletionIndexParity(root, finishedWork);
+
+    collectFinished(finishedWork.child, false, false, false);
+    for (const boundary of exits) {
+      collectSurfaces(boundary, "exit", oldSurfaces, true);
+    }
+    if (__DEV__ && !rootAffected && devFlagRootAffected(finishedWork)) {
       throw new Error(
         "Fig internal parity error: commit-queue attribution missed a " +
           "mutation outside view-transition boundaries (rootAffected).",
       );
     }
 
-    if (plan.oldSurfaces.length === 0 && plan.newSurfaces.length === 0) {
-      return null;
-    }
+    if (oldSurfaces.length === 0 && newSurfaces.length === 0) return null;
 
+    const plan: ViewTransitionPlan<Instance> = {
+      newSurfaces,
+      oldSurfaces,
+      options: getRootTransitionOptions(root, root.renderLanes),
+      rootAffected,
+    };
     if (__DEV__) warnOnDuplicateViewTransitionNames(plan);
     return plan;
+
+    function collectExits(cursor: PlannerFiber, outermost: boolean): void {
+      if (cursor.tag === PortalTag || isHiddenBoundary(cursor)) return;
+      if (cursor.tag === ViewTransitionTag) {
+        const name = explicitViewTransitionName(cursor);
+        if (name !== null) exitsByName.set(name, cursor);
+        if (outermost) exits.add(cursor);
+        outermost = false;
+      }
+      if ((cursor.subtreeFlags & ViewTransitionStaticFlag) === 0) return;
+      for (let child = cursor.child; child !== null; child = child.sibling) {
+        collectExits(child, outermost);
+      }
+    }
+
+    function collectFinished(
+      node: PlannerFiber | null,
+      placed: boolean,
+      insideBoundary: boolean,
+      layoutChanged: boolean,
+    ): void {
+      for (
+        let cursor = node;
+        !layoutChanged && cursor !== null;
+        cursor = cursor.sibling
+      ) {
+        layoutChanged =
+          (cursor.flags & PlacementFlag) !== 0 && cursor.alternate !== null;
+      }
+
+      for (let cursor = node; cursor !== null; cursor = cursor.sibling) {
+        const isBoundary = cursor.tag === ViewTransitionTag;
+        let changes = cursor.flags & ChangeMask;
+        if (
+          !isBoundary &&
+          (cursor.subtreeFlags & ViewTransitionStaticFlag) === 0
+        ) {
+          changes |= cursor.subtreeFlags & ChangeMask;
+          if (changes !== 0 && !insideBoundary) rootAffected = true;
+          continue;
+        }
+        if (isStablyHiddenBoundary(cursor)) continue;
+
+        const cursorPlaced = placed || (cursor.flags & PlacementFlag) !== 0;
+        if (!isBoundary) {
+          if (cursor.tag === PortalTag) continue;
+          if (changes !== 0 && !insideBoundary) rootAffected = true;
+          collectFinished(
+            cursor.child,
+            cursorPlaced,
+            insideBoundary,
+            layoutChanged || changes !== 0,
+          );
+          continue;
+        }
+
+        if (cursorPlaced) {
+          const paired = pairWithExit(cursor);
+          if (!paired && cursor.alternate !== null) {
+            collectUpdate(cursor, false);
+          } else {
+            if (!insideBoundary) rootAffected = true;
+            if (!paired) collectSurfaces(cursor, "enter", newSurfaces, true);
+          }
+          if (exitsByName.size > 0) {
+            walkFiberForest(cursor.child, (nested) => {
+              if (
+                exitsByName.size === 0 ||
+                nested.tag === PortalTag ||
+                isStablyHiddenBoundary(nested)
+              ) {
+                return false;
+              }
+              if (nested.tag === ViewTransitionTag) pairWithExit(nested);
+              return (nested.subtreeFlags & ViewTransitionStaticFlag) !== 0;
+            });
+          }
+          continue;
+        }
+
+        if (((cursor.flags | cursor.subtreeFlags) & HydrationFlag) !== 0) {
+          continue;
+        }
+        const contentChanged =
+          changes !== 0 ||
+          changedBoundaries.has(cursor) ||
+          subtreeChangedOutsideNested(cursor.child);
+        if (
+          __DEV__ &&
+          contentChanged !== devViewTransitionChangedOutsideNested(cursor)
+        ) {
+          throw new Error(
+            "Fig internal parity error: commit-queue attribution " +
+              `classified a view-transition boundary as ${contentChanged ? "changed" : "unchanged"} ` +
+              "where own-fiber flags disagree.",
+          );
+        }
+        const moved = contentChanged || layoutChanged;
+        if (moved) collectUpdate(cursor, contentChanged);
+        collectFinished(cursor.child, false, true, moved);
+      }
+    }
+
+    function pairWithExit(boundary: PlannerFiber): boolean {
+      const name = explicitViewTransitionName(boundary);
+      const exit = name === null ? undefined : exitsByName.get(name);
+      if (exit === undefined) return false;
+      exitsByName.delete(name!);
+      exits.delete(exit);
+      collectSurfaces(exit, "share", oldSurfaces, true);
+      collectSurfaces(boundary, "share", newSurfaces, true);
+      return true;
+    }
+
+    function collectUpdate(boundary: PlannerFiber, mustAnimate: boolean): void {
+      collectSurfaces(
+        boundary.alternate ?? boundary,
+        "update",
+        oldSurfaces,
+        mustAnimate,
+      );
+      collectSurfaces(boundary, "update", newSurfaces, mustAnimate);
+    }
   }
 
   function warnOnDuplicateViewTransitionNames(
@@ -236,34 +367,25 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
     }
   }
 
-  function collectDeletedViewTransitions(
+  function assertDeletionIndexParity(
     root: PlannerRoot<Container>,
     node: PlannerFiber,
-    collection: ViewTransitionCollection<Instance>,
   ): void {
     let collected = 0;
     for (const cursor of root.attempt.commitIndex) {
-      if (cursor.deletions === null) continue;
-      if (__DEV__) collected += 1;
-      if (wasHiddenByActivity(cursor)) continue;
-      for (const deletion of cursor.deletions) {
-        collectDeletedViewTransitionFiber(deletion, collection, true);
-      }
+      if (cursor.deletions !== null) collected += 1;
     }
-
-    if (__DEV__) {
-      let expected = 0;
-      walkFiberSubtree(node, (cursor) => {
-        if (cursor.deletions !== null) expected += 1;
-        return (cursor.subtreeFlags & DeletionFlag) !== 0;
-      });
-      if (collected !== expected) {
-        throw new Error(
-          "Fig internal parity error: the commit index collected deleted " +
-            `view transitions from ${collected} fiber(s) where the tree ` +
-            `walk found ${expected}.`,
-        );
-      }
+    let expected = 0;
+    walkFiberSubtree(node, (cursor) => {
+      if (cursor.deletions !== null) expected += 1;
+      return (cursor.subtreeFlags & DeletionFlag) !== 0;
+    });
+    if (collected !== expected) {
+      throw new Error(
+        "Fig internal parity error: the commit index collected deleted " +
+          `view transitions from ${collected} fiber(s) where the tree ` +
+          `walk found ${expected}.`,
+      );
     }
   }
 
@@ -276,63 +398,6 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
       node = node.return;
     }
     return false;
-  }
-
-  function collectDeletedViewTransitionFiber(
-    cursor: PlannerFiber,
-    collection: ViewTransitionCollection<Instance>,
-    collectExit: boolean,
-  ): void {
-    if (cursor.tag === PortalTag || isHiddenBoundary(cursor)) return;
-
-    if (cursor.tag === ViewTransitionTag) {
-      const name = explicitViewTransitionName(cursor);
-      if (name !== null) collection.exitsByName.set(name, cursor);
-      if (collectExit) {
-        collectViewTransitionSurfaces(
-          cursor,
-          "exit",
-          collection.plan.oldSurfaces,
-          "committed",
-        );
-      }
-      for (let child = cursor.child; child !== null; child = child.sibling) {
-        collectDeletedViewTransitionFiber(child, collection, false);
-      }
-      return;
-    }
-
-    if ((cursor.subtreeFlags & ViewTransitionStaticFlag) === 0) return;
-    for (let child = cursor.child; child !== null; child = child.sibling) {
-      collectDeletedViewTransitionFiber(child, collection, collectExit);
-    }
-  }
-
-  function attributeQueuedHostUpdates(
-    root: PlannerRoot<Container>,
-    plan: ViewTransitionPlan<Instance>,
-  ): Set<PlannerFiber> | null {
-    let changed: Set<PlannerFiber> | null = null;
-
-    for (const entry of root.attempt.commitIndex) {
-      if ((entry.flags & HostUpdateMask) === 0) continue;
-      let sawPortal = false;
-      let boundary: PlannerFiber | null = null;
-      for (let parent = entry.return; parent !== null; parent = parent.return) {
-        if (parent.tag === ViewTransitionTag) {
-          boundary = parent;
-          break;
-        }
-        if (parent.tag === PortalTag) sawPortal = true;
-      }
-      if (boundary === null) {
-        plan.rootAffected = true;
-      } else if (!sawPortal) {
-        (changed ??= new Set()).add(boundary);
-      }
-    }
-
-    return changed;
   }
 
   function devFlagRootAffected(node: PlannerFiber): boolean {
@@ -349,7 +414,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
       if (isStablyHiddenBoundary(cursor)) return false;
       if (cursor.tag === ViewTransitionTag) return false;
       if (cursor.tag === PortalTag) return false;
-      if ((cursor.flags & (MutationMask | DeletionFlag)) !== 0) affected = true;
+      if ((cursor.flags & ChangeMask) !== 0) affected = true;
       return true;
     });
     return affected;
@@ -358,198 +423,10 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
   function devSubtreeHasMutations(node: PlannerFiber): boolean {
     let found = false;
     walkFiberSubtree(node, (cursor) => {
-      if ((cursor.flags & (MutationMask | DeletionFlag)) !== 0) found = true;
+      if ((cursor.flags & ChangeMask) !== 0) found = true;
       return !found;
     });
     return found;
-  }
-
-  function collectFinishedViewTransitions(
-    node: PlannerFiber | null,
-    placed: boolean,
-    insideBoundary: boolean,
-    ancestorLayoutChanged: boolean,
-    collection: ViewTransitionCollection<Instance>,
-  ): void {
-    const { changedBoundaries, exitsByName, plan } = collection;
-    let layoutChanged = ancestorLayoutChanged;
-    for (
-      let cursor = node;
-      !layoutChanged && cursor !== null;
-      cursor = cursor.sibling
-    ) {
-      if ((cursor.flags & PlacementFlag) !== 0 && cursor.alternate !== null) {
-        layoutChanged = true;
-      }
-    }
-
-    for (let cursor = node; cursor !== null; cursor = cursor.sibling) {
-      const cursorPlaced = placed || (cursor.flags & PlacementFlag) !== 0;
-      const containsViewTransition =
-        cursor.tag === ViewTransitionTag ||
-        (cursor.subtreeFlags & ViewTransitionStaticFlag) !== 0;
-
-      if (!containsViewTransition) {
-        if (
-          !insideBoundary &&
-          ((cursor.flags | cursor.subtreeFlags) &
-            (MutationMask | DeletionFlag)) !==
-            0
-        ) {
-          plan.rootAffected = true;
-        }
-        continue;
-      }
-      if (isStablyHiddenBoundary(cursor)) continue;
-
-      if (cursor.tag === ViewTransitionTag) {
-        if (
-          !cursorPlaced &&
-          ((cursor.flags | cursor.subtreeFlags) & HydrationFlag) !== 0
-        ) {
-          continue;
-        }
-        if (cursorPlaced) {
-          const explicitName =
-            exitsByName.size > 0 ? explicitViewTransitionName(cursor) : null;
-          const pairedExit =
-            explicitName === null ? undefined : exitsByName.get(explicitName);
-          if (pairedExit !== undefined) {
-            if (!insideBoundary) plan.rootAffected = true;
-            collectViewTransitionPair(plan, pairedExit, cursor);
-            exitsByName.delete(explicitName!);
-          } else if (cursor.alternate !== null) {
-            collectViewTransitionSurfaces(
-              cursor.alternate,
-              "update",
-              plan.oldSurfaces,
-              "committed",
-              false,
-            );
-            collectViewTransitionSurfaces(
-              cursor,
-              "update",
-              plan.newSurfaces,
-              "finished",
-              false,
-            );
-          } else {
-            if (!insideBoundary) plan.rootAffected = true;
-            collectViewTransitionSurfaces(
-              cursor,
-              "enter",
-              plan.newSurfaces,
-              "finished",
-            );
-          }
-          collectAppearingPairViewTransitions(cursor.child, collection);
-          continue;
-        }
-
-        const current = cursor.alternate ?? cursor;
-        const contentChanged = viewTransitionChangedOutsideNested(
-          cursor,
-          changedBoundaries,
-        );
-        if (__DEV__) {
-          const expected = devViewTransitionChangedOutsideNested(cursor);
-          if (contentChanged !== expected) {
-            throw new Error(
-              "Fig internal parity error: commit-queue attribution " +
-                `classified a view-transition boundary as ${contentChanged ? "changed" : "unchanged"} ` +
-                "where own-fiber flags disagree.",
-            );
-          }
-        }
-        if (contentChanged || layoutChanged) {
-          collectViewTransitionSurfaces(
-            current,
-            "update",
-            plan.oldSurfaces,
-            "committed",
-            contentChanged,
-          );
-          collectViewTransitionSurfaces(
-            cursor,
-            "update",
-            plan.newSurfaces,
-            "finished",
-            contentChanged,
-          );
-        }
-        collectFinishedViewTransitions(
-          cursor.child,
-          false,
-          true,
-          contentChanged || layoutChanged,
-          collection,
-        );
-        continue;
-      }
-
-      if (cursor.tag !== PortalTag) {
-        if (
-          !insideBoundary &&
-          (cursor.flags & (MutationMask | DeletionFlag)) !== 0
-        ) {
-          plan.rootAffected = true;
-        }
-        collectFinishedViewTransitions(
-          cursor.child,
-          cursorPlaced,
-          insideBoundary,
-          layoutChanged || (cursor.flags & (MutationMask | DeletionFlag)) !== 0,
-          collection,
-        );
-      }
-    }
-  }
-
-  function collectAppearingPairViewTransitions(
-    node: PlannerFiber | null,
-    collection: ViewTransitionCollection<Instance>,
-  ): void {
-    const { exitsByName, plan } = collection;
-    if (exitsByName.size === 0) return;
-
-    walkFiberForest(node, (cursor) => {
-      if (exitsByName.size === 0) return false;
-      if (cursor.tag === PortalTag || isStablyHiddenBoundary(cursor)) {
-        return false;
-      }
-
-      if (cursor.tag === ViewTransitionTag) {
-        const name = explicitViewTransitionName(cursor);
-        if (name !== null) {
-          const pairedExit = exitsByName.get(name);
-          if (pairedExit !== undefined) {
-            collectViewTransitionPair(plan, pairedExit, cursor);
-            exitsByName.delete(name);
-          }
-        }
-      }
-      return (cursor.subtreeFlags & ViewTransitionStaticFlag) !== 0;
-    });
-  }
-
-  function collectViewTransitionPair(
-    plan: ViewTransitionPlan<Instance>,
-    oldBoundary: PlannerFiber,
-    newBoundary: PlannerFiber,
-  ): void {
-    removeViewTransitionSurfaces(plan.oldSurfaces, oldBoundary);
-    collectViewTransitionSurfaces(
-      oldBoundary,
-      "share",
-      plan.oldSurfaces,
-      "committed",
-    );
-    collectViewTransitionSurfaces(
-      newBoundary,
-      "share",
-      plan.newSurfaces,
-      "finished",
-    );
   }
 
   function isHiddenBoundary(node: PlannerFiber): boolean {
@@ -565,24 +442,15 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
     );
   }
 
-  function viewTransitionChangedOutsideNested(
-    boundary: PlannerFiber,
-    changedBoundaries: Set<PlannerFiber> | null,
-  ): boolean {
-    if ((boundary.flags & (MutationMask | DeletionFlag)) !== 0) return true;
-    if (changedBoundaries?.has(boundary) === true) return true;
-    return subtreeChangedOutsideNested(boundary.child);
-  }
-
   function devViewTransitionChangedOutsideNested(
     boundary: PlannerFiber,
   ): boolean {
-    if ((boundary.flags & (MutationMask | DeletionFlag)) !== 0) return true;
+    if ((boundary.flags & ChangeMask) !== 0) return true;
     let changed = false;
     walkFiberForest(boundary.child, (cursor) => {
       if (changed || cursor.tag === PortalTag) return false;
       if (cursor.tag === ViewTransitionTag) return false;
-      if ((cursor.flags & (MutationMask | DeletionFlag)) !== 0) changed = true;
+      if ((cursor.flags & ChangeMask) !== 0) changed = true;
       return !changed;
     });
     return changed;
@@ -592,28 +460,18 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
     for (let cursor = node; cursor !== null; cursor = cursor.sibling) {
       if (cursor.tag === PortalTag || cursor.tag === ViewTransitionTag)
         continue;
-      if ((cursor.flags & (MutationMask | DeletionFlag)) !== 0) return true;
-      if ((cursor.subtreeFlags & (MutationMask | DeletionFlag)) === 0) continue;
+      if ((cursor.flags & ChangeMask) !== 0) return true;
+      if ((cursor.subtreeFlags & ChangeMask) === 0) continue;
       if (subtreeChangedOutsideNested(cursor.child)) return true;
     }
     return false;
   }
 
-  function removeViewTransitionSurfaces(
-    surfaces: ViewTransitionSurface<Instance>[],
-    boundary: PlannerFiber,
-  ): void {
-    for (let index = surfaces.length - 1; index >= 0; index -= 1) {
-      if (surfaces[index].boundary === boundary) surfaces.splice(index, 1);
-    }
-  }
-
-  function collectViewTransitionSurfaces(
+  function collectSurfaces(
     boundary: PlannerFiber,
     phase: ViewTransitionPhase,
     surfaces: ViewTransitionSurface<Instance>[],
-    propsSource: "committed" | "finished",
-    mustAnimate = true,
+    mustAnimate: boolean,
   ): void {
     const className = viewTransitionClass(boundary.props, phase);
     if (className === "none") return;
@@ -634,8 +492,9 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
           measurement: null,
           mustAnimate,
           name: index === 0 ? name : `${name}_${index}`,
+          peer: null,
           phase,
-          props: viewTransitionSurfaceProps(cursor, propsSource),
+          fiber: cursor,
           skipped: false,
         });
         index += 1;
@@ -644,19 +503,9 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
     });
   }
 
-  function viewTransitionSurfaceProps(
-    node: PlannerFiber,
-    source: "committed" | "finished",
-  ): Props {
-    if (source === "committed") {
-      return node.committedProps ?? node.memoizedProps ?? node.props;
-    }
-    return node.memoizedProps ?? node.props;
-  }
-
   function viewTransitionName(node: PlannerFiber): string {
-    const props = node.props as ViewTransitionProps;
-    if (props.name !== undefined && props.name !== "auto") return props.name;
+    const name = explicitViewTransitionName(node);
+    if (name !== null) return name;
 
     const state = node.stateNode as ViewTransitionState;
     state.autoName ??= `fig-vt-${autoNameCounter++}`;
@@ -680,15 +529,25 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
     return className === undefined || className === "auto" ? null : className;
   }
 
+  function isExit(surface: ViewTransitionSurface<Instance>): boolean {
+    return surface.phase === "exit";
+  }
+
+  // Measuring before writing any name keeps this to one layout per side:
+  // interleaving the two would restyle the document for every surface.
+  function measureSurfaces(surfaces: ViewTransitionSurface<Instance>[]): void {
+    for (const surface of surfaces) {
+      surface.measurement = host.measure?.(surface.instance) ?? null;
+    }
+  }
+
   function applyOldViewTransitionSurfaces(
     plan: ViewTransitionPlan<Instance>,
   ): void {
-    const measure = host.measure;
-
+    measureSurfaces(plan.oldSurfaces);
     for (const surface of plan.oldSurfaces) {
-      surface.measurement = measure?.(surface.instance) ?? null;
       if (
-        surface.phase === "exit" &&
+        isExit(surface) &&
         surface.measurement !== null &&
         !surface.measurement.inViewport
       ) {
@@ -706,7 +565,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
       canceledNames: [],
       cancelRootSnapshot: false,
     };
-    const measure = host.measure;
+    measureSurfaces(plan.newSurfaces);
 
     const oldByName = new Map<string, ViewTransitionSurface<Instance>>();
     for (const surface of plan.oldSurfaces) {
@@ -714,11 +573,14 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
     }
 
     let rootAffected = plan.rootAffected;
-    const newNames = new Set<string>();
 
     for (const surface of plan.newSurfaces) {
-      newNames.add(surface.name);
-      const measurement = measure?.(surface.instance) ?? null;
+      const oldSurface = oldByName.get(surface.name);
+      if (oldSurface !== undefined) {
+        surface.peer = oldSurface;
+        oldSurface.peer = surface;
+      }
+      const { measurement } = surface;
 
       if (surface.phase === "enter") {
         if (measurement !== null && !measurement.inViewport) {
@@ -730,7 +592,6 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
       }
 
       if (surface.phase === "update") {
-        const oldSurface = oldByName.get(surface.name);
         const before = oldSurface?.measurement ?? null;
         if (before !== null && measurement !== null) {
           const moved =
@@ -742,7 +603,8 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
 
           if (offscreen || (!surface.mustAnimate && !moved)) {
             surface.skipped = true;
-            host.restore(surface.instance, surface.props);
+            // This runs after the mutation, so the host has committed.
+            host.restore(surface.instance, surface.fiber.committedProps!);
             oldSurface!.skipped = true;
             result.canceledNames.push(surface.name);
             continue;
@@ -760,8 +622,8 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
       host.apply(surface.instance, surface.name, surface.className);
     }
 
-    for (const [name, surface] of oldByName) {
-      if (surface.phase === "update" && !newNames.has(name)) {
+    for (const surface of oldByName.values()) {
+      if (surface.phase === "update" && surface.peer === null) {
         rootAffected = true;
       }
     }
@@ -770,86 +632,58 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
     return result;
   }
 
+  // The author's styles are whatever the last commit published. A host that
+  // never committed (a stale capture's new side) has none, and may share a
+  // persistent instance with a surface that did.
   function restoreViewTransitionSurfaces(
     plan: ViewTransitionPlan<Instance>,
-    committed: boolean,
   ): void {
     const propsByInstance = new Map<Instance, Props>();
-    for (const surface of plan.oldSurfaces) {
-      propsByInstance.set(surface.instance, surface.props);
-    }
-    // Only published surfaces can replace the committed author's styles.
-    // A stale capture prepared the old tree but never applied the new props.
-    if (committed) {
-      for (const surface of plan.newSurfaces) {
-        propsByInstance.set(surface.instance, surface.props);
+    for (const surfaces of [plan.oldSurfaces, plan.newSurfaces]) {
+      for (const { fiber, instance } of surfaces) {
+        if (fiber.committedProps !== null) {
+          propsByInstance.set(instance, fiber.committedProps);
+        }
       }
     }
-
     for (const [instance, props] of propsByInstance) {
       host.restore(instance, props);
     }
-  }
-
-  function participatingSurfaceNames(
-    surfaces: ViewTransitionSurface<Instance>[],
-  ): Set<string> {
-    const names = new Set<string>();
-    for (const surface of surfaces) {
-      if (!surface.skipped) names.add(surface.name);
-    }
-    return names;
   }
 
   function dispatchViewTransitionCallbacks(
     plan: ViewTransitionPlan<Instance>,
     signal: AbortSignal,
   ): void {
-    const groups = new Map<
-      PlannerFiber,
-      {
-        callback: ViewTransitionCallback;
-        surfaces: ViewTransitionSurface<Instance>[];
-      }
-    >();
-    const collect = (surface: ViewTransitionSurface<Instance>): void => {
-      if (surface.skipped) return;
-      const callback = (surface.boundary.props as ViewTransitionProps)
-        .onTransition;
-      if (callback === undefined) return;
-      const group = groups.get(surface.boundary);
-      if (group === undefined) {
-        groups.set(surface.boundary, { callback, surfaces: [surface] });
-      } else {
-        group.surfaces.push(surface);
-      }
-    };
-
+    const groups = new Map<PlannerFiber, ViewTransitionSurface<Instance>[]>();
     // New surfaces own enter, update, and share callbacks. Exit has no new
     // side, so its committed boundary owns the callback instead.
-    for (const surface of plan.newSurfaces) collect(surface);
-    for (const surface of plan.oldSurfaces) {
-      if (surface.phase === "exit") collect(surface);
+    for (const surfaces of [plan.newSurfaces, plan.oldSurfaces]) {
+      for (const surface of surfaces) {
+        const { boundary, skipped } = surface;
+        if (
+          skipped ||
+          (surfaces === plan.oldSurfaces && !isExit(surface)) ||
+          (boundary.props as ViewTransitionProps).onTransition === undefined
+        ) {
+          continue;
+        }
+        const group = groups.get(boundary);
+        if (group === undefined) groups.set(boundary, [surface]);
+        else group.push(surface);
+      }
     }
-    if (groups.size === 0) return;
 
-    const oldNames = participatingSurfaceNames(plan.oldSurfaces);
-    const newNames = participatingSurfaceNames(plan.newSurfaces);
-    for (const { callback, surfaces: group } of groups.values()) {
+    for (const [boundary, group] of groups) {
       const surfaces = group.map((surface) => {
+        const { instance, name, peer } = surface;
+        const paired = peer !== null && !peer.skipped;
         const snapshots: ViewTransitionSurfaceSnapshots = {
-          old: oldNames.has(surface.name),
-          new: newNames.has(surface.name),
+          old: paired || isExit(surface),
+          new: paired || !isExit(surface),
         };
         return (
-          host.createSurface?.(
-            surface.instance,
-            surface.name,
-            snapshots,
-            signal,
-          ) ?? {
-            name: surface.name,
-          }
+          host.createSurface?.(instance, name, snapshots, signal) ?? { name }
         );
       });
       const event: ViewTransitionEvent = {
@@ -857,7 +691,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
         surfaces,
         types: plan.options.types,
       };
-      callback(event, signal);
+      (boundary.props as ViewTransitionProps).onTransition!(event, signal);
     }
   }
 
@@ -899,7 +733,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
           if (didRestore) return;
           didRestore = true;
           try {
-            restoreViewTransitionSurfaces(plan, mutation === "committed");
+            restoreViewTransitionSurfaces(plan);
           } finally {
             // The host also cleans up prepared names when its native commit
             // fails before mutation so the reconciler can fall back normally.

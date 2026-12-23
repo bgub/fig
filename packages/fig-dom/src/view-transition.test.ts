@@ -2678,6 +2678,96 @@ describe("ViewTransition", () => {
       container.remove();
     }
   });
+
+  it("keeps author names published by a commit that drops the new surface", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const ownerDocument = document as unknown as MockViewTransitionDocument;
+    const previousStart = ownerDocument.startViewTransition;
+    ownerDocument.startViewTransition = (update) => {
+      update();
+      return { finished: Promise.resolve(), ready: Promise.resolve() };
+    };
+    const view = (update: string, style: Record<string, string>) =>
+      createElement(
+        ViewTransition,
+        { update },
+        createElement("section", { style }, update),
+      );
+
+    try {
+      const root = createRoot(container);
+      await act(() => root.render(view("auto", {})));
+      await act(() =>
+        transition(() =>
+          root.render(view("none", { viewTransitionName: "mine" })),
+        ),
+      );
+
+      expect(surfaceStyle(container).viewTransitionName).toBe("mine");
+    } finally {
+      ownerDocument.startViewTransition = previousStart;
+      container.remove();
+    }
+  });
+
+  it("keeps the committed body style when a capture entering a new body goes stale", async () => {
+    const frame = document.createElement("iframe");
+    document.body.append(frame);
+    const target = frame.contentDocument!;
+    // A Document container has no ownerDocument, so the global one animates.
+    const ownerDocument = document as unknown as MockViewTransitionDocument;
+    const previousStart = ownerDocument.startViewTransition;
+    const updates: Array<() => void> = [];
+    ownerDocument.startViewTransition = (update) => {
+      updates.push(update);
+      return { finished: new Promise(() => {}), ready: new Promise(() => {}) };
+    };
+    const listeners = new Set<() => void>();
+    let version = 0;
+    let setStep: StateSetter<number> | null = null;
+
+    function App() {
+      const [step, set] = useState(0);
+      setStep = set;
+      useSyncExternalStore(
+        (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        () => version,
+      );
+      const body = createElement("body", {
+        key: step,
+        style: { viewTransitionName: step === 0 ? "committed" : "speculative" },
+      });
+      return createElement(
+        "html",
+        null,
+        createElement("head", null),
+        step === 0 ? body : createElement(ViewTransition, null, body),
+      );
+    }
+
+    const root = createRoot(target);
+    try {
+      await act(() => root.render(createElement(App, null)));
+      const name = () =>
+        (target.body.style as { viewTransitionName?: string })
+          .viewTransitionName;
+      expect(name()).toBe("committed");
+
+      await act(() => transition(() => setStep?.(1)));
+      expect(updates).toHaveLength(1);
+      version += 1;
+      updates[0]();
+      expect(name()).toBe("committed");
+    } finally {
+      ownerDocument.startViewTransition = previousStart;
+      await act(() => root.unmount());
+      frame.remove();
+    }
+  });
 });
 
 function surfaceStyle(container: Element): CSSStyleDeclaration & {
