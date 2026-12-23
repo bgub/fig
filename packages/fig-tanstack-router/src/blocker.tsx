@@ -143,7 +143,7 @@ export function useBlocker<
           if (withResolver) pendingEvaluations.push(evaluation);
           let blocked: boolean;
           try {
-            blocked = await shouldBlock(evaluation.args);
+            blocked = await shouldBlock({ ...evaluation.args });
           } catch (error) {
             settle(evaluation, false);
             if (signal.aborted) return false;

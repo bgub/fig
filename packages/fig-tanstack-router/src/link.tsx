@@ -188,10 +188,10 @@ function ClientLink<
       ? props.children({ isActive: target.isActive, isTransitioning })
       : props.children;
 
-  // An intent timer can fire between a commit that turned preloading off and
-  // the effect below that clears it.
-  const preloadRoute = useStableEvent(() => {
-    if (!preload) return;
+  // An intent timer can fire between a commit that changed the mode and the
+  // effect below that clears the timer.
+  const preloadRoute = useStableEvent((mode: typeof preload) => {
+    if (preload !== mode) return;
     void router
       .preloadRoute<TFrom, TTo, TMaskFrom, TMaskTo>(props)
       .catch((error: unknown) => {
@@ -201,7 +201,7 @@ function ClientLink<
 
   useReactive(() => {
     if (preload !== "intent") cancelPendingPreload(lifecycle);
-    if (preload === "render") preloadRoute();
+    if (preload === "render") preloadRoute("render");
   }, [lifecycle, preload, preloadRoute, router, target.toHref]);
 
   const viewportBind = useCallback(
@@ -209,7 +209,7 @@ function ClientLink<
       const observer = new IntersectionObserver((entries) => {
         if (entries.some((entry) => entry.isIntersecting)) {
           observer.disconnect();
-          preloadRoute();
+          preloadRoute("viewport");
         }
       });
       observer.observe(element);
@@ -267,12 +267,13 @@ function ClientLink<
   const clickMixin = useMemo(() => on("click", handleClick), [handleClick]);
   const intentMixins = useMemo(() => {
     if (preload !== "intent") return undefined;
+    const preloadNow = () => preloadRoute("intent");
     const begin = () => {
-      if (preloadDelay === 0) preloadRoute();
+      if (preloadDelay === 0) preloadNow();
       else if (lifecycle.preloadTimeout === undefined) {
         lifecycle.preloadTimeout = setTimeout(() => {
           lifecycle.preloadTimeout = undefined;
-          preloadRoute();
+          preloadNow();
         }, preloadDelay);
       }
     };
@@ -282,7 +283,7 @@ function ClientLink<
       on("mouseleave", cancel),
       on("focus", begin),
       on("blur", cancel),
-      on("touchstart", preloadRoute),
+      on("touchstart", preloadNow),
     ];
   }, [preload, lifecycle, preloadDelay, preloadRoute]);
   const activeViewportBind = preload === "viewport" && viewportBind;
@@ -421,16 +422,13 @@ function copyAnchorProps(anchorProps: object, source: object): void {
     if (linkOnlyProps.has(key) || !Object.hasOwn(from, key)) continue;
     const previous = to[key];
     let value = from[key];
-    if (key === "class" && typeof previous === "string") {
-      value =
-        typeof value === "string"
-          ? `${previous} ${value}`
-          : (value ?? previous);
-    } else if (key === "style" && typeof previous === "object") {
-      value =
-        typeof value === "object"
-          ? { ...previous, ...value }
-          : (value ?? previous);
+    if (key === "class" || key === "style") {
+      if (value == null) continue;
+      if (typeof previous === "string" && typeof value === "string") {
+        value = `${previous} ${value}`;
+      } else if (typeof previous === "object" && typeof value === "object") {
+        value = { ...previous, ...value };
+      }
     }
     to[key] = value;
   }

@@ -4,6 +4,7 @@ import {
   type Binding,
   composeBind,
   createRoot,
+  flushSync,
   hostBinding,
 } from "@bgub/fig-dom";
 import { act } from "@bgub/fig-dom/test-utils";
@@ -27,6 +28,7 @@ const externalUrl: string = "https://example.com/";
 
 afterEach(() => {
   for (const root of mountedRoots.splice(0)) root.unmount();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -861,6 +863,81 @@ describe("Link", () => {
     await new Promise((resolve) => setTimeout(resolve, 40));
 
     expect(preloadRoute).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels delayed intent preloading before effects run after switching to viewport preload", async () => {
+    let switchToViewport: (() => void) | undefined;
+
+    function Layout(): FigNode {
+      const [preload, setPreload] = useState<"intent" | "viewport">("intent");
+      switchToViewport = () => setPreload("viewport");
+      return createElement(
+        Link,
+        {
+          id: "switch-preload-link",
+          preload,
+          preloadDelay: 25,
+          to: "/next",
+        } as never,
+        "Next",
+      );
+    }
+
+    const rootRoute = createRootRoute({ component: Layout });
+    const homeRoute = createRoute({
+      component: () => null,
+      getParentRoute: () => rootRoute,
+      path: "/",
+    });
+    const nextRoute = createRoute({
+      component: () => null,
+      getParentRoute: () => rootRoute,
+      path: "next",
+    });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute.addChildren([homeRoute, nextRoute]),
+    });
+    await router.load();
+    const preloadRoute = vi.spyOn(router, "preloadRoute");
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    await act(() => root.render(createElement(RouterProvider, { router })));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    container
+      .querySelector("#switch-preload-link")
+      ?.dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+    await act(() => {
+      flushSync(() => switchToViewport?.());
+      vi.advanceTimersByTime(40);
+    });
+
+    expect(preloadRoute).not.toHaveBeenCalled();
+  });
+
+  it("keeps a numeric class when the state props have none", async () => {
+    const rootRoute = createRootRoute({
+      component: () =>
+        createElement(
+          Link,
+          { activeProps: { class: undefined }, class: 123, to: "/" } as never,
+          "Home",
+        ),
+    });
+    const router = createRouter({
+      history: createMemoryHistory({ initialEntries: ["/"] }),
+      routeTree: rootRoute,
+    });
+    await router.load();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    mountedRoots.push(root);
+
+    await act(() => root.render(createElement(RouterProvider, { router })));
+
+    expect(container.querySelector("a")?.getAttribute("class")).toBe("123");
   });
 
   it("clears href on a disabled link even when state props include href", async () => {

@@ -95,35 +95,40 @@ export function readRouterContext(): RouterContextValue {
 // Applies `select`, keeping the parts of the previous result that did not
 // change when structural sharing is on.
 function selectValue<TValue, TSelected>(
-  router: AnyRouter,
-  options: SelectRouteValue<TValue, TSelected> | undefined,
   previous: { value: unknown },
   value: TValue,
+  select: ((value: TValue) => TSelected) | undefined,
+  structuralSharing: boolean,
 ): TSelected {
-  const next = options?.select === undefined ? value : options.select(value);
-  return (previous.value =
-    (options?.structuralSharing ?? router.options.defaultStructuralSharing)
-      ? replaceEqualDeep(previous.value, next)
-      : next) as TSelected;
+  const next = select === undefined ? value : select(value);
+  return (previous.value = structuralSharing
+    ? replaceEqualDeep(previous.value, next)
+    : next) as TSelected;
 }
 
 const createPreviousValue = (): { value: unknown } => ({ value: undefined });
+
+function sharesStructure(
+  router: AnyRouter,
+  options: { structuralSharing?: boolean } | undefined,
+): boolean {
+  return (
+    options?.structuralSharing ??
+    router.options.defaultStructuralSharing ??
+    false
+  );
+}
 
 function useStoreSelector<TValue, TSelected = TValue>(
   router: AnyRouter,
   options?: SelectRouteValue<TValue, TSelected>,
 ): (value: TValue) => TSelected {
   const previous = useMemo(createPreviousValue, []);
+  const select = options?.select;
+  const structuralSharing = sharesStructure(router, options);
   return useCallback(
-    (value: TValue) => selectValue(router, options, previous, value),
-    [
-      options?.select,
-      options?.structuralSharing ??
-        router.options.defaultStructuralSharing ??
-        false,
-      previous,
-      router,
-    ],
+    (value: TValue) => selectValue(previous, value, select, structuralSharing),
+    [previous, select, structuralSharing],
   );
 }
 
@@ -234,10 +239,10 @@ export function useMatchValue<TValue>(
     return undefined;
   }
   return selectValue(
-    router,
-    options,
     previous,
     (key === null ? match : match[key]) as TValue,
+    options?.select,
+    sharesStructure(router, options),
   );
 }
 
