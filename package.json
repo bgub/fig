@@ -33,17 +33,17 @@
   "size-limit": [
     {
       "path": "packages/fig/dist/index.js",
-      "limit": "7.1 kB"
+      "limit": "6.75 kB"
     },
     {
       "name": "fig core without data",
       "path": "packages/fig/dist/index.js",
       "import": "{ createElement, useState, useReactive, readPromise, Suspense }",
-      "limit": "1.1 kB"
+      "limit": "0.85 kB"
     },
     {
       "path": "packages/fig-dom/dist/index.js",
-      "limit": "41.5 kB"
+      "limit": "40.25 kB"
     },
     {
       "path": "packages/fig-headless/dist/accordion.js",
@@ -51,7 +51,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "3 kB"
+      "limit": "2.6 kB"
     },
     {
       "path": "packages/fig-headless/dist/checkbox.js",
@@ -59,7 +59,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "2 kB"
+      "limit": "1.95 kB"
     },
     {
       "path": "packages/fig-headless/dist/combobox.js",
@@ -67,7 +67,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "5.4 kB"
+      "limit": "5.35 kB"
     },
     {
       "path": "packages/fig-headless/dist/field.js",
@@ -99,7 +99,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "3.5 kB"
+      "limit": "2.8 kB"
     },
     {
       "path": "packages/fig-headless/dist/switch.js",
@@ -107,7 +107,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "2 kB"
+      "limit": "1.95 kB"
     },
     {
       "path": "packages/fig-headless/dist/dialog.js",
@@ -115,7 +115,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "2.2 kB"
+      "limit": "2 kB"
     },
     {
       "path": "packages/fig-headless/dist/menu.js",
@@ -131,7 +131,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "6 kB"
+      "limit": "5.7 kB"
     },
     {
       "path": "packages/fig-headless/dist/popover.js",
@@ -147,7 +147,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "2.9 kB"
+      "limit": "2.3 kB"
     },
     {
       "path": "packages/fig-headless/dist/select.js",
@@ -163,7 +163,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "3.7 kB"
+      "limit": "3.35 kB"
     },
     {
       "path": "packages/fig-headless/dist/tabs/indicator.js",
@@ -179,7 +179,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "1.8 kB"
+      "limit": "1.6 kB"
     },
     {
       "path": "packages/fig-headless/dist/toolbar.js",
@@ -187,7 +187,7 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "2.1 kB"
+      "limit": "1.75 kB"
     },
     {
       "path": "packages/fig-headless/dist/tooltip.js",
@@ -195,26 +195,26 @@
         "@bgub/fig",
         "@bgub/fig-dom"
       ],
-      "limit": "2.5 kB"
+      "limit": "2.2 kB"
     },
     {
       "name": "Fig DOM createRoot without View Transitions",
       "path": "scripts/size-fixtures/fig-dom-base.mjs",
-      "limit": "30 kB"
+      "limit": "29.15 kB"
     },
     {
       "name": "Fig DOM createRoot with View Transitions",
       "path": "scripts/size-fixtures/fig-dom-view-transitions.mjs",
-      "limit": "33.3 kB"
+      "limit": "32.3 kB"
     },
     {
       "name": "Fig DOM all exports with View Transitions",
       "path": "scripts/size-fixtures/fig-dom-all-view-transitions.mjs",
-      "limit": "44.9 kB"
+      "limit": "43.4 kB"
     },
     {
       "path": "packages/fig-reconciler/dist/index.js",
-      "limit": "21.1 kB"
+      "limit": "20.75 kB"
     },
     {
       "name": "Fig TanStack Router Start surface",
