@@ -243,17 +243,15 @@ export function decodePayloadStream(
           retained.length > 0 || gate !== undefined
             ? { assets: retained, gate }
             : null;
+        // The resolver can abort the decode, which must still reject this chunk.
+        const component = resolveClientComponent(
+          options.resolveClientReference,
+          reference,
+          delivery !== null,
+        );
         chunk.arrived = true;
         chunk.client = { delivery };
-        settleChunk(
-          chunk,
-          "fulfilled",
-          resolveClientComponent(
-            options.resolveClientReference,
-            reference,
-            delivery !== null,
-          ),
-        );
+        settleChunk(chunk, "fulfilled", component);
         return;
       }
       case "error":

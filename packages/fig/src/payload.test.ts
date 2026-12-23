@@ -1058,6 +1058,24 @@ describe("decodePayloadStream", () => {
     expect(() => decodePayloadStream(stream)).toThrow(TypeError);
   });
 
+  it("rejects a client row whose resolver aborts the decode", async () => {
+    const controller = new AbortController();
+    const completions: string[] = [];
+    const value = decodePayloadStream(
+      streamFromRows([{ id: 0, tag: "client", value: { id: "Island" } }]),
+      {
+        onStreamDone: ({ status }) => completions.push(status),
+        resolveClientReference() {
+          controller.abort();
+          return () => null;
+        },
+        signal: controller.signal,
+      },
+    );
+    await expect(value).rejects.toThrow("Payload decode aborted.");
+    expect(completions).toEqual(["aborted"]);
+  });
+
   it("reports completion once when a hole observer aborts during teardown", async () => {
     const controller = new AbortController();
     const holes: unknown[] = [];
