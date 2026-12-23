@@ -19,6 +19,16 @@ export interface NativeEventDescriptor<E extends Event = Event> {
   readonly type: string;
   readonly callback: EventCallback<E>;
   readonly options?: EventOptions;
+  readonly restore?: undefined;
+}
+
+/** Resets a controlled element after its handlers have seen an edit. */
+export interface RestoreDescriptor {
+  readonly slot: string;
+  readonly type: string;
+  readonly callback?: undefined;
+  readonly options?: undefined;
+  readonly restore: (element: Element) => void;
 }
 
 const NativeEventDescriptorsSymbol = Symbol.for("fig.native-event-descriptors");

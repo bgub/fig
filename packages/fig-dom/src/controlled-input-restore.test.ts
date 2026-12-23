@@ -31,6 +31,51 @@ it("a controlled input whose handler ignores input reverts to its value", async 
   expect(input.value).toBe("a");
 });
 
+it("restores once, after the last of several edits in one task", async () => {
+  const { container, root } = mount();
+  await act(() => root.render(h("input", { value: "a" })));
+  const input = container.querySelector("input")!;
+  const seen: string[] = [];
+  type(input, "ab");
+  // Queued between the two restorations: the first one must be skipped.
+  queueMicrotask(() => seen.push(input.value));
+  type(input, "abc");
+  await Promise.resolve();
+  expect(seen).toEqual(["abc"]);
+  expect(input.value).toBe("a");
+});
+
+it("skips the earlier restoration when one event object is dispatched twice", async () => {
+  const { container, root } = mount();
+  await act(() => root.render(h("input", { value: "a" })));
+  const input = container.querySelector("input")!;
+  const event = new Event("input", { bubbles: true });
+  const seen: string[] = [];
+  input.value = "ab";
+  input.dispatchEvent(event);
+  queueMicrotask(() => seen.push(input.value));
+  input.value = "abc";
+  input.dispatchEvent(event);
+  await Promise.resolve();
+  expect(seen).toEqual(["abc"]);
+  expect(input.value).toBe("a");
+});
+
+it("leaves an input alone once its handler removes it", async () => {
+  function App() {
+    const [shown, setShown] = useState(true);
+    return shown
+      ? h("input", { value: "a", mix: on("input", () => setShown(false)) })
+      : null;
+  }
+  const { container, root } = mount();
+  await act(() => root.render(h(App, null)));
+  const input = container.querySelector("input")!;
+  await act(() => type(input, "ab"));
+  expect(container.querySelector("input")).toBe(null);
+  expect(input.value).toBe("ab");
+});
+
 it("a controlled textarea reverts", async () => {
   const { container, root } = mount();
   await act(() =>
