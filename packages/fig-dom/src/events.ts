@@ -3,9 +3,10 @@ import {
   type HydrationTargetResult,
   runWithEventPriority,
 } from "@bgub/fig-reconciler";
-import {
-  type EventCallback,
-  type NativeEventDescriptor,
+import type {
+  EventCallback,
+  NativeEventDescriptor,
+  RestoreDescriptor,
 } from "./event-descriptor.ts";
 import {
   type PropagationState,
@@ -21,8 +22,12 @@ type RootRun = <T>(callback: () => T) => T;
 
 interface EventSlot {
   capture: boolean;
-  callback: EventCallback;
+  // Absent on a control's restoration slot, which runs `restore` instead.
+  callback: EventCallback | undefined;
   controller: AbortController | null;
+  // The latest event waiting for this slot's restoration.
+  restoring: Event | null;
+  restore: RestoreDescriptor["restore"] | undefined;
   // Set while subscribed: its own element listener, or the shared root entry.
   listener: EventListener | RootListener | null;
   passive: boolean;
@@ -35,7 +40,7 @@ interface EventSlot {
 // mid-dispatch, and listeners subscribed when the event fired must still
 // run exactly once with the fields they had at extraction.
 interface DispatchEntry {
-  callback: EventCallback;
+  callback: EventCallback | undefined;
   element: Element;
   slot: EventSlot;
 }
@@ -105,14 +110,20 @@ export function setEventBatching(nextBatch: Batch, flush: () => void): void {
 
 // Let the rest of the delegated handlers observe the native edit. Commit
 // accepted edits before restoring, so a matching value never moves the caret.
-export function afterDiscreteEvent(
-  signal: AbortSignal,
-  restore: () => void,
+// A newer event or a removed slot (no listener) cancels the restoration.
+function scheduleRestore(
+  slot: EventSlot,
+  element: Element,
+  event: Event,
 ): void {
+  slot.restoring = event;
+  const pending = () => slot.restoring === event && slot.listener !== null;
   queueMicrotask(() => {
-    if (signal.aborted) return;
+    if (!pending()) return;
     flushDiscreteUpdates();
-    if (!signal.aborted) restore();
+    if (!pending()) return;
+    slot.restoring = null;
+    slot.restore!(element);
   });
 }
 
@@ -150,7 +161,7 @@ export function unregisterRoot(container: Container): void {
 
 export function updateEvents(
   element: Element,
-  descriptors: readonly NativeEventDescriptor[],
+  descriptors: readonly (NativeEventDescriptor | RestoreDescriptor)[],
 ): void {
   if (descriptors.length === 0) {
     detachElementEvents(element);
@@ -181,6 +192,8 @@ export function updateEvents(
         controller: null,
         listener: null,
         passive,
+        restore: descriptor.restore,
+        restoring: null,
         root: null,
         type: descriptor.type,
       };
@@ -382,10 +395,16 @@ function invokeDispatches(
 function dispatchEventSlot(
   slot: EventSlot,
   element: Element,
-  callback: EventCallback,
+  callback: EventCallback | undefined,
   root: Container | null,
   event: Event,
 ): void {
+  // Restoration is internal: it needs no signal, batch, or event priority.
+  if (callback === undefined) {
+    scheduleRestore(slot, element, event);
+    return;
+  }
+
   abortEventSlot(slot);
   slot.controller = new AbortController();
   const signal = slot.controller.signal;
