@@ -10,7 +10,7 @@ import {
   trimPathRight,
   type ViewTransitionOptions,
 } from "@tanstack/router-core";
-import { useRouter } from "./hooks.tsx";
+import { type MatchesPresenter, useRouter } from "./hooks.tsx";
 
 type HistoryUpdate = Parameters<Parameters<RouterHistory["subscribe"]>[0]>[0];
 type TransitionRouter = AnyRouter & { _cancelTransition?: () => void };
@@ -47,13 +47,9 @@ function resolveViewTransitionTypes(
 }
 
 export function Transitioner({
-  committedMatches,
-  render,
-  retire,
+  presenter,
 }: {
-  committedMatches: { current: Array<AnyRouteMatch> | null };
-  render: (matches: Array<AnyRouteMatch>) => void;
-  retire: (superseded: Array<AnyRouteMatch>) => void;
+  presenter: MatchesPresenter;
 }): null {
   const router = useRouter<AnyRouter>() as TransitionRouter;
   const acknowledgement = (router._rendered ??= []);
@@ -86,7 +82,7 @@ export function Transitioner({
           acknowledgement.push(expected, settle);
           const run = () => {
             try {
-              render(expected);
+              presenter.render(expected);
               callback();
             } catch (error) {
               if (acknowledgement[1] === settle) acknowledgement.length = 0;
@@ -133,11 +129,11 @@ export function Transitioner({
         settleTransition(acknowledgement, false);
         if (urgent) {
           flushSync(() => {
-            retire(superseded);
+            presenter.retire(superseded);
           });
         } else {
           transition(() => {
-            retire(superseded);
+            presenter.retire(superseded);
           });
         }
       });
@@ -145,12 +141,12 @@ export function Transitioner({
       const unsubscribeMatches = router.stores.matches.subscribe?.(
         (nextMatches) => {
           if (!liveMatchesDesynced && acknowledgement.length === 0) {
-            render(nextMatches);
+            presenter.render(nextMatches);
           }
         },
       ).unsubscribe;
       if (!liveMatchesDesynced && acknowledgement.length === 0) {
-        render(router.stores.matches.get());
+        presenter.render(router.stores.matches.get());
       }
 
       signal.addEventListener(
@@ -173,7 +169,7 @@ export function Transitioner({
       );
       return undefined;
     },
-    [acknowledgement, render, retire, router],
+    [acknowledgement, presenter, router],
   );
 
   useBeforePaint(
@@ -222,10 +218,10 @@ export function Transitioner({
             type: "onRendered",
             ...getLocationChangeInfo(resolvedLocation, resolvedLocation),
           });
-        if (committedMatches.current === matches) {
+        if (presenter.committed === matches) {
           emitRendered();
         } else {
-          render(matches);
+          presenter.render(matches);
           acknowledgement.push(matches, (rendered) => {
             if (rendered) emitRendered();
           });
@@ -235,7 +231,7 @@ export function Transitioner({
       }
       return undefined;
     },
-    [acknowledgement, committedMatches, render, router, router.history],
+    [acknowledgement, presenter, router, router.history],
   );
 
   return null;

@@ -14,6 +14,7 @@ type NavigationAttempt = {
 type NavigationBroker = {
   blockers: Set<RegisteredNavigationBlocker>;
   pendingAttempt?: NavigationAttempt;
+  run: (onBlocked: () => void, navigate: () => void) => NavigationAttempt;
   unregisterHistoryBlocker: () => void;
 };
 
@@ -34,38 +35,36 @@ export function registerNavigationBlocker(
   };
 }
 
+/** Returns the attempt when blockers are registered, so callers can wait. */
 export function runNavigationAttempt(
   router: AnyRouter,
   onBlocked: () => void,
   navigate: () => void,
-): { isBlockerPending: () => boolean } {
+): Readonly<NavigationAttempt> | undefined {
   const broker = navigationBrokers.get(router);
-  if (broker === undefined) {
-    navigate();
-    return settledNavigationAttempt;
-  }
-  const previousAttempt = broker.pendingAttempt;
-  const attempt: NavigationAttempt = { blockersPending: true, onBlocked };
-  broker.pendingAttempt = attempt;
-  try {
-    navigate();
-  } finally {
-    const current = broker.pendingAttempt;
-    if (current === attempt) attempt.blockersPending = false;
-    if (current === attempt || current === undefined) {
-      broker.pendingAttempt = previousAttempt;
-    }
-  }
-  return { isBlockerPending: () => attempt.blockersPending };
+  if (broker !== undefined) return broker.run(onBlocked, navigate);
+  navigate();
+  return undefined;
 }
-
-const settledNavigationAttempt = {
-  isBlockerPending: () => false,
-};
 
 function createNavigationBroker(router: AnyRouter): NavigationBroker {
   const broker: NavigationBroker = {
     blockers: new Set(),
+    run(onBlocked, navigate) {
+      const previousAttempt = broker.pendingAttempt;
+      const attempt: NavigationAttempt = { blockersPending: true, onBlocked };
+      broker.pendingAttempt = attempt;
+      try {
+        navigate();
+      } finally {
+        const current = broker.pendingAttempt;
+        if (current === attempt) attempt.blockersPending = false;
+        if (current === attempt || current === undefined) {
+          broker.pendingAttempt = previousAttempt;
+        }
+      }
+      return attempt;
+    },
     unregisterHistoryBlocker: router.history.block({
       blockerFn: (args: BlockerFnArgs) => runNavigationBlockers(broker, args),
       enableBeforeUnload: () => {

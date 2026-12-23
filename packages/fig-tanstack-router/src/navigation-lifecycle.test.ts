@@ -41,7 +41,7 @@ describe("navigation broker", () => {
     if (blockerResult === undefined) throw new Error("Blocker did not run.");
     await expect(blockerResult).rejects.toBe(failure);
 
-    expect(attempt.isBlockerPending()).toBe(false);
+    expect(attempt?.blockersPending).toBe(false);
     expect(cancel).toHaveBeenCalledOnce();
     unregister();
   });
@@ -173,11 +173,11 @@ describe("navigation broker", () => {
       );
     });
 
-    expect(outerAttempt.isBlockerPending()).toBe(false);
-    expect(innerAttempt?.isBlockerPending()).toBe(true);
+    expect(outerAttempt?.blockersPending).toBe(false);
+    expect(innerAttempt?.blockersPending).toBe(true);
     releaseInner();
     await waitForPath(router, "/next");
-    expect(innerAttempt?.isBlockerPending()).toBe(false);
+    expect(innerAttempt?.blockersPending).toBe(false);
     expect(cancelOuter).not.toHaveBeenCalled();
     expect(cancelInner).not.toHaveBeenCalled();
     unregister();
