@@ -1,3 +1,91 @@
+## @bgub/fig-reconciler@2.3.2
+
+### Bound runaway synchronous work in `act()`
+
+`act()` now rejects with a diagnostic when synchronous work repeatedly refills its queue and prevents it from settling.
+
+### Keep Activity reveals consistent with surrounding content
+
+A synchronous reveal now waits to show hidden updates from a later batch until the surrounding content updates with them.
+
+### Prevent infinite updates from uncached external store snapshots
+
+Fig now throws during development rendering when consecutive `getSnapshot` calls disagree. In all builds, repeated store changes between render and subscription or mutation hit the maximum update depth instead of hanging the tab.
+
+### Bug Fixes
+
+- Buffer hook updates dispatched while a concurrent render is yielded in an interleaved queue until the render finishes or resets, preventing torn commits when a same-lane batch arrives between time slices.
+
+### Restore controlled inputs after ignored edits
+
+Text inputs, textareas, checkboxes, radio groups, and selects now return to their committed values when an event handler leaves state unchanged. Accepted text edits keep the caret in place.
+
+### Retry suspended initial values in useDeferredValue
+
+When a mount suspends without a Suspense boundary, Fig can now show the initial value as soon as its data resolves while the final value is still loading. This also prevents `act()` from looping on the suspended mount.
+
+### Run effect aborts children-first and before setups
+
+Effect phases (`useBeforeLayout`, `useBeforePaint`, and `useReactive`) now execute children-first and run every abort in a phase before any setup begins, matching React so sibling resource handoffs cannot be clobbered. Subtree deletions, root unmounts, and Activity/Suspense hides also abort children before their parents.
+
+### Skip exits for hidden ViewTransition boundaries
+
+When an Activity reveals and replaces a keyed ViewTransition in the same commit, only the new boundary enters. The previously hidden boundary no longer fires an exit callback.
+
+### Hide server content while Suspense hydrates
+
+Hiding an Activity now immediately hides server-rendered Suspense content inside it. Siblings outside the boundary stay visible and keep their DOM nodes.
+
+### Revert suspended optimistic updates when the action settles
+
+Suspense restores the committed value without waiting for the discarded optimistic value's data to load.
+
+### Simplify data store internals and reduce bundle size
+
+- Unify data store entry settlement, failure, retention timers, and parked transfer-form resumption while eliminating boxed state wrappers, eager error `WeakSet`s, and redundant key-encoding allocations.
+- Pass lanes directly into `publish()` instead of retaining `entry.lane`, preventing stale transition lanes from leaking into later watch failures.
+- Share `withDataStore` and move controller attachment helpers into `data.ts` to keep renderer store stubs decoupled from `data-store.ts`.
+
+### Reduce DOM renderer code
+
+Event listeners, metadata claims, and hydration bookkeeping use less code, which shrinks client bundles.
+
+If outside code removes a Fig-owned `<title>` or `<meta>` from the document head, the next update to one of its claims inserts it again.
+
+Custom renderers no longer need `isTargetWithinSuspenseBoundary`; it has been removed from `HostConfig`. Use `getEnclosingSuspenseBoundaryStart` to support event-driven hydration.
+
+### Smaller reconciler
+
+- Simplify how the reconciler tracks updates that arrive during a yielded render, reducing bundle size.
+- Fix a component inside a Suspense boundary briefly showing older state than the rest of the page, when an interrupted render had been about to show that boundary's fallback.
+- Check that a custom renderer implements the host methods a feature needs only in development, and name the missing method in the error. Production builds no longer run these checks.
+
+### Speed up View Transition commits
+
+Commits that animate many `ViewTransition` boundaries are several times faster, because every surface is measured before any transition name is written. The planner also uses less code.
+
+An element keeps its own `view-transition-name` and `view-transition-class` when a commit changes them and stops animating that element. Previously the old values were restored.
+
+### Preserve inline CSS and JavaScript during server rendering
+
+Keep operators such as `>` and `&&` intact in HTML script and style text, protect against premature closing tags, and recognize the escaped source during hydration.
+
+### Keep Suspense updates together
+
+- Prevent a Suspense boundary from revealing part of a discarded batch while a sibling is still suspended.
+
+### Track pending hook updates when a Suspense primary hides
+
+Pending hook updates queued while a Suspense primary was visible are now tracked when the boundary switches to its fallback, so they are released once their batch commits on the visible tree instead of causing torn frames or dropped updates on reveal.
+
+### Retry Suspense fallbacks when pending pre-fallback batches resolve
+
+When a Suspense boundary falls back while its primary still holds pending updates from another batch (such as an Idle or Transition batch queued while visible or inside a hidden Activity), those lanes are now retained on the Suspense boundary so it retries and reveals atomically once that batch resolves.
+
+### Fix out-of-sync state after a Suspense boundary falls back
+
+- Components inside a Suspense boundary no longer reveal one update behind the rest of the page. This happened when the boundary suspended before rendering them and another update of the same priority arrived during that render.
+
 ## @bgub/fig-reconciler@2.3.1
 
 ### Fix lifecycle and cancellation edge cases found by formal verification

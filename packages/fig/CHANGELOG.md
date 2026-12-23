@@ -1,3 +1,45 @@
+## @bgub/fig@2.3.2
+
+### Block JavaScript URLs in host attributes
+
+Fig now replaces `javascript:` URLs in `href`, `src`, `action`, `formaction`, and `xlink:href` with a URL that throws when used. This applies to client mounts, updates, and server-rendered HTML.
+
+### Fix data retention and hydration edge cases
+
+- Cap finite retention at the longest delay `setTimeout` supports (about 24.8 days) instead of evicting almost immediately.
+- Keep inactive cleanup scheduled when `refreshData` is called on a resource with no loader.
+- Validate every key passed to `hydrate` before writing any entry.
+
+### Reload hydrated data invalidated before its first read
+
+- Invalidating a hydrated or awaited transfer form before a resource consumes it now discards the form, so the next load fetches a live value instead of rebuilding the old one and marking it fresh.
+- Invalidating a key whose streamed transfer form is still on its way now drops that form when it arrives, even if nothing had read the key yet. An explicit `hydrate` after the invalidation still applies.
+- A streamed transfer form that arrives after its key got a value another way is always dropped, so it can no longer replace newer data after an invalidation or eviction.
+
+### Shrink asset helpers and built-in components
+
+Stylesheet, preload, module preload, and preconnect assets share one code path, and bundlers can drop built-in components such as `Activity` when an app does not use them.
+
+### Simplify data store internals and reduce bundle size
+
+- Unify data store entry settlement, failure, retention timers, and parked transfer-form resumption while eliminating boxed state wrappers, eager error `WeakSet`s, and redundant key-encoding allocations.
+- Pass lanes directly into `publish()` instead of retaining `entry.lane`, preventing stale transition lanes from leaking into later watch failures.
+- Share `withDataStore` and move controller attachment helpers into `data.ts` to keep renderer store stubs decoupled from `data-store.ts`.
+
+### Shrink and speed up the Payload decoder
+
+The Payload decoder uses less code, and large payloads that arrive in several chunks decode faster.
+
+`decodePayloadStream` now throws when its stream is already locked by another reader. Previously the returned promise never settled.
+
+### Preserve inline CSS and JavaScript during server rendering
+
+Keep operators such as `>` and `&&` intact in HTML script and style text, protect against premature closing tags, and recognize the escaped source during hydration.
+
+### Align SSR style serialization with DOM rendering
+
+Server rendering now ignores numeric and bigint style values and warns in development, just like the DOM renderer. Server rendering and hydration agree on CSS names for `cssFloat` and vendor-prefixed properties.
+
 ## @bgub/fig@2.3.1
 
 ### Fix lifecycle and cancellation edge cases found by formal verification
