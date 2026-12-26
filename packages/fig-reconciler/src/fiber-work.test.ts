@@ -13,7 +13,7 @@ import {
 } from "./fiber-work.ts";
 
 describe("fiber work", () => {
-  it("folds subtree-visible work while excluding sparse-index work", () => {
+  it("folds subtree-visible work while excluding host update work", () => {
     const flags = childSubtreeFlags({
       flags:
         PlacementFlag |
@@ -25,7 +25,9 @@ describe("fiber work", () => {
       subtreeFlags: EffectFlag,
     });
 
-    expect(flags).toBe(PlacementFlag | ViewTransitionStaticFlag | EffectFlag);
+    expect(flags).toBe(
+      PlacementFlag | CommitIndexedFlag | ViewTransitionStaticFlag | EffectFlag,
+    );
   });
 
   it("clears transient work while retaining static capabilities", () => {

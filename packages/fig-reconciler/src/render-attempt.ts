@@ -7,6 +7,7 @@ interface WorkOwner {
 }
 
 interface QueueRead<Hook> {
+  owner: WorkOwner;
   candidate: Hook;
   committed: Hook;
   retryLanes: Lanes;
@@ -86,10 +87,92 @@ export function record<Owner extends WorkOwner>(
 
 export function recordQueuedHook<Queued>(
   attempt: RenderAttempt<WorkOwner, unknown, Queued>,
+  owner: WorkOwner,
   candidate: Queued,
   committed: Queued,
 ): void {
-  attempt.queuedHooks.push({ candidate, committed, retryLanes: NoLanes });
+  record(attempt, owner);
+  attempt.queuedHooks.push({
+    owner,
+    candidate,
+    committed,
+    retryLanes: NoLanes,
+  });
+}
+
+// What one fiber contributed to a paused attempt.
+interface WorkRecord<Owner, Queued> {
+  order: number;
+  reader?: OwnerReads<Owner>;
+  queuedHooks?: QueueRead<Queued>[];
+}
+
+export type WorkRecords<Owner, Queued> = Map<
+  WorkOwner,
+  WorkRecord<Owner, Queued>
+>;
+
+// Takes the journal out of a paused attempt without releasing its reads.
+// Suspense retries stay behind: a boundary that captured renders again.
+export function detachRecords<Owner extends WorkOwner, Queued>(
+  attempt: RenderAttempt<Owner, unknown, Queued>,
+  records: WorkRecords<Owner, Queued>,
+): void {
+  attempt.commitIndex.forEach((owner, order) => records.set(owner, { order }));
+  for (const reader of attempt.readers) {
+    const entry = records.get(reader.owner);
+    if (entry === undefined) records.set(reader.owner, { order: 0, reader });
+    else entry.reader = reader;
+  }
+  for (const read of attempt.queuedHooks) {
+    const entry = records.get(read.owner);
+    if (entry !== undefined) (entry.queuedHooks ??= []).push(read);
+  }
+  attempt.commitIndex = [];
+  attempt.readers = [];
+  attempt.retries = [];
+  attempt.queuedHooks = [];
+  attempt.reads = new Map();
+}
+
+// Puts the work of reused fibers back in the order in which it was recorded.
+export function adoptRecords<Owner extends WorkOwner, Queued>(
+  attempt: RenderAttempt<Owner, unknown, Queued>,
+  records: WorkRecords<Owner, Queued>,
+  owners: Owner[],
+): void {
+  owners.sort(
+    (a, b) => (records.get(a)?.order ?? 0) - (records.get(b)?.order ?? 0),
+  );
+  for (const owner of owners) {
+    const entry = records.get(owner);
+    if (entry === undefined) continue;
+    records.delete(owner);
+    owner.flags &= ~CommitIndexedFlag;
+    record(attempt, owner);
+    if (entry.reader !== undefined) {
+      attempt.readers.push(entry.reader);
+      if (entry.reader.data !== undefined)
+        attempt.reads.set(owner, entry.reader.data);
+    }
+    if (entry.queuedHooks !== undefined)
+      attempt.queuedHooks.push(...entry.queuedHooks);
+  }
+}
+
+export function releaseRecords<Owner extends WorkOwner, Queued>(
+  attempt: RenderAttempt<Owner, unknown, Queued>,
+  records: WorkRecords<Owner, Queued>,
+  owners: Iterable<WorkOwner> = records.keys(),
+): void {
+  for (const owner of owners) {
+    const data = records.get(owner)?.reader?.data;
+    records.delete(owner);
+    if (data !== undefined && data.size !== 0) {
+      attempt.release?.(data);
+      data.clear();
+    }
+  }
 }
 
 export function checkpoint(

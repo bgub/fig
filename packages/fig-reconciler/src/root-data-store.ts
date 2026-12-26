@@ -106,12 +106,8 @@ export function createRootDataStore(host: FigDataStoreHost): FigDataStore {
     areDataDependenciesConsistent(reads: FigDataReads): boolean {
       return inner?.areDataDependenciesConsistent(reads) ?? true;
     },
-    commitDataDependencies(
-      owner: object,
-      previousOwner: object | null,
-      reads?: FigDataReads,
-    ): boolean {
-      return inner?.commitDataDependencies(owner, previousOwner, reads) ?? true;
+    commitDataDependencies(owner: object, reads?: FigDataReads): boolean {
+      return inner?.commitDataDependencies(owner, reads) ?? true;
     },
     holdDataRead(reads: FigDataReads, canonicalKey: string): void {
       inner?.holdDataRead(reads, canonicalKey);

@@ -214,7 +214,7 @@ describe("updates that arrive while a render is yielded", () => {
     bCommits.length = 0;
     bAborts.length = 0;
 
-    const injected = yieldAt(5, () => {
+    const injected = yieldAt(4, () => {
       setB(1);
     });
 
@@ -270,7 +270,7 @@ describe("updates that arrive while a render is yielded", () => {
     expect(container.textContent).toBe("00loading");
     observedSnapshots.length = 0;
 
-    const injected = yieldAt(5, () => {
+    const injected = yieldAt(4, () => {
       gateResolved = true;
       gate.resolve(undefined);
       setPrimary(2);

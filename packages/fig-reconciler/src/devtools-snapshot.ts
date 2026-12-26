@@ -82,7 +82,6 @@ interface DevtoolsFiber {
   boundaryState: unknown;
   child: DevtoolsFiber | null;
   sibling: DevtoolsFiber | null;
-  alternate: DevtoolsFiber | null;
   lanes: Lanes;
   childLanes: Lanes;
   contextDependencies: DevtoolsContextDependency[] | null;
@@ -234,14 +233,7 @@ function devtoolsDataResourceKeys(
   node: DevtoolsFiber,
   dataStore: DevtoolsRoot["dataStore"],
 ): string[] {
-  const keys = dataStore.inspectDataDependencyCanonicalKeys(node);
-  if (keys.length > 0 || node.alternate === null) return keys;
-  // Committed reads live on whichever generation rendered last: every render
-  // marks the fiber dirty, so commit migrates the keys onto the committing
-  // generation and clears the other. A fiber cloned by a parent update that
-  // then bails out never re-reads, leaving its keys on the previous
-  // generation — at most one of the pair ever holds them.
-  return dataStore.inspectDataDependencyCanonicalKeys(node.alternate);
+  return dataStore.inspectDataDependencyCanonicalKeys(node);
 }
 
 function appendDevtoolsChildSnapshots(
@@ -308,15 +300,11 @@ function recordDevtoolsHostFiber(
 }
 
 function devtoolsFiberId(node: DevtoolsFiber): number {
-  const existing =
-    devtoolsFiberIds.get(node) ??
-    (node.alternate === null
-      ? undefined
-      : devtoolsFiberIds.get(node.alternate));
+  const existing = devtoolsFiberIds.get(node);
+  if (existing !== undefined) return existing;
 
-  const id = existing ?? nextDevtoolsFiberId++;
+  const id = nextDevtoolsFiberId++;
   devtoolsFiberIds.set(node, id);
-  if (node.alternate !== null) devtoolsFiberIds.set(node.alternate, id);
   return id;
 }
 
