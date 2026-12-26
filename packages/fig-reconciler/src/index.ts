@@ -6062,7 +6062,7 @@ export function createRenderer<Container, Instance, TextInstance>(
           (child.tag === HostTag &&
             host.shouldCommitUpdate?.(
               child.type as string,
-              child.props,
+              child.committedProps,
               child.props,
             ) === true)))
     );

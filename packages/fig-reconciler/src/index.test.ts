@@ -17,6 +17,7 @@ import {
   readPromise,
   Suspense,
   type StartTransition,
+  type StateSetter,
   stylesheet,
   title,
   transition,
@@ -2819,6 +2820,43 @@ describe("reconciler", () => {
     commitUpdate.mockClear();
     flushSync(() => root.render(element));
     expect(commitUpdate).toHaveBeenCalledTimes(1);
+    flushSync(() => root.unmount());
+  });
+
+  it("compares an untouched host against its last committed props", () => {
+    let comparing = false;
+    const commitUpdate = vi.fn();
+    const { createRoot, flushSync } = createRenderer({
+      ...host,
+      shouldCommitUpdate: (_type, previous, next) =>
+        comparing && previous !== next,
+      commitUpdate,
+    });
+    const root = createRoot(new TestElement("root"));
+    let update!: StateSetter<number>;
+    function Sibling() {
+      const [count, setCount] = useState(0);
+      update = setCount;
+      return count;
+    }
+    const sibling = createElement(Sibling, null);
+    const show = (field: FigNode) =>
+      flushSync(() => root.render(createElement("p", null, field, sibling)));
+    const first = createElement("input", { value: "same" });
+    const second = createElement("input", { value: "same" });
+
+    show(first);
+    // Equal props need no host update, so the first props stay committed.
+    show(second);
+    expect(commitUpdate).not.toHaveBeenCalled();
+
+    comparing = true;
+    flushSync(() => update(1));
+    const inputs = commitUpdate.mock.calls.filter(
+      ([, , next]) => next === second.props,
+    );
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0][1]).toBe(first.props);
     flushSync(() => root.unmount());
   });
 
