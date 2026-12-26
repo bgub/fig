@@ -799,6 +799,53 @@ describe("ViewTransition", () => {
     }
   });
 
+  it("names an untouched boundary from its last committed props", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const captures: string[] = [];
+    const ownerDocument = document as unknown as MockViewTransitionDocument;
+    const previousStart = ownerDocument.startViewTransition;
+    ownerDocument.startViewTransition = (update) => {
+      const { style } = container.querySelector("#card") as HTMLElement & {
+        style: { viewTransitionClass?: string };
+      };
+      captures.push(`${style.viewTransitionName}.${style.viewTransitionClass}`);
+      update();
+      return { finished: Promise.resolve(), ready: Promise.resolve() };
+    };
+    const card = (name: string) =>
+      createElement(
+        "div",
+        null,
+        createElement(
+          ViewTransition,
+          { name, default: `${name}-class` },
+          createElement("section", { id: "card" }, name),
+        ),
+      );
+    const root = createRoot(container);
+    const show = (className: string, content: ReturnType<typeof card>) =>
+      act(() =>
+        transition(() =>
+          root.render(createElement("main", { class: className }, content)),
+        ),
+      );
+
+    try {
+      await show("wide", card("before"));
+      const after = card("after");
+      await show("wide", after);
+      captures.length = 0;
+      // Only the layout around the boundary changes.
+      await show("dense", after);
+      expect(captures).toEqual(["after.after-class"]);
+    } finally {
+      ownerDocument.startViewTransition = previousStart;
+      await act(() => root.unmount());
+      container.remove();
+    }
+  });
+
   it("hides canceled groups at ready and keeps moved ones", async () => {
     const container = document.createElement("div");
     document.body.append(container);

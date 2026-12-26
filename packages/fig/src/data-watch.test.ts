@@ -30,7 +30,7 @@ function read<TArgs extends unknown[], T>(
   try {
     return store.readData(resource, args, reads);
   } finally {
-    store.commitDataDependencies(owner, null, reads);
+    store.commitDataDependencies(owner, reads);
   }
 }
 
@@ -59,7 +59,7 @@ describe("watched data resources", () => {
     await flushMicrotasks();
     expect(contexts).toHaveLength(0);
 
-    store.commitDataDependencies({}, null, speculative);
+    store.commitDataDependencies({}, speculative);
     expect(contexts).toHaveLength(0);
     await flushMicrotasks();
     expect(contexts).toHaveLength(1);
@@ -76,7 +76,7 @@ describe("watched data resources", () => {
     store.hydrate([{ key: ["watched", "a"], value: "hydrated" }]);
     const reads: FigDataReads = new Map();
     store.readData(resource, ["a"], reads);
-    store.commitDataDependencies({}, null, reads);
+    store.commitDataDependencies({}, reads);
     await flushMicrotasks();
     expect(contexts).toHaveLength(0);
     store.dispose();
@@ -657,7 +657,7 @@ describe("watch review fixes", () => {
       const boundaryReads: FigDataReads = new Map();
       for (const [key] of childReads) store.holdDataRead(boundaryReads, key);
       store.releaseDataReads(childReads);
-      store.commitDataDependencies(boundary, null, boundaryReads);
+      store.commitDataDependencies(boundary, boundaryReads);
       await vi.advanceTimersByTimeAsync(10 * 60 * 1_000);
       expect(contexts).toHaveLength(1);
       expect(contexts[0]?.signal.aborted).toBe(false);
@@ -667,7 +667,7 @@ describe("watch review fixes", () => {
       contexts[0]?.publish("first");
       expect(schedule).toHaveBeenCalledWith(boundary, null);
       expect(read(store, child, resource, ["a"])).toBe("first");
-      store.commitDataDependencies(boundary, boundary);
+      store.commitDataDependencies(boundary);
       await vi.advanceTimersByTimeAsync(0);
       expect(contexts).toHaveLength(1);
       expect(contexts[0]?.signal.aborted).toBe(false);
@@ -690,7 +690,7 @@ describe("watch review fixes", () => {
     const boundaryReads: FigDataReads = new Map();
     for (const [key] of childReads) store.holdDataRead(boundaryReads, key);
     store.releaseDataReads(childReads);
-    store.commitDataDependencies(boundary, null, boundaryReads);
+    store.commitDataDependencies(boundary, boundaryReads);
     await flushMicrotasks();
     expect(contexts[0]?.signal.aborted).toBe(false);
 
@@ -989,7 +989,7 @@ describe("ownership across cancellation and eviction", () => {
     // A committed boundary also waits on the key...
     const boundaryReads: FigDataReads = new Map();
     for (const [key] of pendingReads) store.holdDataRead(boundaryReads, key);
-    store.commitDataDependencies(boundary, null, boundaryReads);
+    store.commitDataDependencies(boundary, boundaryReads);
     await flushMicrotasks();
 
     // ...and goes away while the other render is still in progress.
@@ -1104,7 +1104,7 @@ it("keeps a pending load through read handoff until its committed owner leaves",
     await flushMicrotasks();
     expect(signal?.aborted).toBe(false);
     const owner = {};
-    store.commitDataDependencies(owner, null, second);
+    store.commitDataDependencies(owner, second);
     store.releaseDataReads(second);
     await flushMicrotasks();
     expect(signal?.aborted).toBe(false);
@@ -1661,7 +1661,7 @@ describe("data store review regressions", () => {
       try {
         store.readData(resource, [], reads);
       } catch {}
-      store.commitDataDependencies(owner, null, reads);
+      store.commitDataDependencies(owner, reads);
       await flushMicrotasks();
       expect(capturedContext).toBeDefined();
       expect(capturedContext!.signal.aborted).toBe(true);
@@ -1698,7 +1698,7 @@ describe("data store review regressions", () => {
     const reads: FigDataReads = new Map();
     try {
       expect(store.readData(resource, [], reads)).toBe("initial");
-      store.commitDataDependencies(owner, null, reads);
+      store.commitDataDependencies(owner, reads);
       await flushMicrotasks();
       expect(watchContext).toBeDefined();
 

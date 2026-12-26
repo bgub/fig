@@ -48,13 +48,21 @@ Fig skips a fiber when its props are identical, it has no work in the current la
 There are two cases:
 
 1. If descendants are also clean, Fig adopts the committed children without cloning them. Render and commit walks skip the whole subtree.
-2. If a descendant has work, Fig clones the immediate children and descends. Unchanged siblings keep their prop identity and bail out naturally.
+2. If a descendant has work, Fig descends into the children that have work and leaves out the others.
 
 This is why Fig has no `memo()`. Stable child identity already skips unchanged siblings; `useMemo(() => <Panel />, deps)` can deliberately pin a larger subtree.
 
 Context invalidation is lazy. Providers do not eagerly walk their entire subtree. Each consumer records the value it read, and a would-be skip point checks changed providers before adopting the subtree. Per-fiber context summaries prune that search and nested providers stop it. Each summary is a conservative 32-bit mask of the context reads in that subtree, including the fiber itself. Contexts may share a bit; collisions only broaden the search, while exact context identity and value comparisons determine which consumers update.
 
 Suspense boundaries always run their begin phase because hidden primary content may need a retry.
+
+## Permanent And Work Fibers
+
+Each mounted node has one permanent fiber for as long as it is mounted, and `root.current` stays the same fiber from commit to commit. A render creates a work fiber for each mounted node it visits; `alternate` links the two until commit. A new node renders straight into its permanent fiber. Commit applies host mutations, moves the finished work into the permanent fibers, and only then runs callbacks and effects, so user code never observes a half-moved tree. Nothing outside a render may keep a work fiber: subscriptions, effect owners, queues, and retries refer to the permanent one.
+
+A parent may leave out children that a render does not need to visit. Its work fiber then links only the visited children, and the full list is the permanent list with the visited children in place of their permanent fibers. This applies when a parent bails out, and also when it renders and every child keeps its position, type, key, and existence. A child is left out when its props are identical, it has no work in the current lanes, and it reads no context that changed. The first difference in the list starts it over with all children.
+
+All children are visited where something reads the whole finished list: hydration, visibility changes, error boundaries, host instances that are still being assembled, and view transitions.
 
 ## Strict Development Rendering
 
