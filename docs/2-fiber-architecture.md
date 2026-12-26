@@ -6,13 +6,13 @@ At a high level, a Fig update moves through three phases: **trigger**, **render*
 
 ## Render phase
 
-Fig keeps track of a committed fiber generation called `current` and builds a work-in-progress generation through `alternate` links. `current` reflects what's in the DOM.
+Every mounted node has one permanent fiber. The tree of permanent fibers is called `current`, and it reflects what's in the DOM. A render makes a temporary **work fiber** for each node that it visits, linked to the permanent one through `alternate`.
 
-In the **render phase**, Fig builds the work-in-progress tree by walking depth-first, calling component functions and reconciling what they return. Each unit of work is called a **fiber**. Fibers represent components as well as host nodes (such as DOM elements), text, and boundaries. Clean subtrees can reuse their committed children, while changed fibers receive flags describing the work that commit must perform.
+In the **render phase**, Fig builds the work tree by walking depth-first, calling component functions and reconciling what they return. Each unit of work is called a **fiber**. Fibers represent components as well as host nodes (such as DOM elements), text, and boundaries. Clean subtrees keep their permanent fibers and get no work fibers. Changed fibers receive flags describing the work that commit must perform.
 
 Each component fiber stores its hooks in a `Hook[]` array in call order. Fig reuses the array until a render needs to change a hook. A `useState` entry stores the following fields.
 
-- `memoizedState` — the state computed for this fiber generation
+- `memoizedState` — the state computed for this render
 - `queue.dispatch` — the setter, i.e. `setCount` (this never changes)
 - `queue.pending` — an array of state updates in dispatch order, each stored as `{ action, lane }`
 - `baseState` + `baseQueue` — the rebase ledger
@@ -25,7 +25,7 @@ You may be wondering what `lane`, `baseState`, and `baseQueue` are. I'll talk ab
 
 ## Commit phase
 
-In the **commit phase**, Fig synchronously applies those changes to the DOM and sets `root.current` to the finished work. The previous generation remains linked through `alternate` and can be reused by the next render. It uses flags set in the render phase to intelligently skip subtrees.
+In the **commit phase**, Fig synchronously applies those changes to the DOM and then moves the result from the work fibers into the permanent ones. The work fibers are garbage after that. Commit uses flags set in the render phase to intelligently skip subtrees.
 
 ## Scheduling
 
@@ -34,7 +34,7 @@ Fiber introduces one key capability: interruptible rendering. Fig can pause a re
 This solves two problems, both rooted in the **event loop**. JavaScript runs one **macrotask** at a time: a normal chunk of work such as a click handler, a timer, or a Fig scheduler callback. When that finishes, JavaScript runs every queued **microtask**: small follow-up jobs such as promise callbacks and `queueMicrotask` callbacks. Only after both are done can the browser paint, process input, or start the next macrotask. Fig posts its scheduler macrotasks with `MessageChannel` in browsers and `setImmediate` in Node.
 
 - **Motivation 1:** The browser can't paint and process input while a task is running! So an expensive render would cause keyboard input, button interaction, etc. to feel super laggy when those should be instant.
-- **Motivation 2:** Some updates are more valuable than others. If we have a high-priority update, we want to discard work on a lower priority update and replay it later so the most important parts of an application remain snappy.
+- **Motivation 2:** Some updates are more valuable than others. If we have a high-priority update, we want to set work on a lower priority update aside and finish it later so the most important parts of an application remain snappy.
 
 Fiber solves this in the following way:
 
@@ -50,7 +50,7 @@ Each render selects a set of lanes led by the highest-priority pending work. Tra
 
 ## Interrupts
 
-What happens when you're in the middle of rendering a tree and receive a higher-priority update? Fig discards the current WIP tree and starts working on the higher-priority state update. This ensures things stay fast.
+What happens when you're in the middle of rendering a tree and receive a higher-priority update? Fig pauses the current work tree and starts working on the higher-priority state update. This ensures things stay fast. Afterwards Fig resumes the paused tree: it keeps the components that nothing has changed since, and renders only the others again.
 
 Interruption explains how a higher-priority update can jump ahead, but it creates an ordering problem: a render may skip an earlier, lower-priority update while applying a later one. We keep track of `baseState` and `baseQueue` so the skipped update can be replayed later without changing the order in which the updates were dispatched.
 
@@ -78,6 +78,6 @@ function Counter() {
 
 `ExpensiveChart` is slow to render. The user clicks "add ten", and while Fig is rendering that update in the background, they click "double".
 
-Fig cancels the expensive transition render and starts a sync render. It skips the earlier `+10` update, pins `baseState` at `1`, and adds that update to `baseQueue`. Then it applies `c => c * 2`, producing `2`. Because an earlier update was skipped, Fig also adds a priority-cleared clone of `c => c * 2` to `baseQueue` so it will run again during the replay.
+Fig pauses the expensive transition render and starts a sync render. It skips the earlier `+10` update, pins `baseState` at `1`, and adds that update to `baseQueue`. Then it applies `c => c * 2`, producing `2`. Because an earlier update was skipped, Fig also adds a priority-cleared clone of `c => c * 2` to `baseQueue` so it will run again during the replay.
 
-Fig commits `2` so the click feels instant. Later, the transition render replays from `baseState`: it applies `c => c + 10` to `1`, producing `11`, then applies the cloned `c => c * 2`, producing `22`. The updates appear at different times, but the final result preserves their original dispatch order.
+Fig commits `2` so the click feels instant. Later, the transition render resumes. `Counter` changed in the meantime, so it replays from `baseState`: it applies `c => c + 10` to `1`, producing `11`, then applies the cloned `c => c * 2`, producing `22`. The updates appear at different times, but the final result preserves their original dispatch order.

@@ -9,6 +9,7 @@ import {
   dataResource,
   type DataResourceWatchContext,
   ErrorBoundary,
+  type FigNode,
   meta,
   type Props,
   readContext,
@@ -4697,5 +4698,420 @@ describe("reconciler", () => {
     expect(uncaught).toEqual([]);
     expect(togglerSignals.every((signal) => signal.aborted)).toBe(true);
     expect(siblingSignals.every((signal) => signal.aborted)).toBe(true);
+  });
+
+  it("places newly mounted host children before untouched permanent siblings under partial children", () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+    let toggleTail: (() => void) | null = null;
+    let toggleEarly: (() => void) | null = null;
+
+    function Slot({
+      id,
+      bindToggle,
+    }: {
+      id: number;
+      bindToggle?: (fn: () => void) => void;
+    }) {
+      const [open, setOpen] = useState(false);
+      bindToggle?.(() => setOpen((value) => !value));
+      return open ? createElement("b", null, `[${id}]`) : null;
+    }
+
+    function Empty() {
+      return null;
+    }
+
+    const width = 40;
+    const children = Array.from({ length: width }, (_, index) => {
+      if (index === 2) {
+        return createElement(Slot, {
+          key: index,
+          id: index,
+          bindToggle: (fn) => {
+            toggleEarly = fn;
+          },
+        });
+      }
+      if (index === 35) {
+        return createElement(Slot, {
+          key: index,
+          id: index,
+          bindToggle: (fn) => {
+            toggleTail = fn;
+          },
+        });
+      }
+      if (index === 36) return createElement(Empty, { key: index });
+      return createElement("span", { key: index }, `${index}`);
+    });
+    const tree = createElement("section", null, children);
+
+    flushSync(() => root.render(tree));
+    expect(container.textContent).not.toContain("[35]");
+
+    // The only visited child must walk past Empty (index 36) to anchor before span 37.
+    flushSync(() => toggleTail?.());
+    expect(container.textContent).toContain("34[35]37");
+
+    flushSync(() => toggleEarly?.());
+    expect(container.textContent).toContain("1[2]3");
+    expect(container.textContent).toContain("34[35]37");
+
+    // Multiple dirty children in one commit both land at their exact sibling anchors.
+    flushSync(() => {
+      toggleEarly?.();
+      toggleTail?.();
+    });
+    expect(container.textContent).not.toContain("[2]");
+    expect(container.textContent).not.toContain("[35]");
+    expect(container.textContent).toContain("13");
+    expect(container.textContent).toContain("3437");
+  });
+
+  it("preserves skipped lower-priority sibling lanes across higher-priority partial commits", async () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+    let setUrgent: ((value: string) => void) | null = null;
+    let setDeferred: ((value: string) => void) | null = null;
+
+    function DeferredLeaf() {
+      const [value, set] = useState("t0");
+      setDeferred = set;
+      return createElement("span", null, value);
+    }
+
+    function UrgentLeaf() {
+      const [value, set] = useState("u0");
+      setUrgent = set;
+      return createElement("span", null, value);
+    }
+
+    const items = Array.from({ length: 40 }, (_, index) => {
+      if (index === 5) return createElement(DeferredLeaf, { key: index });
+      if (index === 38) return createElement(UrgentLeaf, { key: index });
+      return createElement("i", { key: index }, ".");
+    });
+
+    flushSync(() => root.render(createElement("section", null, items)));
+    expect(container.textContent).toContain("t0");
+    expect(container.textContent).toContain("u0");
+
+    // Queue a lower-priority transition on child 5, then flush a sync update on child 38.
+    transition(() => setDeferred?.("t1"));
+    flushSync(() => setUrgent?.("u1"));
+    expect(container.textContent).toContain("t0");
+    expect(container.textContent).toContain("u1");
+
+    // The skipped transition lane on child 5 must survive complete() and commit.
+    await waitForHostTurns();
+    expect(container.textContent).toContain("t1");
+    expect(container.textContent).toContain("u1");
+  });
+
+  it("updates untouched context consumers when a provider changes above a wide parent with a dirty child", () => {
+    const Theme = createContext("light");
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+    let setCount: ((value: number) => void) | null = null;
+
+    function Consumer() {
+      return createElement("span", null, readContext(Theme));
+    }
+
+    function Counter() {
+      const [count, set] = useState(0);
+      setCount = set;
+      return createElement("b", null, count);
+    }
+
+    const wide = createElement(
+      "section",
+      null,
+      Array.from({ length: 40 }, (_, index) => {
+        if (index === 10) return createElement(Consumer, { key: index });
+        if (index === 38) return createElement(Counter, { key: index });
+        return createElement("i", { key: index }, "");
+      }),
+    );
+
+    flushSync(() =>
+      root.render(createElement(Theme, { value: "light" }, wide)),
+    );
+    expect(container.textContent).toBe("light0");
+
+    // Change provider value AND schedule a state update on child 38 together.
+    flushSync(() => {
+      setCount?.(1);
+      root.render(createElement(Theme, { value: "dark" }, wide));
+    });
+    expect(container.textContent).toBe("dark1");
+  });
+
+  it("reverts to a previously rendered element", () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+
+    const firstRow = createElement(
+      "li",
+      { key: "a" },
+      createElement("span", null, "first"),
+    );
+    const secondRow = createElement(
+      "li",
+      { key: "a" },
+      createElement("span", null, "second"),
+    );
+
+    function List({ row }: { row: ReturnType<typeof createElement> }) {
+      return createElement("ul", null, row);
+    }
+
+    flushSync(() => root.render(createElement(List, { row: firstRow })));
+    expect(container.textContent).toBe("first");
+
+    flushSync(() => root.render(createElement(List, { row: secondRow })));
+    expect(container.textContent).toBe("second");
+
+    // Reverting to the exact original element/props reference must still update
+    // the DOM back to "first".
+    flushSync(() => root.render(createElement(List, { row: firstRow })));
+    expect(container.textContent).toBe("first");
+  });
+
+  it("discards children matched in place when their list changes structure or suspends", async () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+    let resolveGate: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      resolveGate = resolve;
+    });
+    let shouldSuspend = false;
+
+    function MaybeSuspend() {
+      if (shouldSuspend) readPromise(gate);
+      return createElement("b", null, "ok");
+    }
+
+    function App({ label, extra }: { label: string; extra: boolean }) {
+      return createElement(
+        Suspense,
+        { fallback: createElement("em", null, "fallback") },
+        createElement(
+          "div",
+          null,
+          createElement("span", { key: "s" }, label),
+          createElement(MaybeSuspend, { key: "m" }),
+          extra ? createElement("i", { key: "e" }, "!") : null,
+        ),
+      );
+    }
+
+    flushSync(() =>
+      root.render(createElement(App, { label: "v0", extra: false })),
+    );
+    expect(container.textContent).toBe("v0ok");
+
+    // The span matches in place before the new trailing child starts the list over.
+    flushSync(() =>
+      root.render(createElement(App, { label: "v1", extra: true })),
+    );
+    expect(container.textContent).toBe("v1ok!");
+
+    // The span has an update to commit when MaybeSuspend discards the primary.
+    shouldSuspend = true;
+    flushSync(() =>
+      root.render(createElement(App, { label: "v2", extra: true })),
+    );
+    expect(container.textContent).toBe("fallback");
+
+    shouldSuspend = false;
+    resolveGate();
+    await waitForHostTurns();
+    expect(container.textContent).toBe("v2ok!");
+  });
+
+  it("settles deeply nested fiber trees without stack overflow", () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+
+    function Nested({ depth, value }: { depth: number; value: string }) {
+      if (depth === 0) return createElement("span", null, value);
+      return createElement(Nested, { depth: depth - 1, value });
+    }
+
+    flushSync(() =>
+      root.render(createElement(Nested, { depth: 600, value: "a" })),
+    );
+    expect(container.textContent).toBe("a");
+
+    flushSync(() =>
+      root.render(createElement(Nested, { depth: 600, value: "b" })),
+    );
+    expect(container.textContent).toBe("b");
+  });
+
+  it("commits host updates in document order", () => {
+    const log: string[] = [];
+    const orderedHost: HostConfig<TestElement, TestElement, TestText> = {
+      ...host,
+      commitUpdate(instance, previousProps, nextProps) {
+        host.commitUpdate(instance, previousProps, nextProps);
+        if (nextProps.id !== undefined) {
+          log.push(`${String(nextProps.id)}:${String(nextProps.title)}`);
+        }
+      },
+    };
+    const { createRoot, flushSync } = createRenderer(orderedHost);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+
+    function Comp({
+      id,
+      title,
+      children,
+    }: {
+      id: string;
+      title: string;
+      children?: FigNode;
+    }) {
+      return createElement("item", { id, title }, children);
+    }
+
+    function App({ value }: { value: string }) {
+      return createElement(
+        "section",
+        null,
+        createElement("item", { id: "a", title: value }),
+        createElement(Comp, { id: "b", title: value }),
+        createElement(
+          "p",
+          { id: "p1", title: value },
+          createElement("item", { id: "c", title: value }),
+          createElement(
+            "item",
+            { id: "d", title: value },
+            createElement("item", { id: "e", title: value }),
+          ),
+        ),
+        createElement(
+          Comp,
+          { id: "f", title: value },
+          createElement("item", { id: "g", title: value }),
+        ),
+        createElement(
+          "p",
+          { id: "p2", title: value },
+          createElement("item", { id: "h", title: value }),
+          createElement(Comp, { id: "i", title: value }),
+          createElement("item", { id: "j", title: value }),
+        ),
+        createElement("item", { id: "k", title: value }),
+      );
+    }
+
+    flushSync(() => root.render(createElement(App, { value: "old" })));
+    log.length = 0;
+
+    flushSync(() => root.render(createElement(App, { value: "new" })));
+    expect(log).toEqual([
+      "a:new",
+      "b:new",
+      "p1:new",
+      "c:new",
+      "d:new",
+      "e:new",
+      "f:new",
+      "g:new",
+      "p2:new",
+      "h:new",
+      "i:new",
+      "j:new",
+      "k:new",
+    ]);
+  });
+
+  it("restarts a list in full when a later child no longer matches in place", () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+    const still = (key: string) => createElement("i", { key }, key);
+    const kept = ["a", "b", "c"].map(still);
+    const show = (...children: FigNode[]) => {
+      flushSync(() => root.render(createElement("p", null, children)));
+      return container.textContent;
+    };
+
+    show(...kept);
+    const list = container.childNodes[0] as TestElement;
+    const [a, b, c] = list.childNodes;
+    // Unchanged elements are left out until the first difference.
+    expect(show(kept[0], kept[2], kept[1])).toBe("acb");
+    expect(list.childNodes).toEqual([a, c, b]);
+    expect(show(kept[0], still("d"))).toBe("ad");
+    expect(show(kept[0], still("d"), kept[2])).toBe("adc");
+    expect(list.childNodes[0]).toBe(a);
+  });
+
+  it("finds every child with work in a wide list", async () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+    const setters: Array<(value: string) => void> = [];
+
+    function Row({ index }: { index: number }) {
+      const [value, set] = useState(".");
+      setters[index] = set;
+      return createElement("i", null, value);
+    }
+    const rows = (count: number) =>
+      createElement(
+        "ul",
+        null,
+        Array.from({ length: count }, (_, index) =>
+          createElement(Row, { key: index, index }),
+        ),
+      );
+    const text = (count: number, changed: Record<number, string>) =>
+      Array.from({ length: count }, (_, i) => changed[i] ?? ".").join("");
+
+    flushSync(() => root.render(rows(60)));
+    flushSync(() => {
+      for (const index of [50, 3, 3, 41]) setters[index]("x");
+    });
+    expect(container.textContent).toBe(text(60, { 3: "x", 41: "x", 50: "x" }));
+
+    // More rows than the list remembers, in two lanes.
+    transition(() => {
+      for (let index = 0; index < 40; index += 1) setters[index]("y");
+    });
+    flushSync(() => setters[55]("z"));
+    expect(container.textContent).toBe(
+      text(60, { 3: "x", 41: "x", 50: "x", 55: "z" }),
+    );
+    await waitForHostTurns();
+    const y = Object.fromEntries(
+      Array.from({ length: 40 }, (_, i) => [i, "y"]),
+    );
+    expect(container.textContent).toBe(
+      text(60, { ...y, 41: "x", 50: "x", 55: "z" }),
+    );
+
+    // A row takes its pending work along when it is removed.
+    transition(() => {
+      setters[59]("gone");
+      setters[34]("w");
+    });
+    flushSync(() => root.render(rows(58)));
+    await waitForHostTurns();
+    expect(container.textContent).toBe(
+      text(58, { ...y, 34: "w", 41: "x", 50: "x", 55: "z" }),
+    );
   });
 });

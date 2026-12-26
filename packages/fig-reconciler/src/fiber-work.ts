@@ -59,6 +59,27 @@ export const DataDependencyFlag = 1 << 21;
 // when an enclosing host node is removed as a unit.
 export const OutOfBandStaticFlag = 1 << 22;
 
+// A temporary fiber: its alternate is the node's permanent fiber, which takes
+// over its content at commit. Bubbles, so settling finds every one of them.
+export const WorkFiberFlag = 1 << 23;
+
+// child links only the children this render visited. The rest of the permanent
+// fiber's list is unchanged and in the same places.
+export const PartialChildrenFlag = 1 << 24;
+
+// A list long enough that finding its children with work is worth remembering.
+export const WideChildrenStaticFlag = 1 << 25;
+// This render found its partial children without reading the whole list.
+export const TrackedChildrenFlag = 1 << 26;
+
+// This fiber comes from a paused render and has not been checked yet.
+export const PausedFlag = 1 << 27;
+// The fiber skipped its own render, whatever happened below it.
+export const BailoutFlag = 1 << 28;
+// This boundary caught in this render. Bubbles, because a resumed render tries
+// the boundary's content again rather than keeping a fallback for it.
+export const CapturedFlag = 1 << 29;
+
 export type Flag = number;
 
 export const MutationMask =
@@ -66,14 +87,18 @@ export const MutationMask =
 export const HostUpdateMask = UpdateFlag | TextContentFlag;
 
 // These marks never enter subtreeFlags. Host updates are found through the
-// sparse commit index; membership and cache marks are not descendant work.
+// sparse commit index; cache and traversal marks are not descendant work.
 const SubtreeMaskedFlags =
   AssetFlag |
-  CommitIndexedFlag |
   DataDependencyFlag |
   HostUpdateMask |
   HoistedStaticFlag |
-  SingletonStaticFlag;
+  SingletonStaticFlag |
+  PartialChildrenFlag |
+  WideChildrenStaticFlag |
+  TrackedChildrenFlag |
+  PausedFlag |
+  BailoutFlag;
 // Static facts survive commits and bailouts so adopted and deleted subtrees
 // remain searchable without rebuilding their summaries.
 export const StaticFlagsMask =
@@ -83,7 +108,8 @@ export const StaticFlagsMask =
   DehydratedStaticFlag |
   PortalStaticFlag |
   LiveHookStaticFlag |
-  OutOfBandStaticFlag;
+  OutOfBandStaticFlag |
+  WideChildrenStaticFlag;
 
 export function childSubtreeFlags(node: {
   flags: Flag;
