@@ -62,7 +62,7 @@ Each mounted node has one permanent fiber for as long as it is mounted, and `roo
 
 A parent may leave out children that a render does not need to visit. Its work fiber then links only the visited children, and the full list is the permanent list with the visited children in place of their permanent fibers. This applies when a parent bails out, and also when it renders and every child keeps its position, type, key, and existence. A child is left out when its props are identical, it has no work in the current lanes, and it reads no context that changed. The first difference in the list starts it over with all children.
 
-All children are visited where something reads the whole finished list: hydration, visibility changes, error boundaries, host instances that are still being assembled, and surfaces that a view transition measures.
+All children are visited where something reads the whole finished list: hydration, visibility changes, error boundaries, host instances that are still being assembled, and view transitions.
 
 ## Strict Development Rendering
 

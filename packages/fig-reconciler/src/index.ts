@@ -839,9 +839,6 @@ interface Fiber<
   effects: Effect[] | null;
   contextDependencies: ContextDependency[] | null;
   contextMask: number;
-  // Lazily allocated only for hoisted hosts and Assets fibers. Keep cold
-  // lifecycle state after the topology and work fields.
-  assetResourceOwner: AssetResourceOwner | null;
   // The fiber tag discriminates this union.
   // Activity state is shared by both generations so stale return chains see
   // the committed visibility state.
@@ -884,7 +881,6 @@ function createFiber<Container, Instance, TextInstance>(
     effects: null,
     contextDependencies: null,
     contextMask: 0,
-    assetResourceOwner: null,
     boundaryState: null,
     hiddenPrimaryChild: null,
   };
@@ -1835,7 +1831,10 @@ export function createRenderer<Container, Instance, TextInstance>(
       root.renderLanes = nextLanes;
       root.attemptId += 1;
       root.changedContextMask = 0;
-      root.fullChildren = false;
+      root.fullChildren =
+        commitCoordinator?.viewTransitions === true &&
+        (nextLanes & ~ViewTransitionEligibleLanes) === NoLanes &&
+        (root.current.subtreeFlags & ViewTransitionStaticFlag) !== 0;
       for (const marker of root.hiddenUpdates)
         if (marker.interleaved) marker.interleaved = false;
       resetContextStack(root);
@@ -4438,14 +4437,13 @@ export function createRenderer<Container, Instance, TextInstance>(
             // Shared instances need their declaring asset owner, not
             // whichever fiber last matched the DOM node.
             let source = root.current;
-            walkFiberSubtree(root.current, (node) => {
-              if (
-                assetOwner === undefined
-                  ? isHost(node) && node.stateNode === instance
-                  : node.assetResourceOwner === assetOwner
-              )
-                source = node;
-            });
+            if (assetOwner !== undefined) {
+              source = assetOwner as unknown as F;
+            } else {
+              walkFiberSubtree(root.current, (node) => {
+                if (isHost(node) && node.stateNode === instance) source = node;
+              });
+            }
             root.uncaughtErrorInfo = errorInfoFor(source, error);
             throw error;
           }
@@ -4888,9 +4886,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         before = null;
       }
       if (node.alternate !== null) {
-        visitFinishedChildren(node, (child) =>
-          insertHostSubtree(root, child, before),
-        );
+        insertHostChildren(root, node, before);
       }
     }
   }
@@ -4927,9 +4923,28 @@ export function createRenderer<Container, Instance, TextInstance>(
       return;
     }
     if (node.tag === PortalTag) return;
-    visitFinishedChildren(node, (child) =>
-      insertHostSubtree(root, child, before),
-    );
+    insertHostChildren(root, node, before);
+  }
+
+  function insertHostChildren(
+    root: R,
+    parent: F,
+    before: HostNode<Instance, TextInstance> | null,
+  ): void {
+    const partial = (parent.flags & PartialChildrenFlag) !== 0;
+    let visited = partial ? parent.child : null;
+    for (
+      let child = partial ? parent.alternate!.child : parent.child;
+      child !== null;
+    ) {
+      const next: F | null = child.sibling;
+      if (visited?.alternate === child) {
+        child = visited;
+        visited = child.sibling;
+      }
+      insertHostSubtree(root, child, before);
+      child = next;
+    }
   }
 
   function commitUpdate(node: F): void {
@@ -4984,17 +4999,10 @@ export function createRenderer<Container, Instance, TextInstance>(
         instance,
         previousProps,
         node.props,
-        assetResourceOwner(node),
+        permanentOf(node) as unknown as AssetResourceOwner,
       ) ?? instance;
 
-    if (next !== instance) adoptSwappedHoistedInstance(node, next);
-  }
-
-  // The host returns a fully updated shared instance. Adopt it on both
-  // alternates so subsequent updates and release target the live node.
-  function adoptSwappedHoistedInstance(node: F, next: Instance): void {
-    node.stateNode = next;
-    if (node.alternate !== null) node.alternate.stateNode = next;
+    if (next !== instance) node.stateNode = next;
   }
 
   function commitHydratedSuspenseBoundary(node: F): void {
@@ -5024,7 +5032,6 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function markHostCommitted(node: F): void {
     node.committedProps = node.props;
-    if (node.alternate !== null) node.alternate.committedProps = node.props;
   }
 
   function markHostSubtreeCommitted(parent: F, clearFlags: boolean): void {
@@ -5043,13 +5050,9 @@ export function createRenderer<Container, Instance, TextInstance>(
       hoistedHost.commitHoistedInstance(
         instance,
         node.props,
-        assetResourceOwner(node),
+        permanentOf(node) as unknown as AssetResourceOwner,
       ) ?? instance;
-    if (resolved === instance) return;
-
-    // The identity resolved to a shared live instance (e.g. inserted while
-    // this render was suspended); drop the stale duplicate.
-    adoptSwappedHoistedInstance(node, resolved);
+    if (resolved !== instance) node.stateNode = resolved;
   }
 
   // Runs before the mutation walk, and owns only steady-state updates:
@@ -5162,7 +5165,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         (cursor.committedProps?.assets as FigAssetResourceList | undefined) ??
           null,
         cursor.props.assets as FigAssetResourceList,
-        assetResourceOwner(cursor),
+        permanentOf(cursor) as unknown as AssetResourceOwner,
       );
       markHostCommitted(cursor);
       cursor.flags &= ~AssetFlag;
@@ -5327,7 +5330,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   function releaseHoistedInstance(node: F): void {
     hoistedHost.removeHoistedInstance(
       node.stateNode as Instance,
-      assetResourceOwner(node),
+      permanentOf(node) as unknown as AssetResourceOwner,
     );
   }
 
@@ -5341,10 +5344,9 @@ export function createRenderer<Container, Instance, TextInstance>(
     host.commitAssetResources(
       node.committedProps.assets as FigAssetResourceList,
       null,
-      assetResourceOwner(node),
+      permanentOf(node) as unknown as AssetResourceOwner,
     );
     node.committedProps = null;
-    if (node.alternate !== null) node.alternate.committedProps = null;
   }
 
   function hostParent(
@@ -6020,7 +6022,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       effects: null,
       contextDependencies: current.contextDependencies,
       contextMask: current.contextMask,
-      assetResourceOwner: current.assetResourceOwner,
       boundaryState: current.boundaryState,
       hiddenPrimaryChild: null,
     };
@@ -6032,35 +6033,16 @@ export function createRenderer<Container, Instance, TextInstance>(
   // A list of children in the same places can leave out the ones this render
   // has no reason to visit: no fiber, no begin, and no commit walk for them.
   function canLeaveOutChildren(root: R, parent: F): boolean {
-    if (
-      (parent.flags & WorkFiberFlag) === 0 ||
-      root.fullChildren ||
-      root.hydrationScope !== null ||
-      root.clearContainerBeforeCommit ||
+    return (
+      (parent.flags & WorkFiberFlag) !== 0 &&
+      !root.fullChildren &&
+      root.hydrationScope === null &&
+      !root.clearContainerBeforeCommit &&
       // A host predicate may throw into this boundary, not past it.
-      parent.tag === ErrorBoundaryTag ||
+      parent.tag !== ErrorBoundaryTag &&
       // An assembled host collects its children's instances again.
-      (isHost(parent) && parent.committedProps === null)
-    ) {
-      return false;
-    }
-    if (
-      commitCoordinator?.viewTransitions !== true ||
-      (root.renderLanes & ~ViewTransitionEligibleLanes) !== NoLanes
-    ) {
-      return true;
-    }
-    // The planner measures unchanged surfaces beside changed ones.
-    if ((parent.alternate!.subtreeFlags & ViewTransitionStaticFlag) !== 0)
-      return false;
-    for (
-      let node: F | null = parent;
-      node !== null && node.tag !== HostTag;
-      node = node.return
-    ) {
-      if (node.tag === ViewTransitionTag) return false;
-    }
-    return true;
+      (!isHost(parent) || parent.committedProps !== null)
+    );
   }
 
   function hasWork(root: R, child: F): boolean {
@@ -6070,7 +6052,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       contextDependenciesChanged(child, root) ||
       child.props !== child.memoizedProps ||
       ((child.tag === HostTag || child.tag === AssetsTag) &&
-        (child.props !== child.committedProps ||
+        (child.committedProps === null ||
           (child.tag === HostTag &&
             host.shouldCommitUpdate?.(
               child.type as string,
@@ -6094,34 +6076,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       fiber.props.nodeValue === child &&
       fiber.committedProps?.nodeValue === child
     );
-  }
-
-  // Every child of a finished fiber, including the ones this render left out.
-  function visitFinishedChildren(
-    parent: F,
-    visit: (child: F) => boolean | void,
-  ): void {
-    if ((parent.flags & PartialChildrenFlag) !== 0)
-      visitFinishedList(parent.alternate!.child, parent.child, visit);
-    else visitFinishedList(parent.child, null, visit);
-  }
-
-  // Reads each visited fiber in place of the permanent one it is about to
-  // replace. Returning true stops.
-  function visitFinishedList(
-    first: F | null,
-    visited: F | null,
-    visit: (child: F) => boolean | void,
-  ): void {
-    for (let child = first; child !== null;) {
-      const next: F | null = child.sibling;
-      if (visited?.alternate === child) {
-        child = visited;
-        visited = child.sibling;
-      }
-      if (visit(child) === true) return;
-      child = next;
-    }
   }
 
   function cloneChildFibers(root: R, parent: F): void {
@@ -6219,18 +6173,6 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function portalTarget(node: F): Parent<Container, Instance> {
     return node.props.target as Parent<Container, Instance>;
-  }
-
-  function assetResourceOwner(node: F): AssetResourceOwner {
-    // Lifecycle walks can retain either fiber generation. Normalize the
-    // identity on every access so acquisition and release cannot disagree.
-    const owner =
-      node.assetResourceOwner ??
-      node.alternate?.assetResourceOwner ??
-      ({} as AssetResourceOwner);
-    node.assetResourceOwner = owner;
-    if (node.alternate !== null) node.alternate.assetResourceOwner = owner;
-    return owner;
   }
 
   function rootOf(node: F): R {
@@ -7092,7 +7034,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       node.memoizedState = work.memoizedState;
       node.effects = work.effects;
       node.contextDependencies = work.contextDependencies;
-      node.assetResourceOwner = work.assetResourceOwner;
       node.boundaryState = work.boundaryState;
     } else {
       node.flags &= StaticFlagsMask;
