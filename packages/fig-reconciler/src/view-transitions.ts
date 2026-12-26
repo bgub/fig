@@ -242,7 +242,8 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
         cursor = cursor.sibling
       ) {
         layoutChanged =
-          (cursor.flags & PlacementFlag) !== 0 && cursor.alternate !== null;
+          (cursor.flags & PlacementFlag) !== 0 &&
+          committedFiber(cursor) !== null;
       }
 
       for (let cursor = node; cursor !== null; cursor = cursor.sibling) {
