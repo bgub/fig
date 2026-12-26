@@ -7,12 +7,15 @@ import {
 } from "./fiber-work.ts";
 import { DefaultLane, NoLanes, SyncLane } from "./lanes.ts";
 import {
+  adoptRecords,
   createRenderAttempt,
+  detachRecords,
   record,
   recordQueuedHook,
   checkpoint as renderCheckpoint,
   dataReads,
   observeStore,
+  releaseRecords,
   rollback,
   readKeys,
 } from "./render-attempt.ts";
@@ -45,11 +48,11 @@ it("releases discarded work for re-indexing without removing its other flags", (
 
 it("preserves nested retry lanes only while the fallback is retained", () => {
   const attempt = createRenderAttempt();
-  recordQueuedHook(attempt, "sibling", "before");
+  recordQueuedHook(attempt, owner(), "sibling", "before");
   const outer = renderCheckpoint(attempt);
-  recordQueuedHook(attempt, "outer", "before");
+  recordQueuedHook(attempt, owner(), "outer", "before");
   const inner = renderCheckpoint(attempt);
-  recordQueuedHook(attempt, "inner", "before");
+  recordQueuedHook(attempt, owner(), "inner", "before");
   rollback(attempt, inner, SyncLane);
   rollback(attempt, outer, DefaultLane);
   expect(attempt.queuedHooks.map((read) => read.retryLanes)).toEqual([
@@ -127,7 +130,7 @@ it("discards shadow observations before the real invocation", () => {
     getSnapshot: () => "shadow",
     value: "shadow",
   });
-  recordQueuedHook(attempt, "shadow", "previous");
+  recordQueuedHook(attempt, reader, "shadow", "previous");
   rollback(attempt, checkpoint);
   expect(reads.size).toBe(0);
   expect(attempt.reads.has(reader)).toBe(false);
@@ -170,4 +173,37 @@ it("validates interleaved store and data reads in owner order across rollback", 
     { owner: kept, stores: [read, read], data },
   ]);
   expect(readKeys(attempt)).toEqual(["kept"]);
+});
+
+it("moves the records of a paused attempt to the one that resumes it", () => {
+  const released: string[] = [];
+  const attempt = createRenderAttempt<ReturnType<typeof owner>>((reads) =>
+    released.push(...reads.keys()),
+  );
+  const first = owner();
+  const second = owner();
+  const dropped = owner();
+  const read = (key: string, node: ReturnType<typeof owner>) => {
+    record(attempt, node);
+    dataReads(attempt, node).set(key, { value: key } as never);
+  };
+  read("a", first);
+  read("b", second);
+  recordQueuedHook(attempt, second, "next", "previous");
+  read("c", dropped);
+
+  const records = new Map();
+  detachRecords(attempt, records);
+  rollback(attempt);
+  expect(attempt.commitIndex).toEqual([]);
+  expect(released).toEqual([]);
+
+  adoptRecords(attempt, records, [second, first]);
+  expect(attempt.commitIndex).toEqual([first, second]);
+  expect(attempt.reads.get(second)?.has("b")).toBe(true);
+  expect(attempt.queuedHooks).toHaveLength(1);
+
+  releaseRecords(attempt, records);
+  expect(released).toEqual(["c"]);
+  expect(records.size).toBe(0);
 });

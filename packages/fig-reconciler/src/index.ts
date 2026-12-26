@@ -51,6 +51,10 @@ import {
   type Thenable,
 } from "@bgub/fig/internal";
 import {
+  adoptRecords,
+  detachRecords,
+  releaseRecords,
+  type WorkRecords,
   createRenderAttempt,
   record,
   recordQueuedHook,
@@ -102,9 +106,12 @@ import {
   AssetFlag,
   AdoptedFlag,
   AssembledFlag,
+  BailoutFlag,
   BeforeLayoutEffectFlag,
   BeforePaintEffectFlag,
+  CapturedFlag,
   childSubtreeFlags,
+  CommitIndexedFlag,
   clearTransientFlags,
   ContextPropagationFlag,
   DataDependencyFlag,
@@ -122,6 +129,7 @@ import {
   PortalStaticFlag,
   OutOfBandStaticFlag,
   PartialChildrenFlag,
+  PausedFlag,
   ReactiveEffectFlag,
   SingletonStaticFlag,
   StaticFlagsMask,
@@ -970,6 +978,9 @@ interface FiberRoot<Container, Instance, TextInstance>
   changedContextMask: number;
   // This attempt changes the visibility of a subtree, so it visits whole lists.
   fullChildren: boolean;
+  // Oldest first.
+  paused: PausedRender<Container, Instance, TextInstance>[];
+  resuming: PausedRender<Container, Instance, TextInstance> | null;
   // Updates dispatched during that attempt. Marking their fibers waits for its
   // outcome: the attempt must neither re-render them nor owe their lanes, and a
   // committed reveal changes the lane of updates in a hidden Activity.
@@ -994,6 +1005,43 @@ interface FiberRoot<Container, Instance, TextInstance>
   clearContainerBeforeCommit: boolean;
   hydrationInitialElement: FigNode | typeof NoHydrationInitialElement;
 }
+
+// An unfinished render set aside for more urgent work, or because it suspended
+// or read an external value that changed. Its temporary fibers stay linked to
+// the permanent ones, which may move on before it resumes.
+interface PausedRender<Container, Instance, TextInstance> {
+  lanes: Lanes;
+  flags: number;
+  work: Fiber<Container, Instance, TextInstance>;
+  // Where to continue, once per pause. Later siblings have not started either.
+  next: Set<Fiber<Container, Instance, TextInstance>>;
+  // Fibers that began but did not complete: the ancestors of those.
+  incomplete: Set<Fiber<Container, Instance, TextInstance>>;
+  pausedAt: number;
+  // Fibers that an earlier pause left behind, and that no resume has reached.
+  since: Map<Fiber<Container, Instance, TextInstance>, number>;
+  records: WorkRecords<Fiber<Container, Instance, TextInstance>, QueuedHook>;
+  // While resuming: temporary fibers by permanent fiber, for children whose
+  // parent renders again but passes them the same props.
+  reusable: Map<
+    Fiber<Container, Instance, TextInstance>,
+    Fiber<Container, Instance, TextInstance>
+  >;
+  // The same for children that this render mounts, by their props.
+  mounts: Map<Props, Fiber<Container, Instance, TextInstance>>;
+  // While resuming: contexts with another value than the paused render read.
+  changedContextMask: number;
+}
+
+const MaxPausedRenders = 3;
+
+const RenderAgain = 0;
+const ContinueWithChildren = 1;
+const AlreadyComplete = 2;
+type ResumeStatus =
+  | typeof RenderAgain
+  | typeof ContinueWithChildren
+  | typeof AlreadyComplete;
 
 const RootParkedCommitFlag = 1 << 0;
 const RootDehydratedRetryFlag = 1 << 1;
@@ -1043,6 +1091,11 @@ export function createRenderer<Container, Instance, TextInstance>(
       | "unhideTextInstance"
     >
   >;
+  // When each permanent fiber, or something below it, last changed. Recorded
+  // only while a render is paused; the clock advances with every pause.
+  const changes = new WeakMap<F, { self: number; below: number }>();
+  let clock = 1;
+  let pausedCount = 0;
   const contextBits = new WeakMap<FigContext<unknown>, number>();
   let nextContextBit = 0;
   const roots = new WeakMap<object, R>();
@@ -1300,6 +1353,8 @@ export function createRenderer<Container, Instance, TextInstance>(
       attemptId: 0,
       changedContextMask: 0,
       fullChildren: false,
+      paused: [],
+      resuming: null,
       interleaved: [],
       hydrationScope: null,
       hydrationParent: null,
@@ -1527,6 +1582,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function markRootCompleted(root: R, remainingLanes: Lanes): void {
     markRootFinished(root, remainingLanes);
+    prunePaused(root, remainingLanes);
     // Release hidden Suspense primary updates once their batch commits, and
     // hidden Activity markers once their batch commits (keeping interleaved
     // markers that arrived during this render for the next batch).
@@ -1648,6 +1704,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     } catch (error) {
       if (error === PreservedSuspense) {
         const readyLanes = root.coalescedReadyLanes;
+        pauseRender(root);
         const flushedLanes = resetRootWork(root);
         root.suspendedLanes &= ~(readyLanes | flushedLanes);
         scheduleRoot(root);
@@ -1669,6 +1726,7 @@ export function createRenderer<Container, Instance, TextInstance>(
           suspendedLanes,
           readKeys(root.attempt),
         );
+        pauseRender(root);
         const flushedLanes = resetRootWork(root);
         const newlySuspended = suspendedLanes & ~(readyLanes | flushedLanes);
         if (deferredAttempt && newlySuspended !== NoLanes)
@@ -1749,6 +1807,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function forceClientRender(root: R): void {
+    prunePaused(root, NoLanes);
     deactivateHydration(root);
     root.clearContainerBeforeCommit = true;
     root.hydrationInitialElement = NoHydrationInitialElement;
@@ -1824,6 +1883,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       nextLanes !== NoLanes &&
       nextLanes !== root.renderLanes
     ) {
+      pauseRender(root);
       resetRootWork(root);
     }
 
@@ -1838,9 +1898,11 @@ export function createRenderer<Container, Instance, TextInstance>(
       for (const marker of root.hiddenUpdates)
         if (marker.interleaved) marker.interleaved = false;
       resetContextStack(root);
-      root.finishedWork = createWorkInProgress(root.current, {
-        children: null,
-      });
+      const paused = takePaused(root, nextLanes);
+      root.finishedWork =
+        paused === null
+          ? createWorkInProgress(root.current, { children: null })
+          : startResuming(root, paused);
       root.wip = root.finishedWork;
       if (root.hydrationScope !== null) prepareToHydrateRoot(root);
     }
@@ -1851,15 +1913,23 @@ export function createRenderer<Container, Instance, TextInstance>(
     let wip: F | null = root.wip;
     while (wip !== null) {
       if (canYield && shouldYieldToHost()) break;
+      let completed: boolean;
       try {
-        begin(root, wip);
+        const status =
+          root.resuming === null
+            ? RenderAgain
+            : resumeUnit(root, root.resuming, wip);
+        if (status === RenderAgain) begin(root, wip);
+        completed = status === AlreadyComplete;
       } catch (error) {
+        root.wip = wip;
         wip = handleThrownValue(root, wip, error);
         continue;
       }
       // Completion can climb past boundaries that belong to the leaf.
-      wip =
-        (wip.flags & AdoptedFlag) === 0 && wip.child !== null
+      wip = completed
+        ? nextUnit(root, wip)
+        : (wip.flags & AdoptedFlag) === 0 && wip.child !== null
           ? wip.child
           : completeUnit(root, wip);
     }
@@ -1962,6 +2032,10 @@ export function createRenderer<Container, Instance, TextInstance>(
     root.flags &= ~RootDeferredAttemptFlag;
     clearRootCallback(root);
     rollback(root.attempt);
+    if (root.resuming !== null) {
+      discardPaused(root, root.resuming);
+      root.resuming = null;
+    }
     const flushedLanes = flushInterleaved(root);
     // Keep shell hydration active across render restarts until first commit;
     // selective Suspense/Activity scopes belong only to the discarded attempt.
@@ -2031,6 +2105,332 @@ export function createRenderer<Container, Instance, TextInstance>(
     return null;
   }
 
+  function nextUnit(root: R, completed: F): F | null {
+    if (completed.sibling !== null) return completed.sibling;
+    return completed.return === null
+      ? null
+      : completeUnit(root, completed.return);
+  }
+
+  // Sets the unfinished render aside. The caller resets the root's work next,
+  // which releases everything this did not take.
+  function pauseRender(root: R): void {
+    const work = root.finishedWork;
+    if (
+      work === null ||
+      work === root.current ||
+      work === root.wip ||
+      // Changing visibility treats a whole subtree as new.
+      root.fullChildren ||
+      root.hydrationScope !== null ||
+      root.clearContainerBeforeCommit ||
+      root.coalescedReadyLanes !== NoLanes
+    ) {
+      return;
+    }
+    const earlier = root.resuming;
+    root.resuming = null;
+    const paused: PausedRender<Container, Instance, TextInstance> = {
+      lanes: root.renderLanes,
+      flags: root.flags & RootDeferredAttemptFlag,
+      work,
+      next: earlier?.next ?? new Set(),
+      incomplete: earlier?.incomplete ?? new Set(),
+      pausedAt: clock++,
+      since: new Map(),
+      records: earlier?.records ?? new Map(),
+      reusable: new Map(),
+      mounts: new Map(),
+      changedContextMask: 0,
+    };
+    if (root.wip !== null) paused.next.add(root.wip);
+    for (let node = root.wip; node !== null; node = node.return) {
+      if (node !== root.wip) paused.incomplete.add(node);
+      if (earlier === null) continue;
+      for (let left: F | null = node; left !== null; left = left.sibling) {
+        if ((left.flags & PausedFlag) !== 0)
+          paused.since.set(left, renderedAt(earlier, left));
+      }
+    }
+    detachRecords(root.attempt, paused.records);
+    // What suspended renders again. What an earlier pause rendered may not.
+    if (root.wip !== null && (root.wip.flags & PausedFlag) === 0)
+      releaseRecords(root.attempt, paused.records, [root.wip]);
+    if (earlier === null) pausedCount += 1;
+    root.paused.push(paused);
+    if (root.paused.length > MaxPausedRenders)
+      discardPaused(root, root.paused.shift()!);
+  }
+
+  function discardPaused(
+    root: R,
+    paused: PausedRender<Container, Instance, TextInstance>,
+  ): void {
+    pausedCount -= 1;
+    releaseRecords(root.attempt, paused.records);
+  }
+
+  // Keeps the paused renders whose lanes are all still pending.
+  function prunePaused(root: R, pendingLanes: Lanes): void {
+    if (root.paused.length === 0) return;
+    root.paused = root.paused.filter((paused) => {
+      if ((paused.lanes & ~pendingLanes) === NoLanes) return true;
+      discardPaused(root, paused);
+      return false;
+    });
+  }
+
+  function takePaused(
+    root: R,
+    lanes: Lanes,
+  ): PausedRender<Container, Instance, TextInstance> | null {
+    for (let i = root.paused.length - 1; i >= 0; i -= 1) {
+      const paused = root.paused[i];
+      if (
+        paused.lanes !== lanes &&
+        ((paused.lanes & ~lanes) !== NoLanes || !includesOnlyTransitions(lanes))
+      ) {
+        continue;
+      }
+      root.paused.splice(i, 1);
+      return paused;
+    }
+    return null;
+  }
+
+  function startResuming(
+    root: R,
+    paused: PausedRender<Container, Instance, TextInstance>,
+  ): F {
+    root.resuming = paused;
+    root.flags |= paused.flags;
+    // An uncommitted reader has no subscription that could have marked it, and
+    // the check before commit skips hidden ones.
+    for (const { reader } of paused.records.values()) {
+      if (
+        reader !== undefined &&
+        ((reader.data !== undefined &&
+          !root.dataStore.areDataDependenciesConsistent(reader.data)) ||
+          reader.stores?.some(snapshotChanged))
+      ) {
+        for (let node: F | null = reader.owner; node; node = node.return)
+          markChanged(node, node === reader.owner);
+      }
+    }
+    paused.work.flags |= PausedFlag;
+    return paused.work;
+  }
+
+  function renderedAt(
+    paused: PausedRender<Container, Instance, TextInstance>,
+    node: F,
+  ): number {
+    return paused.since.get(node) ?? paused.pausedAt;
+  }
+
+  function resumeFiber(
+    root: R,
+    paused: PausedRender<Container, Instance, TextInstance>,
+    node: F,
+  ): ResumeStatus {
+    node.flags &= ~PausedFlag;
+    paused.next.delete(node);
+    const owner = permanentOf(node);
+    if (owner !== node) owner.alternate = node;
+    const change = changes.get(owner);
+    const since = renderedAt(paused, node);
+    if (
+      (node.flags & CapturedFlag) === 0 &&
+      (change === undefined || change.self <= since) &&
+      !includesSomeLane(node.lanes, root.renderLanes) &&
+      !contextDependenciesChanged(node, root)
+    ) {
+      if (
+        !paused.incomplete.has(node) &&
+        (node.subtreeFlags & CapturedFlag) === 0 &&
+        (change === undefined || change.below <= since) &&
+        !includesSomeLane(node.childLanes, root.renderLanes) &&
+        (node.contextMask & paused.changedContextMask) === 0
+      ) {
+        adoptPausedSubtree(root, paused, node);
+        return AlreadyComplete;
+      }
+      if ((node.flags & BailoutFlag) === 0) {
+        continuePausedFiber(root, paused, node);
+        return ContinueWithChildren;
+      }
+    }
+    offerChildren(paused, node, node);
+    resetPausedFiber(root, paused, node);
+    return RenderAgain;
+  }
+
+  function adoptPausedSubtree(
+    root: R,
+    paused: PausedRender<Container, Instance, TextInstance>,
+    node: F,
+  ): void {
+    const owners: F[] = [];
+    walkFiberSubtree(node, (cursor) => {
+      const temporary = (cursor.flags & WorkFiberFlag) !== 0;
+      // Updates that arrive from now on must reach the reused fibers.
+      if (temporary) cursor.alternate!.alternate = cursor;
+      if ((cursor.flags & CommitIndexedFlag) !== 0) owners.push(cursor);
+      return (
+        hasAnyFlag(cursor, WorkFiberFlag | CommitIndexedFlag) &&
+        !(temporary && cursor.child === cursor.alternate!.child)
+      );
+    });
+    adoptRecords(root.attempt, paused.records, owners);
+  }
+
+  // Keeps what the fiber itself rendered and goes on with its children.
+  function continuePausedFiber(
+    root: R,
+    paused: PausedRender<Container, Instance, TextInstance>,
+    node: F,
+  ): void {
+    const incomplete = paused.incomplete.delete(node);
+    if (node.tag === SuspenseTag || node.tag === ErrorBoundaryTag)
+      node.renderCheckpoint = renderCheckpoint(root.attempt);
+    if (node.tag === ContextProviderTag) pushContextProvider(node, root);
+    adoptRecords(root.attempt, paused.records, [node]);
+    if ((node.flags & AssembledFlag) !== 0) {
+      // Children that render again would leave their old instances behind.
+      node.flags &= ~AssembledFlag;
+      node.stateNode = host.createInstance(
+        node.type as string,
+        node.props,
+        hostParent(node),
+      );
+    }
+
+    const partial = (node.flags & PartialChildrenFlag) !== 0;
+    const kept = node.child;
+    let previous: F | null = null;
+    let started = true;
+    node.child = null;
+    visitFinishedList(
+      partial ? node.alternate!.child : kept,
+      partial ? kept : null,
+      (child) => {
+        if (partial && (child.flags & WorkFiberFlag) === 0) {
+          // Left out before, but it may have work by now.
+          if (!hasWork(root, child)) return;
+          child = createWorkInProgress(child, child.props);
+          child.return = node;
+        } else {
+          if (incomplete && paused.next.has(child)) started = false;
+          if ((child.flags & PausedFlag) === 0) {
+            if (started) leavePaused(paused, child, node);
+            else resetPausedFiber(root, paused, child);
+          }
+          if (incomplete && paused.incomplete.has(child)) started = false;
+          child.sibling = null;
+        }
+        previous = appendChild(node, previous, child);
+      },
+    );
+  }
+
+  function leavePaused(
+    paused: PausedRender<Container, Instance, TextInstance>,
+    child: F,
+    parent: F,
+  ): void {
+    child.flags |= PausedFlag;
+    const since = paused.since.get(parent);
+    if (since !== undefined) paused.since.set(child, since);
+  }
+
+  // The parent renders again. Children that get the same props can still keep
+  // what the paused render did for them.
+  function offerChildren(
+    paused: PausedRender<Container, Instance, TextInstance>,
+    previous: F,
+    node: F,
+  ): void {
+    if (
+      node !== previous &&
+      node.tag === ContextProviderTag &&
+      !Object.is(node.props.value, previous.props.value)
+    ) {
+      paused.changedContextMask |= contextBit(node.type as FigContext<unknown>);
+    }
+    if (
+      (previous.flags & CapturedFlag) !== 0 ||
+      previous.child === previous.alternate?.child
+    )
+      return;
+    const incomplete = paused.incomplete.has(previous);
+    for (let child = previous.child; child !== null; child = child.sibling) {
+      if (
+        incomplete &&
+        paused.next.has(child) &&
+        (child.flags & PausedFlag) === 0
+      ) {
+        return;
+      }
+      if ((child.flags & WorkFiberFlag) !== 0)
+        paused.reusable.set(child.alternate!, child);
+      else paused.mounts.set(child.props, child);
+      if ((child.flags & PausedFlag) === 0)
+        leavePaused(paused, child, previous);
+      if (incomplete && paused.incomplete.has(child)) return;
+    }
+  }
+
+  // Starts the fiber over from its permanent content, in the place and with the
+  // props that its parent gave it.
+  function resetPausedFiber(
+    root: R,
+    paused: PausedRender<Container, Instance, TextInstance>,
+    node: F,
+  ): void {
+    paused.next.delete(node);
+    paused.incomplete.delete(node);
+    releaseRecords(root.attempt, paused.records, [node]);
+    const { index, slot, sibling, return: parent, hiddenPrimaryChild } = node;
+    const placed = node.flags & PlacementFlag;
+    if ((node.flags & WorkFiberFlag) !== 0) {
+      createWorkInProgress(
+        node.alternate!,
+        node.tag === RootTag ? { children: null } : node.props,
+        node,
+      );
+    } else {
+      Object.assign(
+        node,
+        createFiber<Container, Instance, TextInstance>(
+          node.tag,
+          node.type,
+          node.key,
+          node.props,
+          null,
+        ),
+      );
+    }
+    node.index = index;
+    node.slot = slot;
+    node.sibling = sibling;
+    node.return = parent;
+    node.hiddenPrimaryChild = hiddenPrimaryChild;
+    node.flags |= placed;
+  }
+
+  function resumeUnit(
+    root: R,
+    paused: PausedRender<Container, Instance, TextInstance>,
+    node: F,
+  ): ResumeStatus {
+    if ((node.flags & PausedFlag) !== 0) return resumeFiber(root, paused, node);
+    if ((node.flags & WorkFiberFlag) !== 0) {
+      const previous = paused.reusable.get(node.alternate!);
+      if (previous !== undefined) offerChildren(paused, previous, node);
+    }
+    return RenderAgain;
+  }
+
   function begin(root: R, node: F): void {
     const tag = node.tag;
     const alternate = node.alternate;
@@ -2064,7 +2464,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       if (!hasChildWork) {
         // The whole subtree is clean: adopt the committed children without
         // cloning and skip them entirely.
-        node.flags |= AdoptedFlag;
+        node.flags |= AdoptedFlag | BailoutFlag;
         node.child = alternate.child;
         return;
       }
@@ -2074,6 +2474,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       // Suspense always runs begin so hidden-primary retries are handled.
       if (tag !== SuspenseTag) {
         if (tag === ContextProviderTag) pushContextProvider(node, root);
+        node.flags |= BailoutFlag;
         cloneChildFibers(root, node);
         return;
       }
@@ -2774,6 +3175,8 @@ export function createRenderer<Container, Instance, TextInstance>(
     // work to rebuild, so it cannot adopt completed child output. A committed
     // hidden primary receives the same marking during its Activity reveal walk.
     if (previousSuspenseState !== null && currentPrimary === null) {
+      // Its primary has no permanent fiber to start over from.
+      node.flags |= CapturedFlag;
       markSubtreeLanes(previousSuspenseState.primaryChild, root.renderLanes);
     }
     beginSuspensePrimary(
@@ -3519,7 +3922,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     // A suspended mount may already have read the pending prefix. Commit
     // still owes the acknowledgement even when there is nothing to replay.
-    recordQueuedHook(root.attempt, hook, committed);
+    recordQueuedHook(root.attempt, owner, hook, committed);
     if (pending !== null) {
       const start = hook.readThrough - queue.offset;
       // Leave updates that arrived during this attempt for the next one.
@@ -4051,7 +4454,7 @@ export function createRenderer<Container, Instance, TextInstance>(
           old = old.sibling;
           continue;
         }
-        next = reuseChild(old, child);
+        next = reuseChild(root, old, child);
         if (next !== null) old = old.sibling;
       }
       if (next === null) {
@@ -4081,7 +4484,7 @@ export function createRenderer<Container, Instance, TextInstance>(
           const identity = key === null ? slot : String(key);
           const candidate = map.get(identity);
           if (candidate !== undefined) {
-            next = reuseChild(candidate, child);
+            next = reuseChild(root, candidate, child);
             if (next !== null) map.delete(identity);
           }
         }
@@ -4089,7 +4492,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
       // Reused work still carries its old index until placement is decided.
       if (next === null) {
-        next = fiberFrom(child);
+        next = resumeMount(root, parent, child) ?? fiberFrom(child);
         if (!isHydratingNewTree) next.flags |= PlacementFlag;
       } else if (forcePlacement || next.index < lastPlacedIndex) {
         next.flags |= PlacementFlag;
@@ -5647,6 +6050,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     else if (boundary.deletions !== null) record(root.attempt, boundary);
     retries.push({ boundary, thenable, lanes });
 
+    boundary.flags |= CapturedFlag;
     if (hydratingScope !== null) {
       const dehydrated = hydratingScope.state;
       // Hydrating this boundary suspended. Abandon the attempt and stay
@@ -5745,6 +6149,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     record(root.attempt, boundary);
     const state = createErrorBoundaryState(error, source);
     boundary.boundaryState = state;
+    boundary.flags |= CapturedFlag;
     reconcileCurrentChildren(
       boundary,
       errorBoundaryFallback(boundary, state),
@@ -5960,12 +6365,23 @@ export function createRenderer<Container, Instance, TextInstance>(
     markChildLanes(stopAt, lanes);
   }
 
+  function markChanged(node: F, self: boolean): void {
+    const owner = permanentOf(node);
+    let change = changes.get(owner);
+    if (change === undefined)
+      changes.set(owner, (change = { self: 0, below: 0 }));
+    change.below = clock;
+    if (self) change.self = clock;
+  }
+
   function markLanes(node: F, lane: Lane): void {
+    if (pausedCount !== 0) markChanged(node, true);
     node.lanes |= lane;
     if (node.alternate !== null) node.alternate.lanes |= lane;
   }
 
   function markChildLanes(node: F, lane: Lane): void {
+    if (pausedCount !== 0) markChanged(node, false);
     node.childLanes |= lane;
     if (node.alternate !== null) node.alternate.childLanes |= lane;
   }
@@ -5977,7 +6393,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     return (node.flags & WorkFiberFlag) !== 0 ? node.alternate! : node;
   }
 
-  function createWorkInProgress(current: F, props: Props): F {
+  function createWorkInProgress(current: F, props: Props, reset?: F): F {
     if (__DEV__ && (current.flags & WorkFiberFlag) !== 0)
       throw new Error(
         "Fig internal error: a temporary fiber outlived its render.",
@@ -5992,7 +6408,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         ? null
         : current.stateNode;
     // The same shape as createFiber, written once: renders make many of these.
-    const next: F = {
+    const work: F = {
       tag: current.tag,
       type: current.type,
       key: current.key,
@@ -6025,6 +6441,8 @@ export function createRenderer<Container, Instance, TextInstance>(
       boundaryState: current.boundaryState,
       hiddenPrimaryChild: null,
     };
+    // A leftover alternate may still belong to a paused render.
+    const next = reset === undefined ? work : Object.assign(reset, work);
     current.alternate = next;
 
     return next;
@@ -6092,12 +6510,41 @@ export function createRenderer<Container, Instance, TextInstance>(
         current = current.sibling;
         continue;
       }
-      const next = createWorkInProgress(current, current.props);
+      const next = visitChild(root, current, current.props);
       next.return = parent;
 
       previous = appendChild(parent, previous, next);
       current = current.sibling;
     }
+  }
+
+  function visitChild(root: R, current: F, props: Props): F {
+    const paused = root.resuming?.reusable.get(current);
+    if (paused === undefined || paused.props !== props)
+      return createWorkInProgress(current, props);
+    // Placement is decided again, from the committed position.
+    paused.index = current.index;
+    paused.slot = current.slot;
+    paused.flags = (paused.flags & ~PlacementFlag) | PausedFlag;
+    paused.sibling = null;
+    return paused;
+  }
+
+  function resumeMount(root: R, parent: F, child: NormalizedChild): F | null {
+    if (root.resuming === null || !isValidElement(child)) return null;
+    const { mounts } = root.resuming;
+    const paused = mounts.get(child.props);
+    if (
+      paused === undefined ||
+      paused.type !== child.type ||
+      paused.key !== child.key ||
+      permanentOf(paused.return!) !== permanentOf(parent)
+    ) {
+      return null;
+    }
+    mounts.delete(child.props);
+    paused.sibling = null;
+    return paused;
   }
 
   function appendChild(parent: F, previous: F | null, child: F): F {
@@ -6107,16 +6554,17 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   // Check type and select props together to avoid repeating brand checks.
-  function reuseChild(fiber: F, child: NormalizedChild): F | null {
+  function reuseChild(root: R, fiber: F, child: NormalizedChild): F | null {
     if (isValidElement(child)) {
       const matches = __DEV__
         ? matchesComponentFamily(fiber.type, child.type)
         : fiber.type === child.type;
-      return matches ? createWorkInProgress(fiber, child.props) : null;
+      return matches ? visitChild(root, fiber, child.props) : null;
     }
     if (typeof child === "string") {
       if (fiber.tag !== TextTag) return null;
-      return createWorkInProgress(
+      return visitChild(
+        root,
         fiber,
         fiber.props.nodeValue === child ? fiber.props : { nodeValue: child },
       );
@@ -6287,6 +6735,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         }
         try {
           flushSync(() => {
+            prunePaused(root, NoLanes);
             if (crashedRoots!.has(root) && root.element !== null) {
               crashedRoots!.delete(root);
               updateRoot(root, root.element);
@@ -6774,6 +7223,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function retryInconsistentStores(root: R): boolean {
     if (!markInconsistentStores(root)) return false;
+    pauseRender(root);
     resetRootWork(root);
     performRootWork(root, "sync");
     return true;
@@ -7017,6 +7467,8 @@ export function createRenderer<Container, Instance, TextInstance>(
     const node = permanentOf(work);
     if (!hidden && work.effects !== null) work.effects = null;
     if (work !== node) {
+      if (pausedCount !== 0)
+        markChanged(node, (work.flags & BailoutFlag) === 0);
       if (__DEV__) node.type = work.type;
       node.props = work.props;
       node.memoizedProps = work.memoizedProps;

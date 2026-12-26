@@ -64,6 +64,20 @@ A parent may leave out children that a render does not need to visit. Its work f
 
 All children are visited where something reads the whole finished list: hydration, visibility changes, error boundaries, host instances that are still being assembled, and view transitions.
 
+## Paused Renders
+
+Fig sets an unfinished render aside instead of discarding it when higher-priority work interrupts it, when it suspends and keeps the committed content, or when a store or data resource changed after it was read. A root keeps at most three paused renders. One resumes when its lanes are selected again, alone or, for transitions, together with others. A commit that takes any of its lanes drops it.
+
+Every update, context invalidation, and commit marks the permanent fibers it changes and their ancestors while a render is paused. On resume, each fiber falls into one of three cases:
+
+1. **Complete:** neither it nor its subtree changed. Fig keeps the subtree along with its recorded reads and commit work.
+2. **Unchanged:** only something below it changed or is unfinished. Fig keeps its output and continues with its children.
+3. **Changed:** it changed itself, has work in the current lanes, or reads a context whose value differs. It renders again from its permanent fiber. Children that receive identical props can still be kept.
+
+New components have no permanent state to compare with, so their context, store, and data reads are checked before their output is kept. Hidden readers have no subscription, so theirs are checked too. A boundary that captured an error or a suspension renders again. Recorded data reads stay retained until their fiber is kept, renders again, or its paused render is dropped; what suspended releases them immediately.
+
+Renders that hydrate or change the visibility of a subtree start over instead, and uncaught errors, hot refresh, and unmounting discard paused work. Resuming is an optimization: a render that starts over must produce the same tree.
+
 ## Strict Development Rendering
 
 Development is always strict; there is no `StrictMode` component or opt-out.
@@ -118,7 +132,7 @@ View transitions assign indexed mutations to the nearest transition boundary, to
 
 ## External Store Consistency
 
-Before committing concurrent work, Fig rechecks the external-store snapshots and data-resource values recorded by visible components in the render attempt. A mismatch or snapshot error discards the speculative tree and retries synchronously before host mutations or effects publish it. This also applies when `flushSync` finishes work that previously yielded, or when a finished tree resumes after being parked by a commit coordinator. A coordinator that delays the mutation transaction revalidates once more at mutation time. Stale transactions release their prepared capture without publishing hooks, effects, host mutations, or capture callbacks; fresh work is then scheduled. Fresh synchronous renders do not need the additional yield-consistency pass. Only client external-store reads register consistency observations with the render attempt. Server-snapshot reads register subscription work without a precommit client-snapshot check, preserving the hydration contract even after a selective hydration cursor clears. Their subscriptions reconcile the client snapshot after hydration commits. Client snapshot reads in the same transaction still undergo consistency validation.
+Before committing concurrent work, Fig rechecks the external-store snapshots and data-resource values recorded by visible components in the render attempt. A mismatch or snapshot error stops the speculative tree from committing and retries synchronously, rendering at least the inconsistent readers again, before host mutations or effects publish it. This also applies when `flushSync` finishes work that previously yielded, or when a finished tree resumes after being parked by a commit coordinator. A coordinator that delays the mutation transaction revalidates once more at mutation time. Stale transactions release their prepared capture without publishing hooks, effects, host mutations, or capture callbacks; fresh work is then scheduled. Fresh synchronous renders do not need the additional yield-consistency pass. Only client external-store reads register consistency observations with the render attempt. Server-snapshot reads register subscription work without a precommit client-snapshot check, preserving the hydration contract even after a selective hydration cursor clears. Their subscriptions reconcile the client snapshot after hydration commits. Client snapshot reads in the same transaction still undergo consistency validation.
 
 Data-resource subscription commit also compares the recorded values after subscriptions are installed. If commit callbacks changed data before its reader subscribed, the reader is scheduled again: synchronously for visible content, or at offscreen priority for hidden content. The commit completes before this correction runs; deferred captures release before the correction can publish.
 

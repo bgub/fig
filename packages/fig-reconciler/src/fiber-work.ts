@@ -67,6 +67,14 @@ export const WorkFiberFlag = 1 << 23;
 // fiber's list is unchanged and in the same places.
 export const PartialChildrenFlag = 1 << 24;
 
+// This fiber comes from a paused render and has not been checked yet.
+export const PausedFlag = 1 << 25;
+// The fiber skipped its own render, whatever happened below it.
+export const BailoutFlag = 1 << 26;
+// This boundary caught in this render. Bubbles, because a resumed render tries
+// the boundary's content again rather than keeping a fallback for it.
+export const CapturedFlag = 1 << 27;
+
 export type Flag = number;
 
 export const MutationMask =
@@ -74,16 +82,16 @@ export const MutationMask =
 export const HostUpdateMask = UpdateFlag | TextContentFlag;
 
 // These marks never enter subtreeFlags. Host updates are found through the
-// sparse commit index; membership, cache, and traversal marks are not
-// descendant work.
+// sparse commit index; cache and traversal marks are not descendant work.
 const SubtreeMaskedFlags =
   AssetFlag |
-  CommitIndexedFlag |
   DataDependencyFlag |
   HostUpdateMask |
   HoistedStaticFlag |
   SingletonStaticFlag |
-  PartialChildrenFlag;
+  PartialChildrenFlag |
+  PausedFlag |
+  BailoutFlag;
 // Static facts survive commits and bailouts so adopted and deleted subtrees
 // remain searchable without rebuilding their summaries.
 export const StaticFlagsMask =
