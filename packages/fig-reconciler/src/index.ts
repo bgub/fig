@@ -1020,6 +1020,7 @@ type RecoverableDetails = Omit<RecoverableErrorInfo, "componentStack">;
 
 const PreservedSuspense = Symbol();
 const NoHydrationInitialElement = Symbol();
+const EmptyEffects: readonly Effect[] = [];
 
 const HydrationMismatch = Symbol();
 
@@ -4028,6 +4029,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     // was. Anything else reconciles the whole list again.
     let leaveOut =
       inPlace &&
+      !forcePlacement &&
       old !== null &&
       old === parent.alternate?.child &&
       canLeaveOutChildren(root, parent);
@@ -4055,7 +4057,14 @@ export function createRenderer<Container, Instance, TextInstance>(
       }
       if (next === null) {
         if ((parent.flags & PartialChildrenFlag) !== 0) {
-          reconcile(parent, children, currentFirstChild, false, root, false);
+          reconcile(
+            parent,
+            children,
+            currentFirstChild,
+            forcePlacement,
+            root,
+            false,
+          );
           return;
         }
         leaveOut = false;
@@ -4096,7 +4105,14 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     if (old !== null) {
       if ((parent.flags & PartialChildrenFlag) !== 0) {
-        reconcile(parent, children, currentFirstChild, false, root, false);
+        reconcile(
+          parent,
+          children,
+          currentFirstChild,
+          forcePlacement,
+          root,
+          false,
+        );
         return;
       }
       appendDeletions(root, parent, old);
@@ -5403,24 +5419,31 @@ export function createRenderer<Container, Instance, TextInstance>(
     first: F | null,
     visited: F | null,
   ): HostNode<Instance, TextInstance> | null {
-    let found: HostNode<Instance, TextInstance> | null = null;
-    visitFinishedList(first, visited, (child) => {
-      found = settledHostNode(child);
-      return found !== null;
-    });
-    return found;
-  }
-
-  function settledHostNode(node: F): HostNode<Instance, TextInstance> | null {
-    const placed = (node.flags & PlacementFlag) !== 0;
-    if (isHost(node))
-      return placed || isHoistedFiber(node) ? null : hostNode(node);
-    const dehydratedActivity = dehydratedActivityBoundary(node);
-    if (dehydratedActivity !== null) return dehydratedActivity;
-    if (placed || node.tag === PortalTag) return null;
-    return (node.flags & PartialChildrenFlag) !== 0
-      ? firstHostNode(node.alternate!.child, node.child)
-      : firstHostNode(node.child, null);
+    for (let child = first; child !== null;) {
+      const next: F | null = child.sibling;
+      if (visited?.alternate === child) {
+        child = visited;
+        visited = child.sibling;
+      }
+      const placed = (child.flags & PlacementFlag) !== 0;
+      if (isHost(child)) {
+        if (!placed && !isHoistedFiber(child)) return hostNode(child);
+      } else {
+        const dehydratedActivity = dehydratedActivityBoundary(child);
+        if (dehydratedActivity !== null) return dehydratedActivity;
+        if (!placed && child.tag !== PortalTag) {
+          const found =
+            (child.flags & PartialChildrenFlag) !== 0
+              ? firstHostNode(child.alternate!.child, child.child)
+              : child.child !== null
+                ? firstHostNode(child.child, null)
+                : null;
+          if (found !== null) return found;
+        }
+      }
+      child = next;
+    }
+    return null;
   }
 
   function dehydratedSuspenseParent(
@@ -6947,10 +6970,13 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
   }
 
-  function finishedEffects(finishedWork: F, phase: EffectPhase): Effect[] {
+  function finishedEffects(
+    finishedWork: F,
+    phase: EffectPhase,
+  ): readonly Effect[] {
     const phaseFlag = effectPhaseFlag(phase);
+    if ((finishedWork.subtreeFlags & phaseFlag) === 0) return EmptyEffects;
     const active: Effect[] = [];
-    if ((finishedWork.subtreeFlags & phaseFlag) === 0) return active;
     walkFiberForestPostOrder(
       finishedWork.child,
       (cursor) =>
@@ -7000,7 +7026,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       root.pendingReactiveEffects.push(effect);
     }
     if (finishedWork.child === root.current.child)
-      settleFiber(finishedWork, false);
+      moveToPermanent(finishedWork, false);
     else settleTree(finishedWork, false);
   }
 
@@ -7009,10 +7035,15 @@ export function createRenderer<Container, Instance, TextInstance>(
     const parents = [top];
     for (let parent = parents.pop(); parent; parent = parents.pop()) {
       const node = permanentOf(parent);
-      // A mount only needs new links when it adopted a captured primary.
+      // Permanent sibling links only change on structural updates (placements,
+      // deletions, hydration, or boundary swaps) or mounts adopting a primary.
       const link =
         (parent.flags & PartialChildrenFlag) === 0 &&
-        (parent !== node || (parent.subtreeFlags & WorkFiberFlag) !== 0);
+        (parent !== node
+          ? (parent.flags & DeletionFlag) !== 0 ||
+            (parent.subtreeFlags & (PlacementFlag | HydrationFlag)) !== 0 ||
+            node.child === null
+          : (parent.subtreeFlags & WorkFiberFlag) !== 0);
       let previous: F | null = null;
       if (link && parent.child === null) node.child = null;
       for (let child = parent.child; child !== null;) {
@@ -7028,7 +7059,7 @@ export function createRenderer<Container, Instance, TextInstance>(
             ? child.child === child.alternate!.child
             : (child.subtreeFlags & ~StaticFlagsMask) === NoFlags
         ) {
-          settleFiber(child, hidden);
+          moveToPermanent(child, hidden);
         } else if (!hidden && isHiddenBoundary(child)) {
           settleTree(child, true);
         } else {
@@ -7036,17 +7067,13 @@ export function createRenderer<Container, Instance, TextInstance>(
         }
         child = next;
       }
-      settleFiber(parent, hidden);
+      moveToPermanent(parent, hidden);
     }
   }
 
-  function settleFiber(work: F, hidden: boolean): void {
-    if (!hidden && work.effects !== null) work.effects = null;
-    clearTransientFlags(moveToPermanent(work));
-  }
-
-  function moveToPermanent(work: F): F {
+  function moveToPermanent(work: F, hidden: boolean): void {
     const node = permanentOf(work);
+    if (!hidden && work.effects !== null) work.effects = null;
     if (work !== node) {
       if (__DEV__) node.type = work.type;
       node.props = work.props;
@@ -7055,23 +7082,28 @@ export function createRenderer<Container, Instance, TextInstance>(
       node.stateNode = work.stateNode;
       node.index = work.index;
       node.slot = work.slot;
-      node.flags = work.flags & ~WorkFiberFlag;
-      node.subtreeFlags = work.subtreeFlags & ~WorkFiberFlag;
+      node.flags = work.flags & StaticFlagsMask;
+      node.subtreeFlags = work.subtreeFlags & StaticFlagsMask;
       node.lanes = work.lanes;
       node.childLanes = work.childLanes;
       node.contextMask = work.contextMask;
       node.alternate = null;
-      if (node.tag === HostTag || node.tag === TextTag) return node;
+      if (node.tag === HostTag || node.tag === TextTag) return;
       node.memoizedState = work.memoizedState;
       node.effects = work.effects;
       node.contextDependencies = work.contextDependencies;
       node.assetResourceOwner = work.assetResourceOwner;
       node.boundaryState = work.boundaryState;
+    } else {
+      node.flags &= StaticFlagsMask;
+      node.subtreeFlags &= StaticFlagsMask;
+      if (node.tag === HostTag || node.tag === TextTag) return;
     }
-    const state = fiberSuspenseState(node);
-    if (state?.kind === "fallback" && state.primaryChild !== null)
-      state.primaryChild = settleCapturedPrimary(state.primaryChild, node);
-    return node;
+    if (node.tag === SuspenseTag) {
+      const state = fiberSuspenseState(node);
+      if (state?.kind === "fallback" && state.primaryChild !== null)
+        state.primaryChild = settleCapturedPrimary(state.primaryChild, node);
+    }
   }
 
   function settleLinks(first: F | null, parent: F): F | null {
@@ -7111,7 +7143,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         const node = permanentOf(cursor);
         if ((cursor.flags & PartialChildrenFlag) === 0)
           node.child = settleLinks(cursor.child, node);
-        if (cursor !== node) moveToPermanent(cursor);
+        if (cursor !== node) moveToPermanent(cursor, true);
       }
     }
     return settleLinks(first, parent)!;
