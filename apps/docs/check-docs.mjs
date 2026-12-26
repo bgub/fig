@@ -71,6 +71,8 @@ for (const { path: route, markdownPath: path } of pages) {
   assert.match(markdown, /^# /, path);
   if (path === "/guides/one-route-migration.md") {
     assert.ok(html.includes('id="rollback"'));
+    assert.ok(html.includes('href="/getting-started"'));
+    assert.ok(markdown.includes(origin + "/getting-started.md"));
     assert.ok(markdown.includes("/posts/2?note=check-boundary"));
     assert.doesNotMatch(
       markdown.replaceAll(origin, ""),
@@ -112,6 +114,8 @@ for (const { path: route, markdownPath: path } of pages) {
     /\{\{origin\}\}|\{\{router(Version)?\}\}/i,
     path,
   );
+  assert.doesNotMatch(markdown, /\.md\.in\b/, path);
+  assert.doesNotMatch(html, /\.md\.in\b/, route);
   for (const [, href] of markdown.matchAll(/\]\(([^)]+)\)/g)) {
     const url = new URL(href, origin + path);
     if (url.origin === origin) links.push(url);

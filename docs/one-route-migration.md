@@ -37,7 +37,7 @@ Adapt the expected content and HTTP status to your app before running the baseli
 
 ## Migrate one route to Fig
 
-In an empty directory outside the React app, follow [Getting started](../apps/docs/getting-started.md.in) through **Render the document**. Keep the per-router store from `createStartDataContext()` and `StartScripts` at the end of the body. Instead of the counter, create `src/routes/posts.$postId.tsx` with the literal `$` in the filename.
+In an empty directory outside the React app, follow [Getting started](https://fig.bgub.dev/getting-started.md) through **Render the document**. Keep the per-router store from `createStartDataContext()` and `StartScripts` at the end of the body. Instead of the counter, create `src/routes/posts.$postId.tsx` with the literal `$` in the filename.
 
 ```tsx
 import { dataResource, readData, useState } from "@bgub/fig";
