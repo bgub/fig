@@ -5087,7 +5087,7 @@ describe("reconciler", () => {
     });
     expect(container.textContent).toBe(text(60, { 3: "x", 41: "x", 50: "x" }));
 
-    // More rows than the list remembers, in two lanes.
+    // Most rows in one lane and another row in a second lane.
     transition(() => {
       for (let index = 0; index < 40; index += 1) setters[index]("y");
     });

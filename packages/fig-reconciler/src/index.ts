@@ -3946,7 +3946,9 @@ export function createRenderer<Container, Instance, TextInstance>(
         contextMask |= child.contextMask;
       }
     }
-    // visitFinishedList written out: a callback here slows every update.
+    // A partial list is the permanent list with the visited children in place of
+    // their permanent fibers. insertHostChildren and firstHostNode walk it the
+    // same way; sharing the walk through a callback slows every update.
     while (child !== null) {
       const next: F | null = child.sibling;
       if (visited?.alternate === child) {
@@ -4926,6 +4928,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     insertHostChildren(root, node, before);
   }
 
+  // Walks a partial list like summarizeChildren.
   function insertHostChildren(
     root: R,
     parent: F,
@@ -5417,6 +5420,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
   }
 
+  // Walks a partial list like summarizeChildren, from any child onward.
   function firstHostNode(
     first: F | null,
     visited: F | null,
@@ -6045,12 +6049,14 @@ export function createRenderer<Container, Instance, TextInstance>(
     );
   }
 
+  // Whether begin would do anything but adopt this child. A left-out child never
+  // reaches begin, so anything new that begin does before it adopts a fiber
+  // needs a check here too, or that work is silently skipped.
   function hasWork(root: R, child: F): boolean {
     return (
-      includesSomeLane(child.lanes | child.childLanes, root.renderLanes) ||
+      !canBailout(child, child, root) ||
+      includesSomeLane(child.childLanes, root.renderLanes) ||
       (child.contextMask & root.changedContextMask) !== 0 ||
-      contextDependenciesChanged(child, root) ||
-      child.props !== child.memoizedProps ||
       ((child.tag === HostTag || child.tag === AssetsTag) &&
         (child.committedProps === null ||
           (child.tag === HostTag &&
