@@ -6,6 +6,7 @@ import {
   Suspense,
   useBeforeLayout,
   useBeforePaint,
+  useState,
 } from "@bgub/fig";
 import {
   createRoot,
@@ -16,6 +17,7 @@ import {
   type Bind,
   type FigRoot,
 } from "@bgub/fig-dom";
+import { renderToHtml } from "@bgub/fig-server";
 
 type EditorKind =
   | "input"
@@ -53,11 +55,37 @@ declare global {
         event: "focus" | "click",
       ): void;
       runHydrationCommit(): void;
+      renderBookmarkHtml(): Promise<void>;
+      hydrateBookmark(): void;
       hydrationAttempts: number;
       hydrationCalls: string[];
       hydrationErrors: string[];
     };
   }
+}
+
+function BookmarkArticle() {
+  const [saved, setSaved] = useState(false);
+  return createElement(
+    "article",
+    { class: "post" },
+    createElement("h1", null, "Adapter-first routing"),
+    createElement(
+      "button",
+      {
+        id: "bookmark",
+        type: "button",
+        "aria-pressed": saved ? "true" : "false",
+        mix: on("click", () => setSaved((value) => !value)),
+      },
+      saved ? "Bookmarked" : "Bookmark",
+    ),
+    createElement(
+      "output",
+      { id: "bookmark-status" },
+      saved ? "saved" : "unsaved",
+    ),
+  );
 }
 
 let bindingRoot: FigRoot | undefined;
@@ -231,6 +259,24 @@ window.focusFixture = {
   hydrationCalls: [],
   hydrationErrors: [],
   runHydrationCommit() {},
+  async renderBookmarkHtml() {
+    const container = document.getElementById("root")!;
+    container.innerHTML = await renderToHtml(createElement(BookmarkArticle));
+  },
+  hydrateBookmark() {
+    const fixture = window.focusFixture;
+    const container = document.getElementById("root")!;
+    flushSync(() =>
+      hydrateRoot(container, createElement(BookmarkArticle), {
+        onUncaughtError(error) {
+          fixture.hydrationErrors.push(String(error));
+        },
+        onRecoverableError(error) {
+          fixture.hydrationErrors.push(String(error));
+        },
+      }),
+    );
+  },
   mountHydrationCommit(phase, event) {
     const fixture = window.focusFixture;
     const container = document.getElementById("root")!;
