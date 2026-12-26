@@ -18,7 +18,15 @@ import {
   useState,
   useSyncExternalStore,
 } from "@bgub/fig";
-import { afterEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { createRenderer, type HostConfig } from "./index.ts";
 import { runWithPriority, TransitionLanes } from "./lanes.ts";
 import { act, requestPaint } from "./scheduler.ts";
@@ -156,6 +164,11 @@ function normalizedRenderUnits(rawCount: number, perRender: number): number {
 }
 
 describe("paused-render resuming", () => {
+  // Only requestPaint may end a turn: a slow machine would otherwise use up the
+  // frame budget before a render reaches the point where a test pauses it.
+  beforeAll(() => void vi.spyOn(performance, "now").mockReturnValue(100));
+  afterAll(() => void vi.restoreAllMocks());
+
   // An unmounted root still finishes its pending lanes. Its commit asks the
   // next render to yield for paint, so do not let that reach another test.
   afterEach(() => waitForHostTurns());
