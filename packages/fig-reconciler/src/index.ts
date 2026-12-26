@@ -127,11 +127,9 @@ import {
   StaticFlagsMask,
   ExternalStoreFlag,
   TextContentFlag,
-  TrackedChildrenFlag,
   UpdateFlag,
   ViewTransitionStaticFlag,
   VisibilityFlag,
-  WideChildrenStaticFlag,
   WorkFiberFlag,
 } from "./fiber-work.ts";
 import {
@@ -1001,15 +999,6 @@ interface FiberRoot<Container, Instance, TextInstance>
   hydrationInitialElement: FigNode | typeof NoHydrationInitialElement;
 }
 
-// Children with work below a wide parent, so that updating a few rows does not
-// read the whole list. Complete for `lanes`; every other lane needs a scan.
-interface TrackedChildren<Container, Instance, TextInstance> {
-  lanes: Lanes;
-  children: Fiber<Container, Instance, TextInstance>[];
-}
-
-const WideChildren = 32;
-
 const RootParkedCommitFlag = 1 << 0;
 const RootDehydratedRetryFlag = 1 << 1;
 const RootNeedsHydrationCompletionFlag = 1 << 2;
@@ -1057,10 +1046,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       | "unhideTextInstance"
     >
   >;
-  const trackedChildren = new WeakMap<
-    F,
-    TrackedChildren<Container, Instance, TextInstance>
-  >();
   const contextBits = new WeakMap<FigContext<unknown>, number>();
   let nextContextBit = 0;
   const roots = new WeakMap<object, R>();
@@ -2802,7 +2787,6 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function markSubtreeLanes(node: F | null, lanes: Lanes): void {
     for (let child = node; child !== null; child = child.sibling) {
-      trackedChildren.delete(child);
       child.lanes |= lanes;
       child.childLanes |= lanes;
       markSubtreeLanes(child.child, lanes);
@@ -3886,12 +3870,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       return;
     }
 
-    if (
-      (node.flags & TrackedChildrenFlag) === 0 ||
-      !summarizeTrackedChildren(node)
-    ) {
-      summarizeChildren(node);
-    }
+    summarizeChildren(node);
 
     switch (node.tag) {
       case HostTag:
@@ -3957,81 +3936,32 @@ export function createRenderer<Container, Instance, TextInstance>(
       }
     }
 
-    const tracked =
-      (node.flags & WideChildrenStaticFlag) !== 0
-        ? trackedChildren.get(permanentOf(node))
-        : undefined;
     const partial = (node.flags & PartialChildrenFlag) !== 0;
     let visited = node.child;
     let child = partial ? node.alternate!.child : visited;
-    if (!partial && tracked === undefined) {
+    if (!partial) {
       for (; child !== null; child = child.sibling) {
         childLanes |= child.lanes | child.childLanes;
         subtreeFlags |= childSubtreeFlags(child);
         contextMask |= child.contextMask;
       }
     }
+    // visitFinishedList written out: a callback here slows every update.
     while (child !== null) {
       const next: F | null = child.sibling;
-      if (partial && visited?.alternate === child) {
+      if (visited?.alternate === child) {
         child = visited;
         visited = child.sibling;
       }
-      const lanes = child.lanes | child.childLanes;
-      childLanes |= lanes;
+      childLanes |= child.lanes | child.childLanes;
       subtreeFlags |= childSubtreeFlags(child);
       contextMask |= child.contextMask;
-      // Rendering can leave work on a child that nobody scheduled.
-      if (
-        tracked !== undefined &&
-        lanes !== NoLanes &&
-        !tracked.children.includes(permanentOf(child))
-      ) {
-        trackedChildren.delete(permanentOf(node));
-      }
       child = next;
     }
 
     node.childLanes = childLanes;
     node.subtreeFlags = subtreeFlags;
     node.contextMask = contextMask;
-  }
-
-  // Updates the summaries for the visited children only. Reports false when a
-  // child gave up something that a child left out may still have.
-  function summarizeTrackedChildren(node: F): boolean {
-    const owner = node.alternate!;
-    const tracked = trackedChildren.get(owner);
-    if (tracked === undefined) return false;
-    let childLanes = owner.childLanes & ~tracked.lanes;
-    let subtreeFlags = owner.subtreeFlags;
-    let contextMask = node.contextMask;
-    const left = new Set(tracked.children);
-    for (let child = node.child; child !== null; child = child.sibling) {
-      const previous = child.alternate!;
-      const lanes = child.lanes | child.childLanes;
-      const flags = childSubtreeFlags(child);
-      if (
-        !left.delete(previous) ||
-        ((previous.lanes | previous.childLanes) & ~lanes & ~tracked.lanes) !==
-          NoLanes ||
-        (childSubtreeFlags(previous) & StaticFlagsMask & ~flags) !== NoFlags ||
-        (previous.contextMask & ~child.contextMask) !== 0
-      ) {
-        return false;
-      }
-      childLanes |= lanes;
-      subtreeFlags |= flags;
-      contextMask |= child.contextMask;
-    }
-    // Including the ones that were scheduled after this list was cloned.
-    for (const child of left) {
-      if (child.return === owner) childLanes |= child.lanes | child.childLanes;
-    }
-    node.childLanes = childLanes;
-    node.subtreeFlags = subtreeFlags;
-    node.contextMask = contextMask;
-    return true;
   }
 
   function appendAllHostChildren(parent: Instance, child: F | null): void {
@@ -4065,11 +3995,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   ): void {
     parent.child = null;
     parent.deletions = null;
-    parent.flags &= ~(
-      PartialChildrenFlag |
-      TrackedChildrenFlag |
-      WideChildrenStaticFlag
-    );
+    parent.flags &= ~PartialChildrenFlag;
 
     // Zero-allocation fast paths for empty, text, and single-element children.
     if (children == null || typeof children === "boolean" || children === "") {
@@ -4095,7 +4021,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       single === null ? collectChildren(children, slots) : null;
     const seenKeys = __DEV__ ? new Set<string>() : null;
     const nextLen = nextChildren?.length ?? 1;
-    if (nextLen >= WideChildren) parent.flags |= WideChildrenStaticFlag;
 
     let previous: F | null = null;
     let old = currentFirstChild;
@@ -4947,8 +4872,9 @@ export function createRenderer<Container, Instance, TextInstance>(
         before = null;
       }
       if (node.alternate !== null) {
-        for (const child of finishedChildren(node))
-          insertHostSubtree(root, child, before);
+        visitFinishedChildren(node, (child) =>
+          insertHostSubtree(root, child, before),
+        );
       }
     }
   }
@@ -4985,8 +4911,9 @@ export function createRenderer<Container, Instance, TextInstance>(
       return;
     }
     if (node.tag === PortalTag) return;
-    for (const child of finishedChildren(node))
-      insertHostSubtree(root, child, before);
+    visitFinishedChildren(node, (child) =>
+      insertHostSubtree(root, child, before),
+    );
   }
 
   function commitUpdate(node: F): void {
@@ -5472,23 +5399,16 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
   }
 
-  // The first settled host among these siblings, reading each visited fiber
-  // in place of the permanent one it is about to replace.
   function firstHostNode(
     first: F | null,
     visited: F | null,
   ): HostNode<Instance, TextInstance> | null {
-    for (let child = first; child !== null;) {
-      const next: F | null = child.sibling;
-      if (visited?.alternate === child) {
-        child = visited;
-        visited = child.sibling;
-      }
-      const found = settledHostNode(child);
-      if (found !== null) return found;
-      child = next;
-    }
-    return null;
+    let found: HostNode<Instance, TextInstance> | null = null;
+    visitFinishedList(first, visited, (child) => {
+      found = settledHostNode(child);
+      return found !== null;
+    });
+    return found;
   }
 
   function settledHostNode(node: F): HostNode<Instance, TextInstance> | null {
@@ -5593,60 +5513,15 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function scheduleParentPath(node: F, lane: Lanes): R | null {
-    let child = node;
     for (let parent = node.return; parent !== null; parent = parent.return) {
-      if ((parent.flags & WideChildrenStaticFlag) !== 0)
-        trackChild(parent, child, lane);
       markChildLanes(parent, lane);
 
       if (parent.tag === RootTag) {
         return parent.stateNode as R;
       }
-      child = parent;
     }
 
     return null;
-  }
-
-  function trackChild(parent: F, child: F, lane: Lanes): void {
-    const owner = permanentOf(parent);
-    // A finished but uncommitted render may already owe this lane elsewhere.
-    const pending = owner.childLanes | (owner.alternate?.childLanes ?? NoLanes);
-    let tracked = trackedChildren.get(owner);
-    if (!includesSomeLane(pending, lane)) {
-      if (tracked === undefined)
-        trackedChildren.set(
-          owner,
-          (tracked = { lanes: NoLanes, children: [] }),
-        );
-      tracked.lanes &= pending;
-      if (tracked.lanes === NoLanes) tracked.children.length = 0;
-      tracked.lanes |= lane;
-    } else if (tracked === undefined || (lane & ~tracked.lanes) !== NoLanes) {
-      return;
-    }
-    const row = permanentOf(child);
-    if (tracked.children.includes(row)) return;
-    if (tracked.children.push(row) > WideChildren)
-      trackedChildren.delete(owner);
-  }
-
-  // The children holding every lane of this render, if they are remembered.
-  function trackedWork(root: R, parent: F): F[] | null {
-    if ((parent.flags & WideChildrenStaticFlag) === 0) return null;
-    const owner = parent.alternate!;
-    const tracked = trackedChildren.get(owner);
-    if (
-      tracked === undefined ||
-      (parent.childLanes & root.renderLanes & ~tracked.lanes) !== NoLanes ||
-      (owner.contextMask & root.changedContextMask) !== 0
-    ) {
-      return null;
-    }
-    // A deleted child took its work with it.
-    return tracked.children
-      .filter((child) => child.return === owner)
-      .sort((a, b) => a.index - b.index);
   }
 
   function attachPing(root: R, thenable: Thenable, lanes: Lanes): void {
@@ -6054,11 +5929,9 @@ export function createRenderer<Container, Instance, TextInstance>(
       parent !== null && parent !== stopAt;
       parent = parent.return
     ) {
-      trackedChildren.delete(parent);
       markChildLanes(parent, lanes);
     }
 
-    trackedChildren.delete(stopAt);
     markChildLanes(stopAt, lanes);
   }
 
@@ -6114,8 +5987,7 @@ export function createRenderer<Container, Instance, TextInstance>(
           (HoistedStaticFlag |
             SingletonStaticFlag |
             LiveHookStaticFlag |
-            OutOfBandStaticFlag |
-            WideChildrenStaticFlag)) |
+            OutOfBandStaticFlag)) |
         (mountingHost ? PlacementFlag : NoFlags) |
         WorkFiberFlag,
       subtreeFlags: NoFlags,
@@ -6202,21 +6074,31 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   // Every child of a finished fiber, including the ones this render left out.
-  function finishedChildren(parent: F): F[] {
-    const children: F[] = [];
-    const partial = (parent.flags & PartialChildrenFlag) !== 0;
-    let visited = parent.child;
-    let child = partial ? parent.alternate!.child : visited;
-    while (child !== null) {
+  function visitFinishedChildren(
+    parent: F,
+    visit: (child: F) => boolean | void,
+  ): void {
+    if ((parent.flags & PartialChildrenFlag) !== 0)
+      visitFinishedList(parent.alternate!.child, parent.child, visit);
+    else visitFinishedList(parent.child, null, visit);
+  }
+
+  // Reads each visited fiber in place of the permanent one it is about to
+  // replace. Returning true stops.
+  function visitFinishedList(
+    first: F | null,
+    visited: F | null,
+    visit: (child: F) => boolean | void,
+  ): void {
+    for (let child = first; child !== null;) {
       const next: F | null = child.sibling;
-      if (partial && visited?.alternate === child) {
+      if (visited?.alternate === child) {
         child = visited;
         visited = child.sibling;
       }
-      children.push(child);
+      if (visit(child) === true) return;
       child = next;
     }
-    return children;
   }
 
   function cloneChildFibers(root: R, parent: F): void {
@@ -6225,19 +6107,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     const partial = canLeaveOutChildren(root, parent);
     parent.child = null;
     parent.deletions = null;
-    parent.flags &= ~(PartialChildrenFlag | TrackedChildrenFlag);
-
-    const tracked = partial ? trackedWork(root, parent) : null;
-    if (tracked !== null) {
-      parent.flags |= PartialChildrenFlag | TrackedChildrenFlag;
-      for (const child of tracked) {
-        if (!hasWork(root, child)) continue;
-        const next = createWorkInProgress(child, child.props);
-        next.return = parent;
-        previous = appendChild(parent, previous, next);
-      }
-      return;
-    }
+    parent.flags &= ~PartialChildrenFlag;
 
     while (current !== null) {
       if (partial && !hasWork(root, current)) {
@@ -7178,9 +7048,6 @@ export function createRenderer<Container, Instance, TextInstance>(
   function moveToPermanent(work: F): F {
     const node = permanentOf(work);
     if (work !== node) {
-      // Narrow lists are not tracked, so a list that grows again starts over.
-      if ((node.flags & ~work.flags & WideChildrenStaticFlag) !== 0)
-        trackedChildren.delete(node);
       if (__DEV__) node.type = work.type;
       node.props = work.props;
       node.memoizedProps = work.memoizedProps;

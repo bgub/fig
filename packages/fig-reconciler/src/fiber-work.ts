@@ -67,11 +67,6 @@ export const WorkFiberFlag = 1 << 23;
 // fiber's list is unchanged and in the same places.
 export const PartialChildrenFlag = 1 << 24;
 
-// A list long enough that finding its children with work is worth remembering.
-export const WideChildrenStaticFlag = 1 << 25;
-// This render found its partial children without reading the whole list.
-export const TrackedChildrenFlag = 1 << 26;
-
 export type Flag = number;
 
 export const MutationMask =
@@ -88,9 +83,7 @@ const SubtreeMaskedFlags =
   HostUpdateMask |
   HoistedStaticFlag |
   SingletonStaticFlag |
-  PartialChildrenFlag |
-  WideChildrenStaticFlag |
-  TrackedChildrenFlag;
+  PartialChildrenFlag;
 // Static facts survive commits and bailouts so adopted and deleted subtrees
 // remain searchable without rebuilding their summaries.
 export const StaticFlagsMask =
@@ -100,8 +93,7 @@ export const StaticFlagsMask =
   DehydratedStaticFlag |
   PortalStaticFlag |
   LiveHookStaticFlag |
-  OutOfBandStaticFlag |
-  WideChildrenStaticFlag;
+  OutOfBandStaticFlag;
 
 export function childSubtreeFlags(node: {
   flags: Flag;
