@@ -44,7 +44,7 @@ describe("@bgub/fig", () => {
     expect(store.areDataDependenciesConsistent(ownerReads)).toBe(true);
     expect(store.readData(resource, [], ownerReads)).toBe("second");
     expect(store.areDataDependenciesConsistent(ownerReads)).toBe(true);
-    store.commitDataDependencies(owner, null, ownerReads);
+    store.commitDataDependencies(owner, ownerReads);
     store.hydrate([{ key: ["consistency"], value: "third" }]);
     expect(store.areDataDependenciesConsistent(ownerReads)).toBe(true);
     store.dispose();
@@ -82,11 +82,11 @@ describe("@bgub/fig", () => {
         if (timing === "before")
           store.hydrate([{ key: ["second"], value: "new" }]);
         else subscribing = true;
-        expect(store.commitDataDependencies(owner, null, reads)).toBe(false);
+        expect(store.commitDataDependencies(owner, reads)).toBe(false);
         expect(schedule).not.toHaveBeenCalled();
         expect(reads.size).toBe(0);
         store.readData(resource, ["second"], reads);
-        expect(store.commitDataDependencies(owner, owner, reads)).toBe(true);
+        expect(store.commitDataDependencies(owner, reads)).toBe(true);
         expect(reads.size).toBe(0);
         store.hydrate([{ key: ["second"], value: "latest" }]);
         expect(schedule).toHaveBeenCalledWith(owner, null);
@@ -118,7 +118,7 @@ describe("@bgub/fig", () => {
         }
         expect(thrown).toBeDefined();
         expect(store.areDataDependenciesConsistent(ownerReads)).toBe(true);
-        store.commitDataDependencies(owner, null, ownerReads);
+        store.commitDataDependencies(owner, ownerReads);
         expect(store.inspectDataDependencyCanonicalKeys(owner)).toEqual([
           '["consistency"]',
         ]);
@@ -128,7 +128,7 @@ describe("@bgub/fig", () => {
         store.hydrate([{ key: ["consistency"], value: "next" }]);
         expect(store.readData(resource, [], ownerReads)).toBe("next");
         expect(store.areDataDependenciesConsistent(ownerReads)).toBe(false);
-        store.commitDataDependencies(owner, null, ownerReads);
+        store.commitDataDependencies(owner, ownerReads);
         expect(store.areDataDependenciesConsistent(ownerReads)).toBe(true);
       } finally {
         store.dispose();
@@ -244,7 +244,7 @@ describe("@bgub/fig", () => {
     });
 
     expect(store.readData(labelResource, ["one"], ownerReads)).toBe("ready");
-    store.commitDataDependencies(owner, null, ownerReads);
+    store.commitDataDependencies(owner, ownerReads);
     store.releaseDataOwner(owner);
     await waitForNextMacrotask();
 
@@ -289,7 +289,7 @@ describe("@bgub/fig", () => {
       const owner = {};
       const reads: FigDataReads = new Map();
       store.readData(resource, [], reads);
-      store.commitDataDependencies(owner, null, reads);
+      store.commitDataDependencies(owner, reads);
       store.releaseDataOwner(owner);
 
       await expect(store.refreshData(resource)).resolves.toMatchObject({
@@ -347,7 +347,7 @@ describe("@bgub/fig", () => {
         if (outcome === "abandoned") {
           store.releaseDataReads(reads);
         } else {
-          expect(store.commitDataDependencies(owner, null, reads)).toBe(true);
+          expect(store.commitDataDependencies(owner, reads)).toBe(true);
           vi.advanceTimersByTime(1000);
           expect(store.snapshot()).toEqual(cached);
           store.releaseDataOwner(owner);
@@ -411,7 +411,7 @@ describe("@bgub/fig", () => {
     expect(store.readData(resource, ["a"], ownerReads)).toBe("a");
     ownerReads.clear();
     expect(store.readData(resource, ["b"], ownerReads)).toBe("b");
-    store.commitDataDependencies(owner, null, ownerReads);
+    store.commitDataDependencies(owner, ownerReads);
 
     const byKey = new Map(
       store.inspectDataEntries().map((entry) => [entry.canonicalKey, entry]),
@@ -442,10 +442,9 @@ describe("@bgub/fig", () => {
     }) as unknown as typeof clearTimeout);
 
     try {
-      const previousOwner = {};
-      const previousOwnerReads: FigDataReads = new Map();
       const owner = {};
-      const ownerReads: FigDataReads = new Map();
+      const firstReads: FigDataReads = new Map();
+      const secondReads: FigDataReads = new Map();
       const resource = dataResource({
         key: (id: string) => ["retained", id],
         load: (id: string) => id,
@@ -455,13 +454,13 @@ describe("@bgub/fig", () => {
         schedule: () => undefined,
       });
 
-      expect(store.readData(resource, ["one"], previousOwnerReads)).toBe("one");
-      store.commitDataDependencies(previousOwner, null, previousOwnerReads);
+      expect(store.readData(resource, ["one"], firstReads)).toBe("one");
+      store.commitDataDependencies(owner, firstReads);
       const timerCount = timers.length;
       const clearedTimerCount = clearedTimers;
 
-      expect(store.readData(resource, ["one"], ownerReads)).toBe("one");
-      store.commitDataDependencies(owner, previousOwner, ownerReads);
+      expect(store.readData(resource, ["one"], secondReads)).toBe("one");
+      store.commitDataDependencies(owner, secondReads);
 
       expect(timers).toHaveLength(timerCount);
       expect(clearedTimers).toBe(clearedTimerCount);
@@ -588,8 +587,8 @@ describe("@bgub/fig", () => {
     expect(store.readData(postResource, ["one"], postOwnerReads)).toBe(
       "post-one",
     );
-    store.commitDataDependencies(userOwner, null, userOwnerReads);
-    store.commitDataDependencies(postOwner, null, postOwnerReads);
+    store.commitDataDependencies(userOwner, userOwnerReads);
+    store.commitDataDependencies(postOwner, postOwnerReads);
 
     store.invalidateDataPrefix(["entity", "user"]);
 
@@ -639,9 +638,9 @@ describe("@bgub/fig", () => {
         namespaceOwnerReads,
       ),
     ).toBe("nested");
-    store.commitDataDependencies(exactOwner, null, exactOwnerReads);
-    store.commitDataDependencies(delimiterOwner, null, delimiterOwnerReads);
-    store.commitDataDependencies(namespaceOwner, null, namespaceOwnerReads);
+    store.commitDataDependencies(exactOwner, exactOwnerReads);
+    store.commitDataDependencies(delimiterOwner, delimiterOwnerReads);
+    store.commitDataDependencies(namespaceOwner, namespaceOwnerReads);
 
     store.invalidateDataPrefix(["prefix", "user"]);
     expect(scheduled).toEqual([exactOwner]);
@@ -670,7 +669,7 @@ describe("@bgub/fig", () => {
     expect(store.readData(resource, [{ a: 1, b: 2 }], ownerReads)).toBe(
       "value",
     );
-    store.commitDataDependencies(owner, null, ownerReads);
+    store.commitDataDependencies(owner, ownerReads);
 
     store.invalidateDataKey(["exact-key", { b: 2, a: 1 }]);
 
@@ -699,7 +698,7 @@ describe("@bgub/fig", () => {
     });
 
     expect(store.readData(resource, ["one"], ownerReads)).toBe("loaded-one");
-    store.commitDataDependencies(owner, null, ownerReads);
+    store.commitDataDependencies(owner, ownerReads);
 
     lane = "refresh";
     await store.refreshData(resource, "one");
@@ -755,7 +754,7 @@ describe("@bgub/fig", () => {
     });
 
     expect(store.readData(valueResource, ["one"], ownerReads)).toBe("initial");
-    store.commitDataDependencies(owner, null, ownerReads);
+    store.commitDataDependencies(owner, ownerReads);
 
     const first = store.refreshData(valueResource, "one");
     const second = store.refreshData(valueResource, "one");
@@ -793,7 +792,7 @@ describe("@bgub/fig", () => {
     });
 
     expect(store.readData(valueResource, ["one"], ownerReads)).toBe("value");
-    store.commitDataDependencies(owner, null, ownerReads);
+    store.commitDataDependencies(owner, ownerReads);
     expect(loads).toBe(1);
 
     // A failing background refresh keeps the stale value but must not retry on
@@ -837,7 +836,7 @@ describe("@bgub/fig", () => {
     });
 
     expect(() => store.readData(valueResource, ["one"], ownerReads)).toThrow();
-    store.commitDataDependencies(owner, null, ownerReads);
+    store.commitDataDependencies(owner, ownerReads);
 
     store.invalidateData(valueResource, "one");
     expect(scheduled).toEqual([owner]);
@@ -886,7 +885,7 @@ describe("@bgub/fig", () => {
     expect(() =>
       store.readData(pendingResource, ["one"], ownerReads),
     ).toThrow();
-    store.commitDataDependencies(owner, null, ownerReads);
+    store.commitDataDependencies(owner, ownerReads);
     expect(signals[0]?.aborted).toBe(false);
 
     store.releaseDataOwner(owner);
@@ -911,7 +910,7 @@ describe("@bgub/fig", () => {
     });
 
     expect(store.readData(valueResource, ["one"], ownerReads)).toBe("first");
-    store.commitDataDependencies(owner, null, ownerReads);
+    store.commitDataDependencies(owner, ownerReads);
 
     // Start a background refresh, leaving the entry value-bearing and in flight.
     store.invalidateData(valueResource, "one");
@@ -1030,7 +1029,7 @@ describe("@bgub/fig", () => {
 
     // First read suspends on the initial load, which rejects.
     expect(() => store.readData(flakyResource, ["one"], ownerReads)).toThrow();
-    store.commitDataDependencies(owner, null, ownerReads);
+    store.commitDataDependencies(owner, ownerReads);
     await waitForNextMacrotask();
 
     // The rejection is cached: every read rethrows without a new load.
@@ -1088,11 +1087,11 @@ describe("@bgub/fig", () => {
     expect(() =>
       store.readData(flakyResource, ["one"], firstOwnerReads),
     ).toThrow();
-    store.commitDataDependencies(firstOwner, null, firstOwnerReads);
+    store.commitDataDependencies(firstOwner, firstOwnerReads);
     expect(() =>
       store.readData(flakyResource, ["two"], secondOwnerReads),
     ).toThrow();
-    store.commitDataDependencies(secondOwner, null, secondOwnerReads);
+    store.commitDataDependencies(secondOwner, secondOwnerReads);
     await waitForNextMacrotask();
 
     expect(() =>
@@ -1260,7 +1259,7 @@ describe("generation-lifetime loader signals", () => {
     });
 
     expect(store.readData(resource, ["one"], ownerReads)).toBe("loaded");
-    store.commitDataDependencies(owner, null, ownerReads);
+    store.commitDataDependencies(owner, ownerReads);
     store.releaseDataOwner(owner);
     await waitForNextMacrotask();
 
@@ -2365,7 +2364,7 @@ describe("transferred values", () => {
         const owner = {};
         const reads: FigDataReads = new Map();
         store.readData(resource, [], reads);
-        store.commitDataDependencies(owner, null, reads);
+        store.commitDataDependencies(owner, reads);
         await Promise.resolve();
         expect(store.inspectDataEntries()[0]?.watching).toBe(true);
 
@@ -2828,7 +2827,7 @@ describe("promised transfer forms", () => {
     const reads: FigDataReads = new Map();
     const owner = {};
     expect(store.readData(resource, [], reads)).toBe("initial");
-    store.commitDataDependencies(owner, null, reads);
+    store.commitDataDependencies(owner, reads);
     await Promise.resolve();
     expect(publishValue).toBeDefined();
 
@@ -3038,7 +3037,7 @@ describe("promised transfer forms", () => {
       const reads: FigDataReads = new Map();
       const owner = {};
       expect(store.readData(resource, [], reads)).toBe("initial");
-      store.commitDataDependencies(owner, null, reads);
+      store.commitDataDependencies(owner, reads);
       await Promise.resolve();
 
       store.invalidateDataError(holeError);

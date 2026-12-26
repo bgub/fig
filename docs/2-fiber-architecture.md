@@ -6,13 +6,13 @@ At a high level, a Fig update moves through three phases: **trigger**, **render*
 
 ## Render phase
 
-Fig keeps track of a committed fiber generation called `current` and builds a work-in-progress generation through `alternate` links. `current` reflects what's in the DOM.
+Every mounted node has one permanent fiber. The tree of permanent fibers is called `current`, and it reflects what's in the DOM. A render makes a temporary **work fiber** for each node that it visits, linked to the permanent one through `alternate`.
 
-In the **render phase**, Fig builds the work-in-progress tree by walking depth-first, calling component functions and reconciling what they return. Each unit of work is called a **fiber**. Fibers represent components as well as host nodes (such as DOM elements), text, and boundaries. Clean subtrees can reuse their committed children, while changed fibers receive flags describing the work that commit must perform.
+In the **render phase**, Fig builds the work tree by walking depth-first, calling component functions and reconciling what they return. Each unit of work is called a **fiber**. Fibers represent components as well as host nodes (such as DOM elements), text, and boundaries. Clean subtrees keep their permanent fibers and get no work fibers. Changed fibers receive flags describing the work that commit must perform.
 
 Each component fiber stores its hooks in a `Hook[]` array in call order. Fig reuses the array until a render needs to change a hook. A `useState` entry stores the following fields.
 
-- `memoizedState` — the state computed for this fiber generation
+- `memoizedState` — the state computed for this render
 - `queue.dispatch` — the setter, i.e. `setCount` (this never changes)
 - `queue.pending` — an array of state updates in dispatch order, each stored as `{ action, lane }`
 - `baseState` + `baseQueue` — the rebase ledger
@@ -25,7 +25,7 @@ You may be wondering what `lane`, `baseState`, and `baseQueue` are. I'll talk ab
 
 ## Commit phase
 
-In the **commit phase**, Fig synchronously applies those changes to the DOM and sets `root.current` to the finished work. The previous generation remains linked through `alternate` and can be reused by the next render. It uses flags set in the render phase to intelligently skip subtrees.
+In the **commit phase**, Fig synchronously applies those changes to the DOM and then moves the result from the work fibers into the permanent ones. The work fibers are garbage after that. Commit uses flags set in the render phase to intelligently skip subtrees.
 
 ## Scheduling
 
@@ -50,7 +50,7 @@ Each render selects a set of lanes led by the highest-priority pending work. Tra
 
 ## Interrupts
 
-What happens when you're in the middle of rendering a tree and receive a higher-priority update? Fig discards the current WIP tree and starts working on the higher-priority state update. This ensures things stay fast.
+What happens when you're in the middle of rendering a tree and receive a higher-priority update? Fig discards the current work tree and starts working on the higher-priority state update. This ensures things stay fast.
 
 Interruption explains how a higher-priority update can jump ahead, but it creates an ordering problem: a render may skip an earlier, lower-priority update while applying a later one. We keep track of `baseState` and `baseQueue` so the skipped update can be replayed later without changing the order in which the updates were dispatched.
 

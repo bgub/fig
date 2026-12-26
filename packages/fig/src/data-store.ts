@@ -234,30 +234,20 @@ export function createRendererDataStore<Owner extends object, Lane>(
     return true;
   }
 
-  function commitDataDependencies(
-    owner: Owner,
-    previousOwner: object | null,
-    reads?: FigDataReads,
-  ): boolean {
+  function commitDataDependencies(owner: Owner, reads?: FigDataReads): boolean {
     const nextKeys =
       reads !== undefined && reads.size > 0 ? new Set(reads.keys()) : null;
     const ownerKeys = ownerKeyMap.get(owner) ?? null;
-    const previousOwnerKeys =
-      previousOwner === null || previousOwner === owner
-        ? null
-        : (ownerKeyMap.get(previousOwner) ?? null);
 
-    if (nextKeys === null && ownerKeys === null && previousOwnerKeys === null) {
+    if (nextKeys === null && ownerKeys === null) {
       return true;
     }
 
-    if (previousOwnerKeys !== null) ownerKeyMap.delete(previousOwner!);
     if (nextKeys !== null) ownerKeyMap.set(owner, nextKeys);
     else if (ownerKeys !== null) ownerKeyMap.delete(owner);
 
-    // Install additions and transfer retained keys before releasing drops so
-    // retained entries never dip to zero subscribers and reentrant cleanup
-    // sees the new subscriptions already live.
+    // Install additions before releasing drops so reentrant cleanup sees the
+    // new subscriptions already live.
     if (nextKeys !== null) {
       for (const key of nextKeys) {
         const entry = entryMap.get(key);
@@ -265,9 +255,6 @@ export function createRendererDataStore<Owner extends object, Lane>(
         const sizeBefore = entry.subscribers.size;
         clearTimer(entry);
         entry.subscribers.add(owner);
-        if (previousOwnerKeys !== null) {
-          entry.subscribers.delete(previousOwner as Owner);
-        }
         entry.retainers.delete(reads!);
         const changed = entry.subscribers.size !== sizeBefore;
         if (changed) notifyEntryChange(entry);
@@ -278,16 +265,13 @@ export function createRendererDataStore<Owner extends object, Lane>(
     }
 
     const dropped = new Set<Entry<Owner>>();
-    const dropKeys = (keys: Set<string> | null, subscriber: Owner): void => {
-      if (keys === null) return;
-      for (const key of keys) {
+    if (ownerKeys !== null) {
+      for (const key of ownerKeys) {
         if (nextKeys?.has(key) === true) continue;
         const entry = entryMap.get(key);
-        if (entry?.subscribers.delete(subscriber) === true) dropped.add(entry);
+        if (entry?.subscribers.delete(owner) === true) dropped.add(entry);
       }
-    };
-    dropKeys(ownerKeys, owner);
-    dropKeys(previousOwnerKeys, previousOwner as Owner);
+    }
 
     for (const entry of dropped) {
       notifyEntryChange(entry);
@@ -306,7 +290,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
   }
 
   function releaseDataOwner(owner: object): void {
-    commitDataDependencies(owner as Owner, null);
+    commitDataDependencies(owner as Owner);
   }
 
   function abortOrphanedLoad(entry: Entry<Owner>): void {

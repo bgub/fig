@@ -30,14 +30,9 @@ import {
   MutationMask,
   PlacementFlag,
   ViewTransitionStaticFlag,
+  WorkFiberFlag,
 } from "./fiber-work.ts";
-import {
-  DeferredLane,
-  IdleLane,
-  NoLanes,
-  RetryLanes,
-  TransitionLanes,
-} from "./lanes.ts";
+import { NoLanes, ViewTransitionEligibleLanes } from "./lanes.ts";
 import type {
   ViewTransitionPlannerFiber as PlannerFiber,
   ViewTransitionPlannerRoot as PlannerRoot,
@@ -142,8 +137,6 @@ interface ViewTransitionPlan<Instance> {
   rootAffected: boolean;
 }
 
-const ViewTransitionEligibleLanes =
-  TransitionLanes | RetryLanes | DeferredLane | IdleLane;
 const ChangeMask = MutationMask | DeletionFlag;
 
 /** Creates view transition commit coordinator. */
@@ -280,7 +273,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
 
         if (cursorPlaced) {
           const paired = pairWithExit(cursor);
-          if (!paired && cursor.alternate !== null) {
+          if (!paired && committedFiber(cursor) !== null) {
             collectUpdate(cursor, false);
           } else {
             if (!insideBoundary) rootAffected = true;
@@ -338,7 +331,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
 
     function collectUpdate(boundary: PlannerFiber, mustAnimate: boolean): void {
       collectSurfaces(
-        boundary.alternate ?? boundary,
+        committedFiber(boundary) ?? boundary,
         "update",
         oldSurfaces,
         mustAnimate,
@@ -393,8 +386,8 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
   // revealing in this commit still hid its children in the old snapshot.
   function wasHiddenByActivity(node: PlannerFiber | null): boolean {
     while (node !== null) {
-      if (node.alternate !== null && isHiddenBoundary(node.alternate))
-        return true;
+      const current = committedFiber(node);
+      if (current !== null && isHiddenBoundary(current)) return true;
       node = node.return;
     }
     return false;
@@ -433,9 +426,15 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
     return node.tag === ActivityTag && node.props.mode === "hidden";
   }
 
+  // Only temporary fibers have a committed counterpart. A permanent fiber's
+  // alternate can be left over from an abandoned render.
+  function committedFiber(node: PlannerFiber): PlannerFiber | null {
+    return (node.flags & WorkFiberFlag) !== 0 ? node.alternate : null;
+  }
+
   function isStablyHiddenBoundary(node: PlannerFiber): boolean {
     if (!isHiddenBoundary(node)) return false;
-    const current = node.alternate;
+    const current = committedFiber(node);
     return (
       current === null ||
       (current.memoizedProps ?? current.props).mode === "hidden"

@@ -461,3 +461,7 @@ function computeExpirationTime(lane: Lane, currentTime: number): number {
 export function laneToIndex(lanes: Lanes): number {
   return 31 - Math.clz32(lanes);
 }
+
+// View transitions animate only commits that nobody waits on synchronously.
+export const ViewTransitionEligibleLanes =
+  TransitionLanes | RetryLanes | DeferredLane | IdleLane;

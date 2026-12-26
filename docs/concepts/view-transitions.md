@@ -106,7 +106,7 @@ During an eligible commit, the reconciler finds changed surfaces and classifies 
 - **Update:** the innermost boundary whose content or surrounding layout changed.
 - **Share:** an exiting explicit name paired with an entering boundary of the same name.
 
-A fiber with no alternate is not automatically new. Fig may reuse a committed fiber in place through bailouts, so placement flags are the reliable enter signal. Hydrated content is also not an enter because its pixels were already visible.
+A fiber without a committed counterpart is not automatically new. Fig leaves untouched permanent fibers in place, so placement flags are the reliable enter signal. An untouched boundary describes its old surface itself. Hydrated content is also not an enter because its pixels were already visible.
 
 Moved keyed boundaries count as updates. A sibling reorder marks the level as layout-changing so nearby transition surfaces can be measured too.
 

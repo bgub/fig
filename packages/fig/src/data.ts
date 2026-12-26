@@ -190,11 +190,7 @@ export type FigDataReads = Map<string, { value: unknown } | undefined>;
 export interface FigDataStore extends FigDataStoreHandle {
   areDataDependenciesConsistent(reads: FigDataReads): boolean;
   // Installs subscriptions, consumes reads, and reports whether they still match.
-  commitDataDependencies(
-    owner: object,
-    previousOwner: object | null,
-    reads?: FigDataReads,
-  ): boolean;
+  commitDataDependencies(owner: object, reads?: FigDataReads): boolean;
   // Adds a key to an attempt's read set without a snapshot, holding the key
   // like a read made through readData. Suspense boundaries use it to take
   // over the reads of the content they suspended.
