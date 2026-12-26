@@ -15,6 +15,7 @@ import { renderToHtml } from "@bgub/fig-server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   type Bind,
+  createPortal,
   createRoot,
   type FigRoot,
   flushSync,
@@ -53,6 +54,12 @@ describe("DOM hydration parity", () => {
     ["other text, then an element", ["bye", b("one"), b("two")]],
     ["nothing, then the same text", [null, "hello"]],
     ["an element, then nothing, then the same text", [b("one"), null, "hello"]],
+    ["an empty string, then the same text", ["", "hello"]],
+    ["an empty list item, then the same text", [[null, ""], "hello"]],
+    [
+      "other text, then an empty string, then the same text",
+      ["bye", "", "hello"],
+    ],
   ])("replaces hydrated text with %s", (_name, steps) => {
     const run = (hydrate: boolean) => {
       const container = document.createElement("div");
@@ -76,6 +83,75 @@ describe("DOM hydration parity", () => {
       });
     };
     expect(run(true)).toEqual(run(false));
+  });
+
+  it.each(["textarea", "style"])(
+    "restores hydrated <%s> text after an empty string",
+    (type) => {
+      const container = document.createElement("div");
+      container.innerHTML = `<${type}>hello</${type}>`;
+      let root!: FigRoot;
+      flushSync(() => {
+        root = hydrateRoot(container, h(type, null, "hello"));
+      });
+      roots.push(root);
+      flushSync(() => root.render(h(type, null, "")));
+      expect(container.innerHTML).toBe(`<${type}></${type}>`);
+      flushSync(() => root.render(h(type, null, "hello")));
+      expect(container.innerHTML).toBe(`<${type}>hello</${type}>`);
+    },
+  );
+
+  it("replaces hydrated text without updating unchanged props", () => {
+    const container = document.createElement("div");
+    container.innerHTML = '<select><option value="a">hello</option></select>';
+    const app = (children: FigNode) =>
+      h("select", null, h("option", { value: "a" }, children));
+    let root!: FigRoot;
+    flushSync(() => {
+      root = hydrateRoot(container, app("hello"));
+    });
+    roots.push(root);
+    const setAttribute = vi.spyOn(
+      container.querySelector("option")!,
+      "setAttribute",
+    );
+    flushSync(() => root.render(app(null)));
+    expect(container.querySelector("option")!.textContent).toBe("");
+    expect(setAttribute).not.toHaveBeenCalled();
+  });
+
+  it("does not animate when a portal joins hydrated text", async () => {
+    const container = document.createElement("div");
+    const target = document.createElement("div");
+    document.body.append(container, target);
+    container.innerHTML = "<p>hello</p>";
+    const start = vi.fn((update: () => void) => {
+      update();
+      return { finished: Promise.resolve(), ready: Promise.resolve() };
+    });
+    Object.defineProperty(document, "startViewTransition", {
+      configurable: true,
+      value: start,
+    });
+    try {
+      const app = (children: FigNode) =>
+        h(ViewTransition, { name: "box" }, h("p", null, children));
+      let root!: FigRoot;
+      flushSync(() => {
+        root = hydrateRoot(container, app("hello"));
+      });
+      roots.push(root);
+      await act(() =>
+        transition(() =>
+          root.render(app(["hello", createPortal(b("modal"), target)])),
+        ),
+      );
+      expect(target.innerHTML).toBe("<b>modal</b>");
+      expect(start).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(document, "startViewTransition");
+    }
   });
 
   for (const [name, headHtml, loaders] of [
