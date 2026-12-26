@@ -4598,7 +4598,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
     if (
       host.setTextContent !== undefined &&
-      hostTextContentChanged(current, previousProps, nextProps)
+      hostTextContentChanged(current, nextProps)
     ) {
       flags |= TextContentFlag;
     }
@@ -4606,11 +4606,11 @@ export function createRenderer<Container, Instance, TextInstance>(
     return flags;
   }
 
-  function hostTextContentChanged(
-    current: F,
-    previous: Props,
-    next: Props,
-  ): boolean {
+  function hostTextContentChanged(current: F, next: Props): boolean {
+    // Compare with the last rendered children, not committedProps: replacing a
+    // hydration-adopted text needs no host update, so committedProps can still
+    // hold text that is long gone.
+    const previous = current.committedProps === null ? {} : current.props;
     if (previous === next && current.child === null) return false;
     if (hasUnsafeHTML(next)) return false;
     // Hydration-adopted single-text children keep their fiber shape: the
