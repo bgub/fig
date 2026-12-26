@@ -25,9 +25,7 @@ describe("fiber work", () => {
       subtreeFlags: EffectFlag,
     });
 
-    expect(flags).toBe(
-      PlacementFlag | CommitIndexedFlag | ViewTransitionStaticFlag | EffectFlag,
-    );
+    expect(flags).toBe(PlacementFlag | ViewTransitionStaticFlag | EffectFlag);
   });
 
   it("clears transient work while retaining static capabilities", () => {

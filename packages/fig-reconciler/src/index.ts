@@ -1394,6 +1394,11 @@ export function createRenderer<Container, Instance, TextInstance>(
         // Tear the tree down synchronously so per-fiber data cleanup runs while
         // the store is still live; dispose is then the final teardown step.
         flushSync(() => updateRoot(root, null));
+        prunePaused(root, NoLanes);
+        root.callback?.cancel();
+        clearRootCallback(root);
+        root.pendingLanes = NoLanes;
+        pendingRoots.delete(root);
         root.dataStore.dispose();
         // Free the container so a later createRoot/render starts a fresh root
         // instead of reusing this one's now-disposed store.
@@ -2141,8 +2146,14 @@ export function createRenderer<Container, Instance, TextInstance>(
       records: earlier?.records ?? new Map(),
       reusable: new Map(),
       mounts: new Map(),
-      changedContextMask: 0,
+      changedContextMask: earlier?.changedContextMask ?? 0,
     };
+    if (earlier !== null) {
+      for (const dead of earlier.reusable.values())
+        releaseSubtreeRecords(root.attempt, paused.records, dead);
+      for (const dead of earlier.mounts.values())
+        releaseSubtreeRecords(root.attempt, paused.records, dead);
+    }
     if (root.wip !== null) paused.next.add(root.wip);
     for (let node = root.wip; node !== null; node = node.return) {
       if (node !== root.wip) paused.incomplete.add(node);
@@ -2265,6 +2276,25 @@ export function createRenderer<Container, Instance, TextInstance>(
     return RenderAgain;
   }
 
+  function releaseSubtreeRecords(
+    attempt: RenderAttempt<
+      F,
+      PendingSuspenseRetry<Container, Instance, TextInstance>,
+      QueuedHook
+    >,
+    records: WorkRecords<F, QueuedHook>,
+    top: F,
+  ): void {
+    if (records.size === 0) return;
+    const owners: F[] = [];
+    walkFiberSubtree(top, (cursor) => {
+      if (records.has(cursor)) owners.push(cursor);
+      const temporary = (cursor.flags & WorkFiberFlag) !== 0;
+      return !temporary || cursor.child !== cursor.alternate!.child;
+    });
+    if (owners.length !== 0) releaseRecords(attempt, records, owners);
+  }
+
   function adoptPausedSubtree(
     root: R,
     paused: PausedRender<Container, Instance, TextInstance>,
@@ -2276,10 +2306,9 @@ export function createRenderer<Container, Instance, TextInstance>(
       // Updates that arrive from now on must reach the reused fibers.
       if (temporary) cursor.alternate!.alternate = cursor;
       if ((cursor.flags & CommitIndexedFlag) !== 0) owners.push(cursor);
-      return (
-        hasAnyFlag(cursor, WorkFiberFlag | CommitIndexedFlag) &&
-        !(temporary && cursor.child === cursor.alternate!.child)
-      );
+      return temporary
+        ? cursor.child !== cursor.alternate!.child
+        : paused.records.size !== 0;
     });
     adoptRecords(root.attempt, paused.records, owners);
   }
@@ -2307,30 +2336,36 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     const partial = (node.flags & PartialChildrenFlag) !== 0;
     const kept = node.child;
+    let visited = partial ? kept : null;
     let previous: F | null = null;
     let started = true;
     node.child = null;
-    visitFinishedList(
-      partial ? node.alternate!.child : kept,
-      partial ? kept : null,
-      (child) => {
-        if (partial && (child.flags & WorkFiberFlag) === 0) {
-          // Left out before, but it may have work by now.
-          if (!hasWork(root, child)) return;
-          child = createWorkInProgress(child, child.props);
-          child.return = node;
-        } else {
-          if (incomplete && paused.next.has(child)) started = false;
-          if ((child.flags & PausedFlag) === 0) {
-            if (started) leavePaused(paused, child, node);
-            else resetPausedFiber(root, paused, child);
-          }
-          if (incomplete && paused.incomplete.has(child)) started = false;
-          child.sibling = null;
+    for (let child = partial ? node.alternate!.child : kept; child !== null;) {
+      const next: F | null = child.sibling;
+      if (visited?.alternate === child) {
+        child = visited;
+        visited = child.sibling;
+      }
+      if (partial && (child.flags & WorkFiberFlag) === 0) {
+        // Left out before, but it may have work by now.
+        if (!hasWork(root, child)) {
+          child = next;
+          continue;
         }
-        previous = appendChild(node, previous, child);
-      },
-    );
+        child = createWorkInProgress(child, child.props);
+        child.return = node;
+      } else {
+        if (incomplete && paused.next.has(child)) started = false;
+        if ((child.flags & PausedFlag) === 0) {
+          if (started) leavePaused(paused, child, node);
+          else resetPausedFiber(root, paused, child);
+        }
+        if (incomplete && paused.incomplete.has(child)) started = false;
+        child.sibling = null;
+      }
+      previous = appendChild(node, previous, child);
+      child = next;
+    }
   }
 
   function leavePaused(
@@ -2426,7 +2461,11 @@ export function createRenderer<Container, Instance, TextInstance>(
     if ((node.flags & PausedFlag) !== 0) return resumeFiber(root, paused, node);
     if ((node.flags & WorkFiberFlag) !== 0) {
       const previous = paused.reusable.get(node.alternate!);
-      if (previous !== undefined) offerChildren(paused, previous, node);
+      if (previous !== undefined) {
+        paused.reusable.delete(node.alternate!);
+        releaseRecords(root.attempt, paused.records, [previous]);
+        offerChildren(paused, previous, node);
+      }
     }
     return RenderAgain;
   }
@@ -4492,7 +4531,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
       // Reused work still carries its old index until placement is decided.
       if (next === null) {
-        next = resumeMount(root, parent, child) ?? fiberFrom(child);
+        next = resumeMount(root, parent, child, slot) ?? fiberFrom(child);
         if (!isHydratingNewTree) next.flags |= PlacementFlag;
       } else if (forcePlacement || next.index < lastPlacedIndex) {
         next.flags |= PlacementFlag;
@@ -4828,6 +4867,10 @@ export function createRenderer<Container, Instance, TextInstance>(
       const stores = externalStoreOwners(root);
       if (__DEV__) assertExternalStoreCommitParity(finishedWork.child, stores);
       const beforePaint = finishedEffects(finishedWork, BeforePaintEffect);
+      if (root.resuming !== null) {
+        discardPaused(root, root.resuming);
+        root.resuming = null;
+      }
       settle(root, finishedWork);
       root.finishedWork = root.current;
       try {
@@ -5075,6 +5118,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     current.memoizedProps = current.props;
     current.committedProps = current.props;
     root.current = current;
+    prunePaused(root, NoLanes);
     resetRootWork(root);
     deactivateHydration(root);
     root.dehydratedBoundaries.clear();
@@ -6522,6 +6566,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     const paused = root.resuming?.reusable.get(current);
     if (paused === undefined || paused.props !== props)
       return createWorkInProgress(current, props);
+    root.resuming!.reusable.delete(current);
     // Placement is decided again, from the committed position.
     paused.index = current.index;
     paused.slot = current.slot;
@@ -6530,7 +6575,12 @@ export function createRenderer<Container, Instance, TextInstance>(
     return paused;
   }
 
-  function resumeMount(root: R, parent: F, child: NormalizedChild): F | null {
+  function resumeMount(
+    root: R,
+    parent: F,
+    child: NormalizedChild,
+    slot: ChildSlot,
+  ): F | null {
     if (root.resuming === null || !isValidElement(child)) return null;
     const { mounts } = root.resuming;
     const paused = mounts.get(child.props);
@@ -6538,6 +6588,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       paused === undefined ||
       paused.type !== child.type ||
       paused.key !== child.key ||
+      (paused.key === null && paused.slot !== slot) ||
       permanentOf(paused.return!) !== permanentOf(parent)
     ) {
       return null;

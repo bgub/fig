@@ -82,9 +82,11 @@ export const MutationMask =
 export const HostUpdateMask = UpdateFlag | TextContentFlag;
 
 // These marks never enter subtreeFlags. Host updates are found through the
-// sparse commit index; cache and traversal marks are not descendant work.
+// sparse commit index; membership, cache, and traversal marks are not
+// descendant work.
 const SubtreeMaskedFlags =
   AssetFlag |
+  CommitIndexedFlag |
   DataDependencyFlag |
   HostUpdateMask |
   HoistedStaticFlag |

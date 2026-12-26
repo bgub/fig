@@ -1578,4 +1578,210 @@ describe("paused-render resuming", () => {
     expect([...seen]).toEqual(["00", "11"]);
     root.unmount();
   });
+
+  it("discards paused renders and does not resume them after unmount", async () => {
+    const point = pausePoint();
+    let setTab: StateSetter<number> = () => undefined;
+    let tailRenders = 0;
+    function Tail({ tab }: { tab: number }) {
+      tailRenders += 1;
+      return createElement("span", null, tab);
+    }
+    function App() {
+      const [tab, set] = useState(0);
+      setTab = set;
+      return [
+        createElement(point.Slow, { key: "slow", tab }),
+        createElement(Tail, { key: "tail", tab }),
+      ];
+    }
+    const { root, interrupt } = mountApp(createElement(App, { key: "a" }));
+    tailRenders = 0;
+    point.arm();
+    transition(() => setTab(1));
+    await waitForHostTurns(1);
+    expect(point.paused()).toBe(true);
+    interrupt();
+    // Transition is now sitting in root.paused; unmounting must drop it.
+    root.unmount();
+    await waitForHostTurns(10);
+    expect(tailRenders).toBe(0);
+  });
+
+  it("discards paused renders and releases their watches on an uncaught error", async () => {
+    const point = pausePoint();
+    const renderer = createRenderer(createTestHost());
+    const container = new TestElement("root");
+    const store = createDataStore();
+    let watchesOpen = 0;
+    const key = dataResource<[number], string>({
+      key: (id) => ["paused-error-watch", id],
+      inactiveRetentionMs: 0,
+      watch: (_args, ctx) => {
+        watchesOpen += 1;
+        ctx.signal.addEventListener("abort", () => {
+          watchesOpen -= 1;
+        });
+      },
+    });
+    store.hydrate([
+      { key: ["paused-error-watch", 0], value: "v0" },
+      { key: ["paused-error-watch", 1], value: "v1" },
+    ]);
+    const uncaught: unknown[] = [];
+    const root = renderer.createRoot(container, {
+      dataStore: store,
+      onUncaughtError: (error) => void uncaught.push(error),
+    });
+    let setTab: StateSetter<number> = () => undefined;
+    let setBoom: StateSetter<boolean> = () => undefined;
+    function Reader({ tab }: { tab: number }) {
+      const val = readData(key, tab);
+      return createElement("b", null, `${val}:${tab}`);
+    }
+    function Crasher() {
+      const [boom, set] = useState(false);
+      setBoom = set;
+      if (boom) throw new Error("boom");
+      return createElement("i", null, "ok");
+    }
+    function App() {
+      const [tab, set] = useState(0);
+      setTab = set;
+      return [
+        createElement(Crasher, { key: "c" }),
+        createElement(Reader, { key: "r", tab }),
+        createElement(point.Slow, { key: "s", tab }),
+      ];
+    }
+    renderer.flushSync(() => root.render(createElement(App, null)));
+    await waitForHostTurns(1);
+    expect(watchesOpen).toBe(1);
+    point.arm();
+    transition(() => setTab(1));
+    await waitForHostTurns(1);
+    expect(point.paused()).toBe(true);
+    expect(watchesOpen).toBe(2);
+    // Interrupt with an uncaught render error; the paused render's data reads
+    // must be released along with the crashed tree.
+    expect(() => renderer.flushSync(() => setBoom(true))).toThrow("boom");
+    expect(uncaught).toHaveLength(1);
+    await waitForHostTurns(10);
+    expect(watchesOpen).toBe(0);
+    root.unmount();
+  });
+
+  it("preserves changedContextMask across a second pause during resume", async () => {
+    const Ctx = createContext("a");
+    const first = pausePoint();
+    const second = pausePoint();
+    let setTheme: StateSetter<string> = () => undefined;
+    let setTab: StateSetter<number> = () => undefined;
+    function DeepConsumer() {
+      return createElement("em", null, readContext(Ctx));
+    }
+    function Wrapper() {
+      return createElement(DeepConsumer, null);
+    }
+    function App() {
+      const [theme, setT] = useState("a");
+      const [tab, setB] = useState(0);
+      setTheme = setT;
+      setTab = setB;
+      return createElement(
+        Ctx,
+        { value: theme },
+        createElement(second.Slow, { key: "s2", tab }),
+        createElement(Wrapper, { key: "w" }),
+        createElement(first.Slow, { key: "s1", tab }),
+      );
+    }
+    const { container, root, interrupt, renderer } = mountApp(
+      createElement(App, { key: "app" }),
+    );
+    expect(container.textContent).toBe("0-a-");
+
+    // Pause 1: Wrapper finished with theme="a", paused at first.Slow.
+    first.arm();
+    transition(() => setTab(1));
+    await waitForHostTurns(1);
+    expect(first.paused()).toBe(true);
+
+    // Sync update changes Ctx from "a" to "b" and pauses the transition.
+    renderer.flushSync(() => setTheme("b"));
+    expect(container.textContent).toBe("0-b-");
+
+    // Resume 1: Provider sees value changed ("a" -> "b"), sets changedContextMask,
+    // then pauses AGAIN at second.Slow before reaching Wrapper.
+    second.arm();
+    await waitForHostTurns(1);
+    expect(second.paused()).toBe(true);
+    interrupt();
+
+    // Resume 2: Wrapper MUST NOT adopt its stale theme="a" subtree.
+    await waitForHostTurns(10);
+    expect(container.textContent).toBe("1-b-");
+    root.unmount();
+  });
+
+  it("releases abandoned paused readers on re-pause instead of invalidating their replacement", async () => {
+    const first = pausePoint();
+    const second = pausePoint();
+    let setTab: StateSetter<number> = () => undefined;
+    let setVer: StateSetter<number> = () => undefined;
+    let snapshot = "s0";
+    let readerRenders = 0;
+
+    function Reader({ ver, tab }: { ver: number; tab: number }) {
+      readerRenders += 1;
+      const value = useSyncExternalStore(
+        () => () => undefined,
+        () => snapshot,
+      );
+      return createElement("b", null, `${ver}:${tab}:${value}`);
+    }
+    function App() {
+      const [ver, setV] = useState(0);
+      const [tab, setT] = useState(0);
+      setVer = setV;
+      setTab = setT;
+      return [
+        createElement(Reader, { key: "r", ver, tab }),
+        createElement(second.Slow, { key: "s2", tab }),
+        createElement(first.Slow, { key: "s1", tab }),
+      ];
+    }
+    const { container, root, interrupt, renderer } = mountApp(
+      createElement(App, { key: "app" }),
+    );
+    const perRender = readerRenders;
+    readerRenders = 0;
+
+    // Pause 1: Reader renders C1 with snapshot="s0", paused at first.Slow.
+    first.arm();
+    transition(() => setTab(1));
+    await waitForHostTurns(1);
+    expect(first.paused()).toBe(true);
+    expect(normalizedRenderUnits(readerRenders, perRender)).toBe(1);
+
+    // Store changes to "s1" and urgent update changes ver (forcing C2 on resume).
+    snapshot = "s1";
+    renderer.flushSync(() => setVer(1));
+    readerRenders = 0;
+
+    // Resume 1: Reader builds fresh C2 with snapshot="s1", then pauses again at second.Slow.
+    second.arm();
+    await waitForHostTurns(1);
+    expect(second.paused()).toBe(true);
+    expect(normalizedRenderUnits(readerRenders, perRender)).toBe(1);
+    interrupt();
+
+    // Resume 2: dead C1 must have been released on re-pause, so C2 is adopted
+    // without re-rendering Reader again.
+    readerRenders = 0;
+    await waitForHostTurns(10);
+    expect(normalizedRenderUnits(readerRenders, perRender)).toBe(0);
+    expect(container.textContent).toBe("11:1:s1--");
+    root.unmount();
+  });
 });

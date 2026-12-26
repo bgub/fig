@@ -112,16 +112,20 @@ export type WorkRecords<Owner, Queued> = Map<
   WorkRecord<Owner, Queued>
 >;
 
+let nextRecordOrder = 0;
+
 // Takes the journal out of a paused attempt without releasing its reads.
 // Suspense retries stay behind: a boundary that captured renders again.
 export function detachRecords<Owner extends WorkOwner, Queued>(
   attempt: RenderAttempt<Owner, unknown, Queued>,
   records: WorkRecords<Owner, Queued>,
 ): void {
-  attempt.commitIndex.forEach((owner, order) => records.set(owner, { order }));
+  for (const owner of attempt.commitIndex)
+    records.set(owner, { order: ++nextRecordOrder });
   for (const reader of attempt.readers) {
     const entry = records.get(reader.owner);
-    if (entry === undefined) records.set(reader.owner, { order: 0, reader });
+    if (entry === undefined)
+      records.set(reader.owner, { order: ++nextRecordOrder, reader });
     else entry.reader = reader;
   }
   for (const read of attempt.queuedHooks) {
