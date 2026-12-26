@@ -20,7 +20,7 @@ The hydration cursor skips only Fig's `<!--,-->` adjacent-text separators. It ne
 
 Dehydrated Suspense and Activity boundaries capture their canonical `useId` path when they claim a server marker. Later hydration restores that path instead of using a live fiber index that intervening updates may have shifted. Suspense's private Activity fiber is transparent because it has no server counterpart, and purely client-mounted components use the separate `fig-C-*` namespace.
 
-Single-text host children hydrate as text fibers and keep that shape. Fig does not collapse them into a `textContent` shortcut on the next update, because doing so would replace identical DOM and create a fake mutation for view transitions.
+Single-text host children hydrate as text fibers and keep that shape. Fig does not collapse them into a `textContent` shortcut on the next update, because doing so would replace identical DOM and create a fake mutation for view transitions. When such a host stops having text children, it commits its new props, so later updates compare against its current children and not the hydrated text.
 
 ## Event Replay
 

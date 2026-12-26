@@ -4154,11 +4154,17 @@ export function createRenderer<Container, Instance, TextInstance>(
     ) {
       flags |= UpdateFlag;
     }
-    if (
-      host.setTextContent !== undefined &&
-      hostTextContentChanged(current, previousProps, nextProps)
-    ) {
-      flags |= TextContentFlag;
+    if (host.setTextContent !== undefined) {
+      if (adoptedSingleTextChild(current)) {
+        // Hydration-adopted single-text children keep their fiber shape: the
+        // text fiber owns updates (commitTextUpdate). Setting textContent here
+        // would replace the very node that fiber points at. Once the children
+        // stop being text, commit the new props, or a later render would
+        // still see the old text and clear the children that replaced it.
+        if (hostTextContent(nextProps.children) === null) flags |= UpdateFlag;
+      } else if (hostTextContentChanged(current, previousProps, nextProps)) {
+        flags |= TextContentFlag;
+      }
     }
 
     return flags;
@@ -4171,10 +4177,6 @@ export function createRenderer<Container, Instance, TextInstance>(
   ): boolean {
     if (previous === next && current.child === null) return false;
     if (hasUnsafeHTML(next)) return false;
-    // Hydration-adopted single-text children keep their fiber shape: the
-    // text fiber owns updates (commitTextUpdate). Setting textContent here
-    // would replace the very node that fiber points at.
-    if (adoptedSingleTextChild(current)) return false;
 
     const previousText = hostTextContent(previous.children);
     const nextText = hostTextContent(next.children);

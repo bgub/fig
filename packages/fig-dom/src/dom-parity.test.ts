@@ -2,6 +2,7 @@
 import {
   Activity,
   createElement as h,
+  type FigNode,
   lazy,
   readPromise,
   transition,
@@ -34,6 +35,49 @@ afterEach(() => {
 });
 
 describe("DOM hydration parity", () => {
+  const b = (text: string) => h("b", null, text);
+  it.each<[string, FigNode[]]>([
+    ["an element that updates", [b("one"), b("two")]],
+    ["the same element again", [b("one"), b("one")]],
+    [
+      "the text and an element",
+      [["hello", b("one")], ["hello", b("two")], "hello"],
+    ],
+    [
+      "an element before the text",
+      [
+        [b("one"), "hello"],
+        [b("two"), "hello"],
+      ],
+    ],
+    ["other text, then an element", ["bye", b("one"), b("two")]],
+    ["nothing, then the same text", [null, "hello"]],
+    ["an element, then nothing, then the same text", [b("one"), null, "hello"]],
+  ])("replaces hydrated text with %s", (_name, steps) => {
+    const run = (hydrate: boolean) => {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const app = (children: FigNode) => h("p", null, children);
+      // Finish hydrating first: an earlier update would render on the client.
+      let root!: FigRoot;
+      flushSync(() => {
+        if (hydrate) {
+          container.innerHTML = "<p>hello</p>";
+          root = hydrateRoot(container, app("hello"));
+        } else {
+          root = createRoot(container);
+          root.render(app("hello"));
+        }
+      });
+      roots.push(root);
+      return steps.map((children) => {
+        flushSync(() => root.render(app(children)));
+        return container.innerHTML;
+      });
+    };
+    expect(run(true)).toEqual(run(false));
+  });
+
   for (const [name, headHtml, loaders] of [
     ["lazy content that resumes immediately", "", [() => null]],
     [
