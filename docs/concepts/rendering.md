@@ -77,7 +77,7 @@ A result is found by the component's permanent fiber or, for one that is mountin
 
 Nothing invalidates a result from outside, so features that change the tree, such as hydration, visibility, and view transitions, need no knowledge of it. A hook with a new kind of input must add a comparison.
 
-Some components always render again: those that skipped an update or scheduled more work, that suspended or threw, or that hydrate. Urgent and offscreen renders keep no results. Within one attempt a result is used once, because an element that appears twice needs separate state. Results belong to the lanes of their attempt; another attempt can use them if it renders the same lanes or adds transitions to them, and a commit of any of the lanes drops them. Keeping results is an optimization: starting without them must produce the same tree, state, and effects.
+Some components always render again: those that skipped an update or scheduled more work, that suspended or threw, that showed an optimistic update, or that hydrate. Urgent and offscreen renders keep no results. Within one attempt a result is used once, because an element that appears twice needs separate state. Results belong to the lanes of their attempt; another attempt can use them if it renders the same lanes or adds transitions to them, and a commit of any of the lanes drops them. Keeping results is an optimization: starting without them must produce the same tree, state, and effects.
 
 ## Strict Development Rendering
 

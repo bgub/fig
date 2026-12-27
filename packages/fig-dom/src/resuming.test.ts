@@ -306,6 +306,91 @@ it("finishes a transition whose capture is pending when hot refresh runs", async
   }
 });
 
+it.each(["waits for an animation", "is being captured"])(
+  "refreshes a new component of a commit that %s",
+  async (state) => {
+    const captured = state === "is being captured";
+    const AddedV1 = () => createElement("u", null, "a1");
+    const AddedV2 = () => createElement("u", null, "a2");
+    const added: RefreshFamily = { current: AddedV1 };
+    domRefreshAdapter.setRefreshHandler((type: unknown) =>
+      type === AddedV1 || type === AddedV2 ? added : undefined,
+    );
+    const pending: (() => void)[] = [];
+    Object.defineProperty(document, "startViewTransition", {
+      configurable: true,
+      value: (input: (() => void) | { update: () => void }) => {
+        const update = typeof input === "function" ? input : input.update;
+        let done!: () => void;
+        const finished = new Promise<void>((resolve) => (done = resolve));
+        if (!captured) update();
+        pending.push(() => {
+          if (captured) update();
+          done();
+        });
+        const ready = captured ? finished : Promise.resolve();
+        return {
+          finished,
+          ready,
+          skipTransition: () => {},
+          types: new Set(),
+          updateCallbackDone: ready,
+        };
+      },
+    });
+    try {
+      let setStep: StateSetter<number> = () => undefined;
+      function App() {
+        const [step, set] = useState(0);
+        setStep = set;
+        return createElement(
+          ViewTransition,
+          { name: "box" },
+          createElement("p", { title: String(step) }, step),
+          step === 2 ? createElement(AddedV1, null) : null,
+        );
+      }
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      roots.push(root);
+      flushSync(() => root.render(createElement(App, null)));
+      container.querySelector("p")!.getBoundingClientRect = () =>
+        ({
+          bottom: 9,
+          height: 9,
+          left: 0,
+          right: 9,
+          top: 0,
+          width: 9,
+        }) as DOMRect;
+      if (!captured) {
+        transition(() => setStep(1));
+        await waitForHostTurns(5);
+        expect(container.textContent).toBe("1");
+      }
+      const before = container.textContent;
+      transition(() => setStep(2));
+      await waitForHostTurns(5);
+      expect(pending).toHaveLength(1);
+      expect(container.textContent).toBe(before);
+
+      added.current = AddedV2;
+      scheduleRefresh({
+        staleFamilies: new Set(),
+        updatedFamilies: new Set([added]),
+      });
+      for (let turn = 0; turn < 3; turn += 1) {
+        for (const finish of pending.splice(0)) finish();
+        await waitForHostTurns(10);
+      }
+      expect(container.textContent).toBe("2a2");
+    } finally {
+      domRefreshAdapter.setRefreshHandler(() => undefined);
+    }
+  },
+);
+
 it("keeps finished components of a transition that may animate", async () => {
   let calls = 0;
   let setTab: StateSetter<number> = () => undefined;

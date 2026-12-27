@@ -1,3 +1,5 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import {
   Activity,
   createContext,
@@ -2456,5 +2458,96 @@ describe("paused-render resuming", () => {
     await waitForHostTurns(5);
     expect(new Set(seen)).toEqual(new Set(["11--"]));
     root.unmount();
+  });
+
+  it("drops an optimistic value that hiding cleared during the pause", async () => {
+    const container = new TestElement("root");
+    const renderer = createRenderer(createTestHost());
+    const root = renderer.createRoot(container);
+    let start!: StartTransition;
+    let setOptimistic!: StateSetter<string>;
+    let setValue!: StateSetter<string>;
+    let setHidden!: StateSetter<boolean>;
+    let setShown!: StateSetter<boolean>;
+    let pause = false;
+    let finish = () => {};
+    const finished = new Promise<void>((resolve) => (finish = resolve));
+
+    function Reader(): FigNode {
+      const [value, updateValue] = useState("old");
+      const [optimistic, updateOptimistic] = useOptimistic(value);
+      setValue = updateValue;
+      setOptimistic = updateOptimistic;
+      return createElement("span", null, optimistic);
+    }
+    function Slow(): FigNode {
+      if (pause) {
+        pause = false;
+        requestPaint();
+      }
+      return createElement("i", null, "-");
+    }
+    const reader = createElement(Reader, null);
+    function App(): FigNode {
+      const [, startTransition] = useTransition();
+      const [hidden, updateHidden] = useState(false);
+      const [shown, updateShown] = useState(false);
+      start = startTransition;
+      setHidden = updateHidden;
+      setShown = updateShown;
+      const mode = hidden && !shown ? "hidden" : "visible";
+      return [
+        createElement(Activity, { key: "activity", mode }, reader),
+        createElement(Slow, { key: "slow" }),
+      ];
+    }
+
+    renderer.flushSync(() => root.render(createElement(App, null)));
+    start(async () => {
+      setOptimistic("optimistic");
+      await finished;
+    });
+    await waitForHostTurns(2);
+    expect(container.textContent).toBe("optimistic-");
+
+    pause = true;
+    transition(() => {
+      setShown(true);
+      setValue("new");
+    });
+    await waitForHostTurns(1);
+    expect(pause).toBe(false);
+    renderer.flushSync(() => setHidden(true));
+    expect(container.textContent).toBe("-");
+
+    await waitForHostTurns(10);
+    expect(container.textContent).toBe("new-");
+    finish();
+    await waitForHostTurns(5);
+    expect(container.textContent).toBe("new-");
+    root.unmount();
+  });
+
+  it("releases the data that the last component read", async () => {
+    setFlagsFromString("--expose-gc");
+    const collectGarbage = runInNewContext("gc") as () => void;
+    const renderer = createRenderer(createTestHost());
+    const data = (() => {
+      const value = { text: "data" };
+      const resource = dataResource<[], typeof value>({
+        key: () => ["released"],
+        load: () => value,
+      });
+      const Reader = () => createElement("p", null, readData(resource).text);
+      const container = new TestElement("root");
+      const root = renderer.createRoot(container);
+      renderer.flushSync(() => root.render(createElement(Reader, null)));
+      expect(container.textContent).toBe("data");
+      root.unmount();
+      return new WeakRef(value);
+    })();
+    await waitForHostTurns(2);
+    collectGarbage();
+    expect(data.deref()).toBeUndefined();
   });
 });

@@ -1207,11 +1207,12 @@ export function createRenderer<Container, Instance, TextInstance>(
         args,
         dataReads(root.attempt, fiber),
       );
-      (renderingData ??= []).push({
-        resource: resource as DataRead["resource"],
-        args,
-        value,
-      });
+      if (root.results !== null)
+        (renderingData ??= []).push({
+          resource: resource as DataRead["resource"],
+          args,
+          value,
+        });
       return value;
     },
     readPromise: readThenable,
@@ -1812,21 +1813,25 @@ export function createRenderer<Container, Instance, TextInstance>(
     root.hydrationInitialElement = NoHydrationInitialElement;
   }
 
+  function interruptCapture(root: R): void {
+    // Keep commit-phase updates queued until restoration releases ownership.
+    commitDepth += 1;
+    try {
+      root.pendingCapture!();
+      if (root.pendingCapture !== null)
+        throw new Error(
+          "A commit coordinator must release capture synchronously when interrupted.",
+        );
+    } finally {
+      commitDepth -= 1;
+    }
+  }
+
   function performRootWork(root: R, mode: WorkMode): void {
     const interruptedCapture = root.pendingCapture !== null;
-    if (root.pendingCapture) {
+    if (interruptedCapture) {
       if (mode !== "forced") return;
-      // Keep commit-phase updates queued until restoration releases ownership.
-      commitDepth += 1;
-      try {
-        root.pendingCapture();
-        if (root.pendingCapture !== null)
-          throw new Error(
-            "A commit coordinator must release capture synchronously when interrupted.",
-          );
-      } finally {
-        commitDepth -= 1;
-      }
+      interruptCapture(root);
     }
     // flushSync may finish work that already yielded. Finishing synchronously
     // does not undo an external-store mutation between its earlier chunks.
@@ -2797,6 +2802,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       wipHooks = null;
       hookIndex = 0;
       localIdCounter = 0;
+      renderingData = null;
     }
   }
 
@@ -2834,7 +2840,9 @@ export function createRenderer<Container, Instance, TextInstance>(
       // It skipped updates or scheduled more work.
       node.lanes !== NoLanes ||
       // Server snapshots and ids belong to hydration.
-      root.hydrationScope !== null
+      root.hydrationScope !== null ||
+      // Hiding drops optimistic updates without a trace.
+      node.memoizedState.some(hasOptimisticUpdate)
     )
       return;
     results.set(alternate ?? node.props, {
@@ -2854,7 +2862,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   // Gives the fiber the result of an earlier attempt if nothing it read has
   // changed. A hook with a new input needs a check here or in hookChanged.
   function reuseResult(node: F, root: R): ComponentResult | null {
-    if (root.results === null) return null;
+    if (root.results === null || root.hydrationScope !== null) return null;
     const { alternate } = node;
     const key = alternate ?? node.props;
     let result: ComponentResult | undefined;
@@ -2863,7 +2871,6 @@ export function createRenderer<Container, Instance, TextInstance>(
     if (
       result === undefined ||
       result.attemptId === root.attemptId ||
-      root.hydrationScope !== null ||
       result.type !== node.type ||
       result.props !== node.props ||
       result.previousHooks !== (alternate && alternate.memoizedState) ||
@@ -2882,23 +2889,33 @@ export function createRenderer<Container, Instance, TextInstance>(
     node.effects = result.effects;
     if (hasDataReads) record(root.attempt, node, DataDependencyFlag);
     if (result.flags !== NoFlags) record(root.attempt, node, result.flags);
-    result.hooks.forEach((hook, index) => {
+    for (const [index, hook] of result.hooks.entries()) {
       if (hook.kind === ExternalStoreHook)
         observeStore(root.attempt, node, hook.memoizedState);
-      const previous = result.previousHooks?.[index];
-      if (previous !== undefined && previous !== hook && isQueuedHook(hook))
-        recordQueuedHook(root.attempt, hook, previous as QueuedHook);
-    });
-    // The fiber that first rendered this component never mounted.
-    if (alternate === null) {
-      for (const hook of result.hooks) {
+      if (alternate === null) {
+        // The fiber that first rendered this component never mounted.
         const { queue } = hook as Partial<QueuedHook | OptimisticHookNode>;
         if (queue !== undefined) queue.owner = node;
+      } else if (isQueuedHook(hook)) {
+        // It has none if it suspended before it ever committed.
+        const previous = alternate.memoizedState[index] as
+          | QueuedHook
+          | undefined;
+        if (previous !== undefined && previous !== hook)
+          recordQueuedHook(root.attempt, hook, previous);
       }
+    }
+    if (alternate === null)
       for (const effect of result.effects ?? [])
         effect.owner = node as Fiber<unknown, unknown, unknown>;
-    }
     return result;
+  }
+
+  function hasOptimisticUpdate(hook: Hook): boolean {
+    return (
+      hook.kind === OptimisticHook &&
+      (hook as OptimisticHookNode).queue.entries.length !== 0
+    );
   }
 
   function hookChanged(hook: Hook, effects: Effect[] | null): boolean {
@@ -2906,12 +2923,9 @@ export function createRenderer<Container, Instance, TextInstance>(
       const { offset, pending } = hook.queue;
       return hook.readThrough !== offset + (pending?.length ?? 0);
     }
-    switch (hook.kind) {
-      case OptimisticHook:
-        return (hook as OptimisticHookNode).queue.entries.length !== 0;
-      case ExternalStoreHook:
-        return snapshotChanged(hook.memoizedState);
-    }
+    if (hook.kind === ExternalStoreHook)
+      return snapshotChanged(hook.memoizedState);
+    if (hasOptimisticUpdate(hook)) return true;
     if (!isEffectHook(hook.kind)) return false;
     // Hiding stops the effects that this render left running.
     const effect: Effect = hook.memoizedState;
@@ -6494,8 +6508,14 @@ export function createRenderer<Container, Instance, TextInstance>(
         }
         try {
           flushSync(() => {
-            // An unfinished render may have used old versions.
-            if (root.wip !== null) {
+            // A tree that has not committed may have used old versions.
+            if (root.pendingCapture !== null && commitDepth === 0)
+              interruptCapture(root);
+            if (
+              root.wip !== null ||
+              (root.flags & RootParkedCommitFlag) !== 0
+            ) {
+              root.flags &= ~RootParkedCommitFlag;
               resetRootWork(root);
               scheduleOrBatchRoot(root);
             }

@@ -166,6 +166,8 @@ interface Plan {
 interface NodeState {
   value: number;
   hidden: boolean;
+  // Wins over `hidden`.
+  shown: boolean;
   suspended: number;
   broken: boolean;
   rotation: number;
@@ -354,6 +356,7 @@ async function run(
     const [state, set] = useState<NodeState>({
       value: 0,
       hidden: false,
+      shown: false,
       suspended: 0,
       broken: false,
       rotation: 0,
@@ -406,7 +409,7 @@ async function run(
           children,
         );
       case "activity": {
-        const mode = state.hidden ? "hidden" : "visible";
+        const mode = state.hidden && !state.shown ? "hidden" : "visible";
         return createElement(Activity, { key, mode }, children);
       }
       case "suspense":
@@ -439,11 +442,12 @@ async function run(
       case 0:
         return change((state) => ({
           hidden: !state.hidden,
+          shown: false,
           value: state.value + 1,
         }));
       case 1:
       case 2:
-        return change((state) => ({ hidden: !state.hidden }));
+        return change((state) => ({ hidden: !state.hidden, shown: false }));
       case 3:
         return change((state) => ({ suspended: state.suspended + 1 }));
       case 4:
@@ -457,6 +461,10 @@ async function run(
         return change((state) => ({ short: !state.short }));
       case 8:
         return setState?.((count) => count + 1);
+      case 17:
+        return change(() => ({ shown: true }));
+      case 18:
+        return change(() => ({ hidden: true }));
       default:
         return change((state) => ({ value: state.value + 1 }));
     }
@@ -502,8 +510,10 @@ async function run(
         handles[id].act?.(key);
         break;
       case 1:
-        handles[id].start?.(async (_signal, resume) => {
+        handles.find(({ start }) => start)?.start!(async (_signal, resume) => {
           update(other, otherOperation);
+          for (const { setOptimistic } of handles)
+            setOptimistic?.((value) => value + 10);
           await gate(key).promise;
           resume(() => update(id, 16));
         });
@@ -532,6 +542,20 @@ async function run(
           update(other, otherOperation);
         });
         break;
+      case 9: {
+        // Hides content that a paused render shows and updates.
+        const activity = plans.findIndex(
+          ({ kind }, at) => kind === "activity" && at >= other,
+        );
+        if (activity < 0) break;
+        transition(() => {
+          update(activity, 17);
+          for (const child of plans[activity].children) update(child, 16);
+        });
+        await waitForHostTurns(1);
+        renderer.flushSync(() => update(activity, 18));
+        break;
+      }
       default:
         transition(() => update(id, operation));
     }
