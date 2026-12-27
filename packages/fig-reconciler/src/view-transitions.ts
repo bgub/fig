@@ -177,7 +177,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
     let rootAffected = false;
 
     for (const entry of root.attempt.commitIndex) {
-      if (entry.deletions !== null && !wasHiddenByActivity(entry)) {
+      if (entry.deletions !== null && !wasHidden(entry)) {
         for (const deletion of entry.deletions) collectExits(deletion, true);
       }
       // Host updates never enter subtreeFlags, so attribute each one to its
@@ -194,7 +194,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
     }
     if (__DEV__) assertDeletionIndexParity(root, finishedWork);
 
-    collectFinished(finishedWork.child, false, false, false);
+    collectFinished(finishedWork.child, false, false, false, false);
     for (const boundary of exits) {
       collectSurfaces(boundary, "exit", oldSurfaces, true);
     }
@@ -230,8 +230,11 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
       }
     }
 
+    // Below a node that mounts, nothing was on screen. A child there can still
+    // have an alternate: the one an earlier attempt left when it suspended.
     function collectFinished(
       node: PlannerFiber | null,
+      mounting: boolean,
       placed: boolean,
       insideBoundary: boolean,
       layoutChanged: boolean,
@@ -243,6 +246,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
       ) {
         layoutChanged =
           (cursor.flags & PlacementFlag) !== 0 &&
+          !mounting &&
           committedFiber(cursor) !== null;
       }
 
@@ -265,6 +269,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
           if (changes !== 0 && !insideBoundary) rootAffected = true;
           collectFinished(
             cursor.child,
+            mounting || committedFiber(cursor) === null,
             cursorPlaced,
             insideBoundary,
             layoutChanged || changes !== 0,
@@ -274,7 +279,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
 
         if (cursorPlaced) {
           const paired = pairWithExit(cursor);
-          if (!paired && committedFiber(cursor) !== null) {
+          if (!paired && !mounting && committedFiber(cursor) !== null) {
             collectUpdate(cursor, false);
           } else {
             if (!insideBoundary) rootAffected = true;
@@ -315,7 +320,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
         }
         const moved = contentChanged || layoutChanged;
         if (moved) collectUpdate(cursor, contentChanged);
-        collectFinished(cursor.child, false, true, moved);
+        collectFinished(cursor.child, mounting, false, true, moved);
       }
     }
 
@@ -384,11 +389,12 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
   }
 
   // The deletion walk starts below the surviving ancestors. An Activity
-  // revealing in this commit still hid its children in the old snapshot.
-  function wasHiddenByActivity(node: PlannerFiber | null): boolean {
+  // revealing in this commit still hid its children in the old snapshot, and a
+  // node that mounts deletes only what a suspended attempt left.
+  function wasHidden(node: PlannerFiber | null): boolean {
     while (node !== null) {
       const current = committedFiber(node);
-      if (current !== null && isHiddenBoundary(current)) return true;
+      if (current === null || isHiddenBoundary(current)) return true;
       node = node.return;
     }
     return false;
