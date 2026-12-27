@@ -191,10 +191,12 @@ export function getEntangledLanes(root: LaneRoot, lanes: Lanes): Lanes {
 export function markRootUpdated(root: LaneRoot, lane: Lane): void {
   root.pendingLanes |= lane;
 
-  if (lane !== IdleLane) {
-    root.suspendedLanes = NoLanes;
-    root.pingedLanes = NoLanes;
-  }
+  if (lane === IdleLane) return;
+  // A render schedules deferred work itself, which brings nothing new for the
+  // other lanes. If it retried them, two that suspend would do so forever.
+  const kept = lane === DeferredLane ? ~DeferredLane : NoLanes;
+  root.suspendedLanes &= kept;
+  root.pingedLanes &= kept;
 }
 
 export function markRootFinished(root: LaneRoot, remainingLanes: Lanes): void {
