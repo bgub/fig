@@ -1,6 +1,7 @@
 import {
   createElement,
   type ElementType,
+  type FigElement,
   type FigNode,
   type Props,
 } from "./element.ts";
@@ -128,6 +129,17 @@ export function wrappedClientComponent(
   return typeof type === "function" ? wrappedComponents.get(type) : undefined;
 }
 
+const noAssets: readonly FigAssetResource[] = [];
+
+// Always the same shape, so useId and state do not depend on what a decode
+// retains. One shared empty list, so an update does not look like a change.
+export function holdAssets(
+  assets: readonly FigAssetResource[] | undefined,
+  children: FigNode,
+): FigElement {
+  return attachAssets(assets?.length ? assets : noAssets, children);
+}
+
 function clientReferenceWrapper(
   resolved: ElementType<any> | PromiseLike<ElementType<any>>,
   referenceId: string,
@@ -160,8 +172,7 @@ function clientReferenceWrapper(
       gate: delivery?.gate,
       props,
     });
-    // Always the same shape, so useId and state do not depend on the delivery.
-    return attachAssets(delivery?.assets ?? [], content);
+    return holdAssets(delivery?.assets, content);
   };
 }
 

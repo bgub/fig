@@ -956,23 +956,77 @@ describe("payload rendering", () => {
   });
 
   it("marks the rows that hold rendered content", async () => {
-    const Viewer = clientReference<{ data: Promise<unknown> }>({ id: "V" });
+    const Viewer = clientReference<{
+      data: Promise<unknown>;
+      element: Promise<unknown>;
+    }>({ id: "V" });
     const Late = async () => "late";
     const text = await renderToPayloadText([
-      createElement(Viewer, { data: Promise.resolve("data"), key: "v" }),
+      createElement(Viewer, {
+        data: Promise.resolve("data"),
+        element: Promise.resolve(createElement("i", null)),
+        key: "v",
+      }),
       createElement(Late as never, { key: "late" }),
     ]);
     const marks = text
       .split("\n")
       .filter((line) => line.includes('"tag":"model"'))
       .map((line) => JSON.parse(line) as { node?: true; value: unknown })
-      .map(({ node, value }) => [Array.isArray(value) || value, node]);
-    expect(marks).toHaveLength(3);
-    expect(marks).toContainEqual([true, true]);
-    expect(marks).toContainEqual(["late", true]);
-    // The value of a promise in a prop may be data.
-    expect(marks).toContainEqual(["data", undefined]);
+      .map(({ node, value }) => [JSON.stringify(value), node]);
+    expect(marks).toHaveLength(4);
+    expect(marks).toContainEqual(['"late"', true]);
+    expect(marks).toContainEqual([expect.stringContaining('"i"'), true]);
+    expect(marks).toContainEqual(['"data"', undefined]);
   });
+
+  it.each([false, true])(
+    "keeps promised data as it is around styled elements (retain: %s)",
+    async (retainAssets) => {
+      const Viewer = clientReference<{ data: Promise<unknown> }>({ id: "V" });
+      const css = stylesheet("/icon.css");
+      const Icon = () => assets([css, title("Icon")], createElement("i", null));
+      const decode = async (data: unknown): Promise<any> => {
+        const { stream } = renderToPayloadStream(
+          createElement(Viewer, { data: Promise.resolve(data) }),
+        );
+        const root = payloadContent(
+          await decodePayloadStream(stream, {
+            resolveClientReference: () => "fig-viewer",
+            retainAssets,
+          }),
+        ) as FigElement;
+        return root.props.data;
+      };
+      const expected = retainAssets
+        ? [
+            { href: "/icon.css", kind: "stylesheet" },
+            { kind: "title", value: "Icon" },
+          ]
+        : [{ kind: "title", value: "Icon" }];
+
+      const user = await decode({
+        icon: createElement(Icon, { key: "icon" }),
+        // An automatic preload does not change the element.
+        image: createElement("img", { fetchpriority: "high", src: "/a.png" }),
+        name: "Ada",
+      });
+      expect(user.name).toBe("Ada");
+      expect(user.image.type).toBe("img");
+      expect(user.icon.key).toBe("icon");
+      expect(user.icon.props.assets).toEqual(expected);
+      expect(payloadContent(user.icon).type).toBe("i");
+
+      const list = await decode([
+        createElement(Icon, { key: "a" }),
+        new Map([["b", createElement(Icon, null)]]),
+      ]);
+      expect(Array.isArray(list)).toBe(true);
+      expect(list[0].props.assets).toEqual(expected);
+      // The first one delivered the stylesheet, but the shape is the same.
+      expect(list[1].get("b").props.assets).toEqual(expected);
+    },
+  );
 
   it("serializes promise-valued children as node promise rows", async () => {
     const pending = deferred<string>();

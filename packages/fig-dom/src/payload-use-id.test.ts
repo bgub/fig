@@ -41,7 +41,18 @@ const slot = clientReference<{ content: Promise<FigNode> }>({ id: "slot" });
 function Slot({ content }: { content: Promise<FigNode> }): FigNode {
   return h("div", null, h(Field, null), readPromise(content));
 }
+interface CardData {
+  badges: FigNode[];
+  icon: FigNode;
+  label: string;
+}
+const card = clientReference<{ data: Promise<CardData> }>({ id: "card" });
+function Card({ data }: { data: Promise<CardData> }): FigNode {
+  const { badges, icon, label } = readPromise(data);
+  return h("div", null, label, icon, ...badges, h(Field, null));
+}
 const components: Record<string, ElementType<any>> = {
+  card: Card,
   field: Field,
   "styled-field": Field,
   slot: Slot,
@@ -100,6 +111,20 @@ const layouts: [string, () => FigNode][] = [
     () =>
       h(slot, {
         content: Promise.resolve(h(Styled, null, h(field, null))),
+      }),
+  ],
+  [
+    "styled parts in promised data",
+    () =>
+      h(card, {
+        data: Promise.resolve({
+          badges: [
+            h(Styled, { key: "a" }, h(field, null)),
+            h("em", { key: "b" }, h(field, null)),
+          ],
+          icon: h(Styled, null, h(field, null)),
+          label: "Ada",
+        }),
       }),
   ],
   [
@@ -192,21 +217,44 @@ it("keeps the page mounted when a refresh adds or drops a stylesheet", async () 
   flushSync(() => root.unmount());
 });
 
-it("keeps a styled client component mounted when an earlier row delivered its stylesheet", async () => {
-  const container = document.createElement("div");
-  const root = createRoot(container);
-  const render = async (node: FigNode) => {
-    const page = await decodePayloadStream(renderToPayloadStream(node).stream, {
-      resolveClientReference: resolve,
-    });
-    flushSync(() => root.render(page));
-  };
-  await render(h("p", null, h(styledField, null)));
-  const input = container.querySelector("input");
-  expect(input).not.toBeNull();
+it.each([
+  ["client component", () => h("p", null, h(styledField, null))],
+  [
+    "part in a promise prop",
+    () =>
+      h(slot, { content: Promise.resolve(h(Styled, null, h(field, null))) }),
+  ],
+  [
+    "part in promised data",
+    () =>
+      h(card, {
+        data: Promise.resolve({
+          badges: [h(Styled, { key: "a" }, h(field, null))],
+          icon: h(Styled, null, h(field, null)),
+          label: "Ada",
+        }),
+      }),
+  ],
+] as [string, () => FigNode][])(
+  "keeps a styled %s mounted when an earlier row delivered its stylesheet",
+  async (_name, tree) => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const render = async (node: FigNode) => {
+      const stream = renderToPayloadStream(node).stream;
+      const page = await decodePayloadStream(stream, {
+        resolveClientReference: resolve,
+      });
+      flushSync(() => root.render(h(Suspense, { fallback: null }, page)));
+      await waitForHostTurns();
+    };
+    await render(tree());
+    const inputs = [...container.querySelectorAll("input")];
+    expect(inputs.length).toBeGreaterThan(0);
 
-  // The root declares the same stylesheet, so one of the two is left out.
-  await render(assets(css, h("p", null, h(styledField, null))));
-  expect(container.querySelector("input")).toBe(input);
-  flushSync(() => root.unmount());
-});
+    // The root declares the same stylesheet, so the part's own is left out.
+    await render(assets(css, tree()));
+    expect([...container.querySelectorAll("input")]).toEqual(inputs);
+    flushSync(() => root.unmount());
+  },
+);

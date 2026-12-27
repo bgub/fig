@@ -51,7 +51,7 @@ const { stream, allReady, contentType } = renderToPayloadStream(
 
 ## What's on the wire
 
-Payload currently uses newline-delimited JSON rows, identified by `text/x-fig-payload; codec=json2; charset=utf-8`. When serving Payload over HTTP, forward the `contentType` returned by `renderToPayloadStream` so Fig DOM can reject incompatible responses before decoding. For our scenario, three rows look like this (each is one line on the wire; wrapped here for readability):
+Payload currently uses newline-delimited JSON rows, identified by `text/x-fig-payload; codec=json3; charset=utf-8`. When serving Payload over HTTP, forward the `contentType` returned by `renderToPayloadStream` so Fig DOM can reject incompatible responses before decoding. For our scenario, three rows look like this (each is one line on the wire; wrapped here for readability):
 
 ```
 {"id":1,"tag":"client","value":{"id":"src/like-button.tsx#LikeButton","exportName":"LikeButton"}}

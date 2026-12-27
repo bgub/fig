@@ -15,7 +15,22 @@ type ResolveClientReferenceAssets = (metadata: {
   id: string;
 }) => FigAssetResourceList;
 
-/** Owns request-wide delivery-asset dedupe and wire lowering. */
+/** An asset that rendered content declared. */
+export interface DeclaredAsset {
+  /** Whether an earlier declaration already delivered it. */
+  delivered: boolean;
+  resource: FigAssetResource;
+}
+
+export function undeliveredAssets(
+  declared: readonly DeclaredAsset[],
+): SerializedAssetResource[] {
+  return declared
+    .filter(({ delivered }) => !delivered)
+    .map(({ resource }) => serializeAssetResource(resource));
+}
+
+/** Owns request-wide delivery-asset dedupe. */
 export class PayloadAssets {
   private readonly emittedKeys = new Set<string>();
 
@@ -23,15 +38,15 @@ export class PayloadAssets {
     private readonly resolveClientReference?: ResolveClientReferenceAssets,
   ) {}
 
-  /** Returns whether the value holds any resource, already emitted or not. */
-  append(value: unknown, output: SerializedAssetResource[]): boolean {
-    let found = false;
-    for (const resource of Array.isArray(value) ? value : [value]) {
-      if (!isFigAssetResource(resource)) continue;
-      found = true;
-      this.appendResource(resource, output);
+  append(value: unknown, output: DeclaredAsset[]): void {
+    if (isFigAssetResource(value)) {
+      this.appendResource(value, output);
+      return;
     }
-    return found;
+    if (!Array.isArray(value)) return;
+    for (const resource of value) {
+      if (isFigAssetResource(resource)) this.appendResource(resource, output);
+    }
   }
 
   /** Undefined if the reference declares none. */
@@ -40,28 +55,29 @@ export class PayloadAssets {
   ): SerializedAssetResource[] | undefined {
     const declared = clientReferenceAssets(reference);
     const resolved = this.resolveClientReference?.({ id: reference.id });
-    const serialized: SerializedAssetResource[] = [];
-    const hasDeclared = this.append(declared, serialized);
-    const hasResolved = this.append(resolved, serialized);
-    return hasDeclared || hasResolved ? serialized : undefined;
+    const output: DeclaredAsset[] = [];
+    this.append(declared, output);
+    this.append(resolved, output);
+    return output.length > 0 ? undeliveredAssets(output) : undefined;
   }
 
   private appendResource(
     resource: FigAssetResource,
-    output: SerializedAssetResource[],
+    output: DeclaredAsset[],
   ): void {
     // Delivery assets are request-global and persistent, so the first
     // definition wins. Metadata remains owner-scoped and may repeat.
+    let delivered = false;
     if (assetResourceDestination(resource) === "stream") {
       const key = assetResourceKey(resource);
-      if (this.emittedKeys.has(key)) return;
+      delivered = this.emittedKeys.has(key);
       this.emittedKeys.add(key);
     }
-    output.push(serializeAssetResource(resource));
+    output.push({ delivered, resource });
   }
 }
 
-function serializeAssetResource(
+export function serializeAssetResource(
   resource: FigAssetResource,
 ): SerializedAssetResource {
   // Delivery assets intentionally omit author-supplied `key` and dedupe by

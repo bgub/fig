@@ -52,12 +52,16 @@ import {
   serializePayloadMap,
   serializePayloadPlainObject,
   serializePayloadSet,
-  type SerializedAssetResource,
   setCurrentDataStore,
   setCurrentDispatcher,
   type Thenable,
 } from "@bgub/fig/internal";
-import { PayloadAssets } from "./payload-assets.ts";
+import {
+  type DeclaredAsset,
+  PayloadAssets,
+  serializeAssetResource,
+  undeliveredAssets,
+} from "./payload-assets.ts";
 import {
   type ContextValues,
   type StackFrame,
@@ -179,7 +183,10 @@ type RenderFrame = {
   // its assets with the enclosing row, while one that suspends or fails takes
   // the assets discovered inside it to its outlined row. Scope exits happen
   // within the same synchronous attempt, so buffering costs no wire latency.
-  pendingAssets: SerializedAssetResource[];
+  pendingAssets: DeclaredAsset[];
+  // Whether an element in a value must hold the assets it declares, because
+  // the row is data and cannot.
+  elementsOwnAssets: boolean;
   request: PayloadRequest;
   imagePreloadsSuppressed: boolean;
   stack: StackFrame | null;
@@ -312,6 +319,7 @@ function retryTask(request: PayloadRequest, task: Task): void {
     // mutation is balanced, so retries can use that snapshot directly.
     contextValues: task.contextValues,
     dispatcher: null,
+    elementsOwnAssets: false,
     pendingAssets: [],
     request,
     imagePreloadsSuppressed: task.imagePreloadsSuppressed,
@@ -320,6 +328,8 @@ function retryTask(request: PayloadRequest, task: Task): void {
 
   try {
     let value: PayloadModel;
+    // Whether the row holds rendered content rather than data.
+    let node = true;
     switch (task.kind) {
       case "node":
         value = serializeNode(task.value, frame);
@@ -327,17 +337,21 @@ function retryTask(request: PayloadRequest, task: Task): void {
       case "node-promise":
         value = serializeNode(readThenable(task.value), frame);
         break;
-      case "promise":
-        value = serializeValue(readThenable(task.value), frame);
+      case "promise": {
+        const resolved = readThenable(task.value);
+        node = isValidElement(resolved);
+        frame.elementsOwnAssets = !node;
+        value = serializeValue(resolved, frame);
         break;
+      }
     }
     flushFrameAssets(frame, task.id);
     emitDataRows(request);
     emitRow(
       request,
-      task.kind === "promise"
-        ? { id: task.id, tag: "model", value }
-        : { id: task.id, tag: "model", node: true, value },
+      node
+        ? { id: task.id, tag: "model", node, value }
+        : { id: task.id, tag: "model", value },
     );
     finishTask(request);
   } catch (error) {
@@ -402,10 +416,17 @@ function emitDataRows(request: PayloadRequest): void {
 }
 
 function flushFrameAssets(frame: RenderFrame, rowId: number): void {
-  if (frame.pendingAssets.length === 0) return;
-  const value = frame.pendingAssets;
+  emitAssets(frame.request, rowId, frame.pendingAssets);
   frame.pendingAssets = [];
-  emitRow(frame.request, { for: rowId, tag: "assets", value });
+}
+
+function emitAssets(
+  request: PayloadRequest,
+  rowId: number,
+  declared: readonly DeclaredAsset[],
+): void {
+  const value = undeliveredAssets(declared);
+  if (value.length > 0) emitRow(request, { for: rowId, tag: "assets", value });
 }
 
 function createPayloadDispatcher(frame: RenderFrame): RenderDispatcher {
@@ -829,7 +850,11 @@ function serializeValue(value: unknown, frame: RenderFrame): PayloadModel {
     return ["$c", emitClientReference(frame.request, value)];
   }
 
-  if (isValidElement(value)) return serializeNodeOrLazy(value, frame, true);
+  if (isValidElement(value)) {
+    return frame.elementsOwnAssets
+      ? serializeDataElement(value, frame)
+      : serializeNodeOrLazy(value, frame, true);
+  }
   if (isPortal(value)) return null;
   if (isThenable(value)) {
     return outlineTask(frame, { kind: "promise", value }, "promise", value);
@@ -867,12 +892,44 @@ function serializeValue(value: unknown, frame: RenderFrame): PayloadModel {
 
   throw new Error(`Cannot serialize ${typeof value} into the payload.`);
 }
+
+// The row still delivers and gates the assets, but its data must decode as it
+// is. So the element holds them, including any that another row delivered:
+// otherwise its shape would depend on what else the page declares.
+function serializeDataElement(
+  element: FigElement,
+  frame: RenderFrame,
+): PayloadModel {
+  const checkpoint = frame.pendingAssets.length;
+  let model: PayloadModel;
+  frame.elementsOwnAssets = false;
+  try {
+    model = serializeNodeOrLazy(element, frame, true);
+  } finally {
+    frame.elementsOwnAssets = true;
+  }
+  // The HTML renderer finds the preload of a high-priority image by itself.
+  const declared = frame.pendingAssets
+    .slice(checkpoint)
+    .filter(({ resource }) => resource.kind !== "preload");
+  if (declared.length === 0) return model;
+  const assets = declared.map(({ resource }) =>
+    serializeAssetResource(resource),
+  );
+  return [
+    "$",
+    ["$assets"],
+    element.key,
+    { assets: assets as unknown as PayloadModel, children: model },
+  ];
+}
+
 function outlineTask(
   frame: RenderFrame,
   value: TaskValue,
   referenceKind: OutlineKind,
   wakeable: Thenable,
-  scopedAssets: SerializedAssetResource[] = [],
+  scopedAssets: DeclaredAsset[] = [],
 ): PayloadSpecialModel {
   const request = frame.request;
   const outline = createOutline(request, referenceKind, scopedAssets);
@@ -894,7 +951,7 @@ function outlineTask(
 function outlineError(
   frame: RenderFrame,
   error: unknown,
-  scopedAssets: SerializedAssetResource[],
+  scopedAssets: DeclaredAsset[],
 ): PayloadSpecialModel {
   const request = frame.request;
   const outline = createOutline(request, "lazy", scopedAssets);
@@ -911,15 +968,13 @@ function outlineError(
 function createOutline(
   request: PayloadRequest,
   kind: OutlineKind,
-  assets: SerializedAssetResource[],
+  assets: DeclaredAsset[],
 ): PayloadOutline {
   const outline: PayloadOutline = [
     kind === "lazy" ? "$l" : "$p",
     request.nextRowId++,
   ];
-  if (assets.length > 0) {
-    emitRow(request, { for: outline[1], tag: "assets", value: assets });
-  }
+  emitAssets(request, outline[1], assets);
   return outline;
 }
 

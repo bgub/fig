@@ -61,8 +61,12 @@ export function matchesComponentFamily(
   if (resolve === null) return fiberType === childType;
   const wrapped = wrappedClientComponent(fiberType);
   if (wrapped !== undefined && fiberType !== childType) {
-    const next = wrappedClientComponent(childType);
-    return next !== undefined && matchesComponentFamily(wrapped, next);
+    // Only the family matters: the component inside remounts itself if stale.
+    const family = resolve(wrapped);
+    return (
+      family !== undefined &&
+      family === resolve(wrappedClientComponent(childType))
+    );
   }
   const family = resolve(fiberType);
   if (family === undefined) return fiberType === childType;

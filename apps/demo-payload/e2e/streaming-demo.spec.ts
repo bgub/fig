@@ -305,7 +305,7 @@ test("replays the full staged arrival while keeping the shell scratchpad live", 
   expect(errors()).toEqual([]);
 });
 
-test("streams real codec=json2 arrivals incrementally, respects manual selection, and matches network bytes verbatim", async ({
+test("streams real codec=json3 arrivals incrementally, respects manual selection, and matches network bytes verbatim", async ({
   page,
 }) => {
   const errors = collectBrowserErrors(page);
@@ -352,7 +352,7 @@ test("streams real codec=json2 arrivals incrementally, respects manual selection
   await expect(page.locator('[data-wire-correlates="comments"]')).toHaveCount(
     0,
   );
-  await expect(page.locator("[data-wire-content-type]")).toContainText("json2");
+  await expect(page.locator("[data-wire-content-type]")).toContainText("json3");
   await expect(page.locator("[data-wire-selected-label]")).toHaveText("Post");
 
   // Pin Post by clicking it: subsequent arrivals must NOT steal selection.
@@ -401,7 +401,7 @@ test("streams real codec=json2 arrivals incrementally, respects manual selection
     const matches = sentInitial.filter((entry) => entry.pathname === pathname);
     expect(matches).toHaveLength(1);
     expect(matches[0]!.contentType).toBe(
-      "text/x-fig-payload; codec=json2; charset=utf-8",
+      "text/x-fig-payload; codec=json3; charset=utf-8",
     );
     const displayed = await collectRawStreamText(page, region, "initial");
     expect(displayed).toBe(matches[0]!.body.trimEnd());

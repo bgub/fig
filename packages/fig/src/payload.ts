@@ -6,6 +6,7 @@
 import type { FigDataHydrationEntry } from "./data.ts";
 import {
   Activity,
+  Assets,
   type AwaitedFigNode,
   createElement,
   type ElementType,
@@ -23,6 +24,7 @@ import {
   type PayloadClientReference,
   type PayloadClientReferenceResolver,
   type ElementDelivery,
+  holdAssets,
   elementDelivery,
   resolveClientComponent,
   type ResolveClientReference,
@@ -44,7 +46,6 @@ import {
 } from "./payload-format.ts";
 import {
   assetResourceDestination,
-  assets as attachAssets,
   type FigAssetResource,
   isFigAssetResource,
 } from "./resource.ts";
@@ -216,11 +217,11 @@ export function decodePayloadStream(
         // Rendered content always gets the element, even if it holds nothing.
         // What this decode retains must not change the shape of the tree: useId
         // depends on it, and a refresh would remount the content.
-        const wrap =
-          row.node === true || delivery?.declared === true
-            ? (value: unknown) =>
-                attachAssets(delivery?.assets ?? [], value as FigNode)
-            : (value: unknown) => value;
+        // Data stays as it is, and its elements hold their own assets.
+        const wrap = (value: unknown) =>
+          row.node === true
+            ? holdAssets(delivery?.assets, value as FigNode)
+            : value;
         const settle = () => {
           if (!isThenable(decoded)) {
             settleChunk(chunk, "fulfilled", wrap(decoded));
@@ -228,6 +229,16 @@ export function decodePayloadStream(
           }
           // Wait for the content itself. Otherwise the shape would depend on
           // whether it arrived before this row was read.
+          chunk.awaits = getChunk((row.value as ["$p", number])[1]);
+          for (let next = chunk.awaits; next; next = next.awaits!) {
+            if (next !== chunk) continue;
+            chunk.awaits = undefined;
+            rejectChunk(
+              chunk,
+              new Error("Payload rows wait for each other in a cycle."),
+            );
+            return;
+          }
           decoded.then(
             (value) => settleChunk(chunk, "fulfilled", wrap(value)),
             (error) => settleChunk(chunk, "rejected", error),
@@ -284,13 +295,8 @@ export function decodePayloadStream(
         const assets = decodeAssetResources(row.value);
         const gate = prepareAssets(assets);
         if (row.for === undefined) return;
-        const delivery = takeDelivery(row.for) ?? {
-          assets: [],
-          declared: false,
-          gates: [],
-        };
+        const delivery = takeDelivery(row.for) ?? { assets: [], gates: [] };
         deliveries.set(row.for, delivery);
-        delivery.declared ||= assets.length > 0;
         delivery.assets.push(...retainedAssets(assets));
         if (gate !== undefined) delivery.gates.push(gate);
       }
@@ -410,6 +416,7 @@ export function decodePayloadStream(
         return chunkPromise(getChunk(model[1]));
       case "$c":
       case "$activity":
+      case "$assets":
       case "$fragment":
       case "$suspense":
       case "$view-transition":
@@ -440,6 +447,11 @@ export function decodePayloadStream(
       props = rest;
     }
     element.props = props;
+    if (element.type === Assets) {
+      props.assets = retainedAssets(
+        decodeAssetResources(props.assets as SerializedAssetResource[]),
+      );
+    }
     const type = model[1];
     if (typeof type !== "string" && type[0] === "$c") {
       const delivery = chunks.get(type[1])!.client!.delivery;
@@ -458,6 +470,8 @@ interface DecodeChunk {
   // be waiting on an asset gate. Truncation and abort reject only chunks
   // whose rows never arrived.
   arrived: boolean;
+  // The row this one resolves to, while it waits.
+  awaits?: DecodeChunk;
   // Client rows only. `delivery` is null when the row declared no assets.
   client?: { delivery: ElementDelivery | null };
   // Materialized lazily: most rows settle synchronously at arrival and are
@@ -472,8 +486,6 @@ interface DecodeChunk {
 
 interface RowDelivery {
   assets: FigAssetResource[];
-  // Whether the row declared any, retained or not.
-  declared: boolean;
   gates: Promise<void>[];
 }
 
@@ -554,6 +566,8 @@ function decodeElementType(
       switch (type[0]) {
         case "$activity":
           return Activity;
+        case "$assets":
+          return Assets;
         case "$fragment":
           return Fragment;
         case "$suspense":
