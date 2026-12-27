@@ -1553,6 +1553,8 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function updateRoot(root: R, children: FigNode): void {
     if (shouldClientRenderEarlyHydrationUpdate(root, children)) {
+      // A client render cannot continue a tree that adopted server nodes.
+      resetRootWork(root);
       forceClientRender(root);
     }
 
@@ -1662,9 +1664,11 @@ export function createRenderer<Container, Instance, TextInstance>(
       }
     }
     const lanes = getNextLanes(root, wipLanes, excluded);
-    // Without the root's own update, a render would replace the server's shell
-    // with nothing.
-    return lanes !== NoLanes && root.hydrationScope?.kind === "shell"
+    // Without any of the root's own updates, a render would replace the
+    // server's shell with nothing.
+    return lanes !== NoLanes &&
+      rootShellPendingHydration(root) &&
+      !includesSomeLane(lanes, root.current.lanes)
       ? lanes | root.current.lanes
       : lanes;
   }
@@ -3121,10 +3125,6 @@ export function createRenderer<Container, Instance, TextInstance>(
         retrySuppressed: false,
         wasPending: boundary.status === "pending",
       };
-      const owner = permanentOf(node);
-      host.registerSuspenseBoundaryRetry?.(boundary, () =>
-        scheduleFiber(owner, DefaultLane),
-      );
       end = boundary.end;
     }
     root.nextHydratableInstance = hydrationHost.getNextHydratableSibling(end);
@@ -4763,6 +4763,11 @@ export function createRenderer<Container, Instance, TextInstance>(
       const state = fiberSuspenseState(cursor);
       if (state?.kind === "dehydrated") {
         byStartMarker.set(state.boundary.start, cursor);
+        if (state.boundary.status === "pending") {
+          host.registerSuspenseBoundaryRetry?.(state.boundary, () =>
+            scheduleFiber(cursor, DefaultLane),
+          );
+        }
         return false;
       }
       return (cursor.subtreeFlags & DehydratedStaticFlag) !== 0;

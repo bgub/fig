@@ -226,6 +226,19 @@ const hiddenTab = '<template data-fig-activity=""><b>tab</b></template>';
 const pendingTab =
   "<!--fig:suspense:pending:0--><template></template><b>tab</b><!--/fig:suspense-->";
 
+function completePendingTab(container: HTMLElement): void {
+  const marker = container.firstChild as Comment & { __figRetry?(): void };
+  marker.data = "fig:suspense:completed";
+  container.querySelector("template")!.remove();
+  marker.__figRetry?.();
+}
+
+function gate(): { promise: Promise<string>; open(text: string): void } {
+  let open!: (text: string) => void;
+  const promise = new Promise<string>((resolve) => (open = resolve));
+  return { promise, open };
+}
+
 // Throws instead of rendering forever.
 function countRenders(): { count: number; add(): void } {
   return {
@@ -249,14 +262,13 @@ it.each([
       `${reveals ? hiddenTab : pendingTab}<p>shell</p>`,
     );
     const paragraph = container.querySelector("p")!;
-    let resolve!: (text: string) => void;
-    const text = new Promise<string>((r) => (resolve = r));
+    const text = gate();
     const renders = countRenders();
     const onRecoverableError = vi.fn();
 
     function Shell(): FigNode {
       renders.add();
-      return h("p", null, readPromise(text));
+      return h("p", null, readPromise(text.promise));
     }
     function App(): FigNode {
       const tab = h("b", null, "tab");
@@ -275,12 +287,7 @@ it.each([
     else transition(hydrate);
     await waitForHostTurns();
     if (!reveals) {
-      const marker = container.firstChild as Comment & {
-        __figRetry(): void;
-      };
-      marker.data = "fig:suspense:completed";
-      container.querySelector("template")!.remove();
-      marker.__figRetry();
+      completePendingTab(container);
       await waitForHostTurns();
     }
     expect(container.querySelector("p")).toBe(paragraph);
@@ -288,7 +295,7 @@ it.each([
     await waitForHostTurns();
     expect(renders.count).toBe(waiting);
 
-    resolve("shell");
+    text.open("shell");
     await waitForHostTurns();
     expect(container.textContent).toBe("tabshell");
     expect(container.querySelector("template")).toBe(null);
@@ -296,6 +303,116 @@ it.each([
     expect(onRecoverableError).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  "a Suspense boundary completes",
+  "a component that has not mounted updates",
+])(
+  "keeps the server HTML while client recovery is suspended and %s",
+  async (trigger) => {
+    const container = serverRoot(`${pendingTab}<i>server</i><p>shell</p>`);
+    const server = container.querySelector("i");
+    const text = gate();
+    let update!: StateSetter<number>;
+    function Shell(): FigNode {
+      const [count, setCount] = useState(0);
+      update = setCount;
+      return h("p", null, readPromise(text.promise), count);
+    }
+    const tab = h("b", null, "tab");
+    const app = [
+      h(Suspense, { key: "tab", fallback: tab }, tab),
+      h("u", { key: "mismatch" }, "client"),
+      h(Shell, { key: "shell" }),
+    ];
+    flushSync(
+      () =>
+        void roots.push(
+          hydrateRoot(container, app, { onRecoverableError: () => {} }),
+        ),
+    );
+    await waitForHostTurns();
+    if (trigger === "a Suspense boundary completes")
+      completePendingTab(container);
+    else update(1);
+    await waitForHostTurns();
+    expect(container.querySelector("i")).toBe(server);
+
+    text.open("shell");
+    await waitForHostTurns();
+    expect(container.innerHTML).toBe("<b>tab</b><u>client</u><p>shell0</p>");
+  },
+);
+
+it("keeps the server HTML when a component of a suspended shell updates", async () => {
+  const container = serverRoot("<p>shell</p>");
+  const paragraph = container.querySelector("p");
+  const text = gate();
+  let update!: StateSetter<number>;
+  function Shell(): FigNode {
+    update = useState(0)[1];
+    return h("p", null, readPromise(text.promise));
+  }
+  flushSync(() => void roots.push(hydrateRoot(container, h(Shell, null))));
+  update(1);
+  await waitForHostTurns();
+  expect(container.querySelector("p")).toBe(paragraph);
+
+  text.open("shell");
+  await waitForHostTurns();
+  expect(container.innerHTML).toBe("<p>shell</p>");
+  expect(container.querySelector("p")).toBe(paragraph);
+});
+
+it("keeps the server HTML of a suspended shell until another app is ready", async () => {
+  const container = serverRoot(`${pendingTab}<p>shell</p>`);
+  const paragraph = container.querySelector("p");
+  const [first, second] = [gate(), gate()];
+  const Shell = () => h("p", null, readPromise(first.promise));
+  const Other = () => h("u", null, readPromise(second.promise));
+  const tab = h("b", null, "tab");
+  let root!: FigRoot;
+  flushSync(() => {
+    root = hydrateRoot(container, [
+      h(Suspense, { key: "tab", fallback: tab }, tab),
+      h(Shell, { key: "shell" }),
+    ]);
+    roots.push(root);
+  });
+  await waitForHostTurns();
+  transition(() => root.render(h(Other, null)));
+  await waitForHostTurns();
+  completePendingTab(container);
+  await waitForHostTurns();
+  expect(container.querySelector("p")).toBe(paragraph);
+
+  second.open("other");
+  await waitForHostTurns();
+  expect(container.innerHTML).toBe("<u>other</u>");
+});
+
+it("shows the first app until another one is ready when its hydration yielded", async () => {
+  const container = serverRoot("<i>-</i><p>shell</p>");
+  const other = gate();
+  function Slow(): FigNode {
+    requestPaint();
+    return h("i", null, "-");
+  }
+  const Other = () => h("u", null, readPromise(other.promise));
+  const root = hydrateRoot(container, [
+    h(Slow, { key: "slow" }),
+    h("p", { key: "shell" }, "shell"),
+  ]);
+  roots.push(root);
+  await waitForHostTurns(1);
+  transition(() => root.render(h(Other, null)));
+  await waitForHostTurns();
+  expect(container.innerHTML).toBe("<i>-</i><p>shell</p>");
+
+  other.open("other");
+  await waitForHostTurns();
+  expect(container.innerHTML).toBe("<u>other</u>");
+});
 
 it("keeps the server HTML when a transition that hydrates it yields", async () => {
   const container = serverRoot(`${hiddenTab}<i>-</i><p>shell</p>`);
@@ -330,12 +447,11 @@ it("waits when a revealed Activity contains another one and suspends", async () 
     `<template data-fig-activity="">${hiddenTab}<p>old</p></template>`,
   );
   const renders = countRenders();
-  let resolve!: (text: string) => void;
-  const text = new Promise<string>((r) => (resolve = r));
+  const text = gate();
   let reveal!: StateSetter<boolean>;
   function Content({ revealed }: { revealed: boolean }): FigNode {
     renders.add();
-    return h("p", null, revealed ? readPromise(text) : "old");
+    return h("p", null, revealed ? readPromise(text.promise) : "old");
   }
   function App(): FigNode {
     const [revealed, setRevealed] = useState(false);
@@ -354,7 +470,7 @@ it("waits when a revealed Activity contains another one and suspends", async () 
   await waitForHostTurns();
   expect(renders.count).toBe(waiting);
 
-  resolve("old");
+  text.open("old");
   await waitForHostTurns();
   expect(container.innerHTML).toBe("<b>tab</b><p>old</p>");
 });
@@ -365,8 +481,7 @@ it("hydrates a boundary with a revealed Activity while an update is suspended", 
   );
   const tail = container.querySelector("u");
   const renders = countRenders();
-  let resolve!: (text: string) => void;
-  const text = new Promise<string>((r) => (resolve = r));
+  const text = gate();
   let load!: StateSetter<boolean>;
   function Slow(): FigNode {
     renders.add();
@@ -383,7 +498,10 @@ it("hydrates a boundary with a revealed Activity while an update is suspended", 
   function App(): FigNode {
     const [loading, setLoading] = useState(false);
     load = setLoading;
-    return [h("p", { key: "p" }, loading ? readPromise(text) : "old"), content];
+    return [
+      h("p", { key: "p" }, loading ? readPromise(text.promise) : "old"),
+      content,
+    ];
   }
   flushSync(() => void roots.push(hydrateRoot(container, h(App, null))));
   // Suspends before the boundary hydrates, and interrupts it when it retries.
@@ -392,7 +510,7 @@ it("hydrates a boundary with a revealed Activity while an update is suspended", 
   expect(container.innerHTML).toBe("<p>old</p><b>tab</b><i>-</i><u>end</u>");
   expect(container.querySelector("u")).toBe(tail);
 
-  resolve("new");
+  text.open("new");
   await waitForHostTurns();
   expect(container.textContent).toBe("newtab-end");
 });

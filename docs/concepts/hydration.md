@@ -8,7 +8,9 @@ Hydration attaches Fig fibers to server-rendered DOM. Suspense boundaries can hy
 
 Server Suspense markers let a boundary stay dehydrated after the outer shell becomes interactive. `hydrateRoot` requires the renderer's hydration hooks up front; Fig DOM parses those markers into `DehydratedSuspenseBoundary` objects.
 
-Until the shell commits, every render includes the root's own update, whatever lane it was scheduled for. Other work can become pending first, such as a streamed boundary that completes while the shell is suspended. Rendering that work alone would find an empty root and replace the server HTML with nothing.
+Until the shell commits, every render includes an update of the root itself. Other work can become pending first, for example when a component of an unfinished attempt calls its state setter. Rendering that work alone would find an empty root and replace the server HTML with nothing. This also holds after a mismatch, or an early `root.render` with another element, switches the shell to client rendering: the server HTML stays until that render commits.
+
+A boundary that is still streaming gets its retry when it commits, not while it renders. If it completes earlier, its marker already says so when the commit looks for boundaries to hydrate.
 
 A hydrating root claims the streamed data rows queued for its `identifierPrefix` and receives later rows as the parser runs each `d` operation. Rows fill only entries the client store has no value for; a value the client loaded, refreshed, or published keeps precedence. The rows for a boundary precede its reveal, so the retry that reveal wakes finds its data.
 
