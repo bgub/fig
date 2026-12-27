@@ -518,7 +518,7 @@ it("hydrates a boundary with a revealed Activity while an update is suspended", 
 
 const text = (value: string) => h("span", { key: value }, value);
 const later = new Map<string, Promise<string>>();
-// Suspends once on each side.
+// Suspends once, on the server.
 function Later({ id, children }: { id: string; children?: FigNode }): FigNode {
   let ready = later.get(id);
   if (ready === undefined)
@@ -593,6 +593,66 @@ it.each<[string, () => FigNode, string]>([
     html.replace(/<!--.*?-->/g, ""),
   );
   expect(container.textContent).toBe(`${shown}end`);
+});
+
+// The server and client paths differ if only one side has a wrapper, such as the
+// one that holds the stylesheets of a server payload.
+it.each<[string, () => FigNode]>([
+  ["starts a visible one", () => visible(hidden(text("inner")))],
+  ["follows an empty one", () => [visible(), hidden(text("inner"))]],
+  [
+    "follows a component that suspends",
+    () => [
+      h(Later, { id: "sibling" }, h("i", null, "sibling")),
+      hidden(text("inner")),
+    ],
+  ],
+  ["follows text in a visible one", () => visible("text", hidden("inner"))],
+])(
+  "hydrates a hidden Activity that %s under another path",
+  async (_name, content) => {
+    const Wrapper = ({ children }: { children?: FigNode }) => children;
+    const app = (inner: FigNode = content()) =>
+      h("div", null, inner, h("p", null, "end"));
+    for (const [server, client] of [
+      [app(), h(Wrapper, null, app())],
+      [h(Wrapper, null, app()), app()],
+      [app(h(Wrapper, null, content())), app()],
+    ]) {
+      later.clear();
+      const container = serverRoot(await renderToHtml(server));
+      const template = container.querySelector("template");
+      const onRecoverableError = vi.fn();
+      roots.push(hydrateRoot(container, client, { onRecoverableError }));
+      await waitForHostTurns();
+      expect(onRecoverableError).not.toHaveBeenCalled();
+      expect(container.querySelector("template")).toBe(template);
+    }
+  },
+);
+
+it("shows a hidden Activity that follows a component that suspends under another path", async () => {
+  const app = (mode: "visible" | "hidden") =>
+    h(
+      "div",
+      null,
+      h(Later, { id: "shown" }, h("i", null, "sibling")),
+      h(Activity, { mode }, text("inner")),
+      h("p", null, "end"),
+    );
+  const container = serverRoot(await renderToHtml(app("hidden")));
+  const inner = container.querySelector("template")!.content.firstChild;
+  const onRecoverableError = vi.fn();
+  const Wrapper = ({ children }: { children?: FigNode }) => children;
+  roots.push(
+    hydrateRoot(container, h(Wrapper, null, app("visible")), {
+      onRecoverableError,
+    }),
+  );
+  await waitForHostTurns();
+  expect(onRecoverableError).not.toHaveBeenCalled();
+  expect(container.querySelector("span")).toBe(inner);
+  expect(container.textContent).toBe("siblinginnerend");
 });
 
 it("reveals a hidden Activity that starts a visible one", async () => {

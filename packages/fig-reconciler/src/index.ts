@@ -428,11 +428,11 @@ export interface HostConfig<Container, Instance, TextInstance> {
     nextProps: Props,
   ): void;
   commitHydratedInstance?(instance: Instance, nextProps: Props): void;
-  // The template of the Activity at this path, if the node is one. The server
-  // leaves the path out if no other Activity can reach the template first.
+  // The node, if it is an Activity template that names this owner or none. If the
+  // owner is null, any template matches.
   getActivityBoundary?(
     node: HostNode<Instance, TextInstance>,
-    idPath: string,
+    owner: string | null,
   ): Instance | null;
   getFirstActivityHydratable?(
     boundary: Instance,
@@ -3109,8 +3109,14 @@ export function createRenderer<Container, Instance, TextInstance>(
     let end: HostNode<Instance, TextInstance>;
     if (activity !== undefined) {
       if (host.getActivityBoundary === undefined) return false;
-      const idPath = hydrationIdPath(root, node);
-      const boundary = host.getActivityBoundary(next, idPath);
+      // A hidden Activity starts with its own template. A visible one may have no
+      // markup, and then reaches a template that belongs to a later Activity.
+      const boundary = host.getActivityBoundary(
+        next,
+        activityHidden(node.props)
+          ? null
+          : fiberPath(node, root.hydrationParent),
+      );
       if (boundary === null) return false;
       if (__DEV__) {
         requireHost(
@@ -3119,7 +3125,7 @@ export function createRenderer<Container, Instance, TextInstance>(
           "commitHydratedActivityBoundary",
         );
       }
-      activity.dehydrated = { boundary, idPath };
+      activity.dehydrated = { boundary, idPath: hydrationIdPath(root, node) };
       end = boundary;
     } else {
       const boundary = host.getSuspenseBoundary?.(next);
