@@ -428,7 +428,12 @@ export interface HostConfig<Container, Instance, TextInstance> {
     nextProps: Props,
   ): void;
   commitHydratedInstance?(instance: Instance, nextProps: Props): void;
-  getActivityBoundary?(node: HostNode<Instance, TextInstance>): Instance | null;
+  // The template of the Activity at this path, if the node is one. The server
+  // leaves the path out if no other Activity can reach the template first.
+  getActivityBoundary?(
+    node: HostNode<Instance, TextInstance>,
+    idPath: string,
+  ): Instance | null;
   getFirstActivityHydratable?(
     boundary: Instance,
   ): HostNode<Instance, TextInstance> | null;
@@ -3104,7 +3109,8 @@ export function createRenderer<Container, Instance, TextInstance>(
     let end: HostNode<Instance, TextInstance>;
     if (activity !== undefined) {
       if (host.getActivityBoundary === undefined) return false;
-      const boundary = host.getActivityBoundary(next);
+      const idPath = hydrationIdPath(root, node);
+      const boundary = host.getActivityBoundary(next, idPath);
       if (boundary === null) return false;
       if (__DEV__) {
         requireHost(
@@ -3113,7 +3119,7 @@ export function createRenderer<Container, Instance, TextInstance>(
           "commitHydratedActivityBoundary",
         );
       }
-      activity.dehydrated = { boundary, idPath: hydrationIdPath(root, node) };
+      activity.dehydrated = { boundary, idPath };
       end = boundary;
     } else {
       const boundary = host.getSuspenseBoundary?.(next);

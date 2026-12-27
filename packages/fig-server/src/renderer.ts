@@ -198,6 +198,9 @@ interface RenderFrame {
   // one. Threaded so suspended content streamed for that boundary can be revealed
   // into the activity template's inert content.
   hiddenActivityId: string | null;
+  // A visible Activity, which has no markup, may have started since the last
+  // output. The client would take a template that comes next for that one's.
+  ambiguousTemplate: boolean;
   // Logical host-ancestor tags (nearest first) for DOM-nesting validation.
   // Suspended segments stream into staging nodes but are moved into place on
   // the client, so their spawn-point ancestors stay authoritative.
@@ -400,6 +403,7 @@ export function createServerRenderRequest(
     dispatcher: null,
     fallbackTasks: null,
     hiddenActivityId: null,
+    ambiguousTemplate: false,
     hostAncestors: [],
     insertionContext: "html",
     rawText: null,
@@ -516,6 +520,7 @@ function forkFrame(
     dispatcher: null,
     fallbackTasks,
     hiddenActivityId: frame.hiddenActivityId,
+    ambiguousTemplate: frame.ambiguousTemplate,
     hostAncestors: frame.hostAncestors,
     insertionContext: frame.insertionContext,
     rawText: null,
@@ -633,8 +638,7 @@ function createServerDispatcher(frame: RenderFrame): RenderDispatcher {
       return value;
     },
     useId() {
-      frame.idPathString ??= formatIdPath(frame.idPath);
-      const id = `${frame.request.identifierPrefix}fig-${frame.idPathString}-${frame.localIdCounter.toString(32)}`;
+      const id = `${frame.request.identifierPrefix}fig-${framePath(frame)}-${frame.localIdCounter.toString(32)}`;
       frame.localIdCounter += 1;
       return id;
     },
@@ -737,6 +741,8 @@ function renderChildAtIndex(
     // Retry the whole raw-text host. A segment marker inside it would be source.
     if (isThenable(error) && frame.rawText === null) {
       spawnSuspendedTask(frame, child, error, index);
+      // Whatever it renders later comes before what this frame writes next.
+      frame.ambiguousTemplate = true;
       return;
     }
     throw error;
@@ -744,6 +750,10 @@ function renderChildAtIndex(
 
   frame.idPath.pop();
   frame.idPathString = previousIdPathString;
+}
+
+function framePath(frame: RenderFrame): string {
+  return (frame.idPathString ??= formatIdPath(frame.idPath));
 }
 
 function formatIdPath(path: readonly number[]): string {
@@ -1032,6 +1042,7 @@ function renderSuspense(props: Props, frame: RenderFrame): void {
   parentSegment.lastPushedText = false;
 
   contentSegment.parentFlushed = true;
+  frame.ambiguousTemplate = false;
   const contentFrame = forkFrame(frame, contentSegment, boundary);
 
   try {
@@ -1116,6 +1127,7 @@ function renderViewTransition(
 
 function renderActivity(props: Props, frame: RenderFrame): void {
   if (props.mode !== "hidden") {
+    frame.ambiguousTemplate = true;
     renderChildren(props.children, frame);
     return;
   }
@@ -1124,17 +1136,21 @@ function renderActivity(props: Props, frame: RenderFrame): void {
   // elements nor bare text render before hydration; the client keeps the
   // boundary dehydrated until reveal. The template carries an id so Suspense
   // boundaries that suspend inside it can stream their completions into this
-  // inert content (see `ac`/`ax` in protocol.ts).
+  // inert content (see `ac`/`ax` in protocol.ts). If another Activity could
+  // claim the template, it also names its owner by the path that useId uses.
   const id = activityId(frame.request, frame.request.nextActivityId++);
+  const owner = frame.ambiguousTemplate ? framePath(frame) : "";
   frame.segment.write(
-    `<template ${ACTIVITY_TEMPLATE_ATTRIBUTE}="" id="${escapeAttribute(id)}">`,
+    `<template ${ACTIVITY_TEMPLATE_ATTRIBUTE}="${owner}" id="${escapeAttribute(id)}">`,
   );
+  frame.ambiguousTemplate = false;
   const previousHiddenActivityId = frame.hiddenActivityId;
   frame.hiddenActivityId = id;
   try {
     renderChildren(props.children, frame);
   } finally {
     frame.hiddenActivityId = previousHiddenActivityId;
+    frame.ambiguousTemplate = false;
   }
   frame.segment.write("</template>");
 }
@@ -1219,6 +1235,7 @@ function renderHostElement(
       ? props
       : viewTransitionHostProps(props, viewTransition);
   writeElementStart(type, hostProps, frame.segment, frame.selectProps);
+  frame.ambiguousTemplate = false;
   if (isDocumentHead) {
     // First thing in <head>: events must be capturable before any content
     // can paint, or a user's first interaction races bundle execution.
@@ -1287,6 +1304,7 @@ function renderHostElement(
   }
   if (isDocumentHead) frame.segment.write(documentHeadMarker);
   writeElementEnd(type, frame.segment);
+  frame.ambiguousTemplate = false;
 }
 
 function renderHostAsset(
