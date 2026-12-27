@@ -20,6 +20,8 @@ After a fallback has committed on the client, later Suspense retries use low-pri
 
 The hydration cursor skips only Fig's `<!--,-->` adjacent-text separators. It never skips Suspense markers.
 
+Portals have no server HTML, because the server skips them. While hydrating, Fig renders a portal's content as a new tree: it claims no server nodes, `useId` gives it client ids, and it is inserted into the target when the surrounding tree commits. Suspending or throwing inside a boundary in the portal does not affect hydration of the page around it.
+
 `hydrateRoot` may adopt a data store prepared before rendering by a router. The renderer attaches scheduling to that same store, so route loaders and component `readData` calls share one cache. Hydration renders hydrated data values even when a resource's live source has moved on: watches start only after the hydration commit, then publish or refresh the current value, and any difference renders as a normal update after hydration (see [Watches and hydration](./data.md#watches-and-hydration)). Fig DOM also accepts a `Document` container for full-document hydration. Recovery preserves its doctype and reuses the existing `html`, `head`, and `body` singletons; loaded stylesheets, style elements, and scripts remain connected while mismatched content is rebuilt.
 
 Dehydrated Suspense and Activity boundaries capture their canonical `useId` path when they claim a server marker. Later hydration restores that path instead of using a live fiber index that intervening updates may have shifted. Suspense's private Activity fiber is transparent because it has no server counterpart, and purely client-mounted components use the separate `fig-C-*` namespace.

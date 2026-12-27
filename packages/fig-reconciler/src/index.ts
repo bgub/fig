@@ -1028,7 +1028,10 @@ interface FiberRoot<Container, Instance, TextInstance>
   // while selective Suspense/Activity scopes live only for that boundary walk.
   hydrationScope: HydrationScope<Container, Instance, TextInstance> | null;
   hydrationParent: Fiber<Container, Instance, TextInstance> | null;
-  hydratingRawText: Fiber<Container, Instance, TextInstance> | null;
+  // The fiber whose descendants do not claim server nodes: a text-only host,
+  // which compares their text when it completes, or a portal, which the server
+  // skips.
+  hydrationOptOut: Fiber<Container, Instance, TextInstance> | null;
   // Live dehydrated boundaries keyed by their start marker node, rebuilt after
   // every commit on a hydration root so both event-target lookups and
   // completion tracking share one source of truth.
@@ -1359,7 +1362,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       interleaved: [],
       hydrationScope: null,
       hydrationParent: null,
-      hydratingRawText: null,
+      hydrationOptOut: null,
       dehydratedBoundaries: new Map(),
       nextHydratableInstance: null,
       clearContainerBeforeCommit: false,
@@ -2055,7 +2058,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function resetHydrationCursor(root: R): void {
     root.hydrationParent = null;
-    root.hydratingRawText = null;
+    root.hydrationOptOut = null;
     root.nextHydratableInstance = null;
   }
 
@@ -2066,10 +2069,6 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function handleThrownValue(root: R, node: F, error: unknown): F | null {
     const mismatch = error === HydrationMismatch;
-    if (root.hydrationScope?.kind === "activity" && !mismatch) {
-      deactivateHydration(root);
-    }
-
     const suspended = isThenable(error);
     // The return chain is also the handler stack. Restore each provider as
     // we leave its scope, stopping before the boundary that handles the throw.
@@ -2083,8 +2082,12 @@ export function createRenderer<Container, Instance, TextInstance>(
           return captureErrorBoundary(root, frame, error, node);
         }
       }
-      if (frame === root.hydratingRawText) {
-        root.hydratingRawText = null;
+      if (frame === root.hydrationOptOut) root.hydrationOptOut = null;
+      // Only a throw that leaves the Activity abandons its hydration. After one
+      // that is caught inside, the rest still has to match the server HTML.
+      const scope = root.hydrationScope;
+      if (scope?.kind === "activity" && scope.boundary === frame && !mismatch) {
+        deactivateHydration(root);
       }
       if (
         frame.tag === ContextProviderTag &&
@@ -2276,6 +2279,13 @@ export function createRenderer<Container, Instance, TextInstance>(
         else beginHiddenBoundary(root, node, hidden);
         return;
       }
+      case PortalTag:
+        // The server skips portals, so this one renders as a new tree.
+        if (root.hydrationScope !== null) {
+          root.hydrationOptOut ??= node;
+          if (node.alternate === null) node.flags |= PlacementFlag;
+        }
+        break;
       case ViewTransitionTag:
         beginViewTransition(root, node);
         return;
@@ -2426,7 +2436,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       !hasUnsafeHTML(node.props) &&
       host.canHydrateRawText?.(hydratable as Instance, null) === true
     ) {
-      root.hydratingRawText = node;
+      root.hydrationOptOut = node;
       root.nextHydratableInstance = null;
     } else {
       root.nextHydratableInstance = hydrationHost.getFirstHydratableChild(
@@ -2471,7 +2481,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   function shouldHydrateFiber(root: R, node: F): boolean {
     return (
       root.hydrationScope !== null &&
-      root.hydratingRawText === null &&
+      root.hydrationOptOut === null &&
       node.alternate === null &&
       node.stateNode === null &&
       !insideHydrationExemptHost(node)
@@ -2523,10 +2533,11 @@ export function createRenderer<Container, Instance, TextInstance>(
       return;
     }
 
+    const optOut = root.hydrationOptOut === node;
+    if (optOut) root.hydrationOptOut = null;
     if (root.hydrationParent !== node) return;
 
-    if (root.hydratingRawText === node) {
-      root.hydratingRawText = null;
+    if (optOut) {
       const text = collectRawText(node.child);
       const suppress =
         node.props.suppressHydrationWarning === true ||
@@ -2697,10 +2708,12 @@ export function createRenderer<Container, Instance, TextInstance>(
   function shouldUseHostTextContent(node: F, root: R): boolean {
     return (
       host.setTextContent !== undefined &&
-      // A host created out-of-band during hydration (hoisted instance)
-      // renders fresh: its text must replace any server content wholesale
-      // rather than match against it.
-      (root.hydrationScope === null || hydrationBypassedHost(node)) &&
+      // A host in a portal, or one created out-of-band during hydration
+      // (hoisted instance), renders fresh: its text must replace any server
+      // content wholesale rather than match against it.
+      (root.hydrationScope === null ||
+        root.hydrationOptOut?.tag === PortalTag ||
+        hydrationBypassedHost(node)) &&
       // Hydration adopted the text as a child fiber (it had to match the
       // server's text node); keep that shape on re-renders. Collapsing to
       // textContent would delete the adopted fiber and rewrite identical
@@ -3208,7 +3221,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   ): void {
     root.hydrationScope = scope;
     root.hydrationParent = scope.boundary;
-    root.hydratingRawText = null;
+    root.hydrationOptOut = null;
     root.nextHydratableInstance = firstHydratable;
   }
 
@@ -3902,7 +3915,11 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function createFiberId(root: R, fiber: F, localId: number): string {
-    if (root.hydrationScope === null || insideHydrationExemptHost(fiber)) {
+    if (
+      root.hydrationScope === null ||
+      root.hydrationOptOut?.tag === PortalTag ||
+      insideHydrationExemptHost(fiber)
+    ) {
       const id = root.nextClientId;
       root.nextClientId += 1;
       // Server paths contain only lowercase base-32 segments. The uppercase
@@ -4243,9 +4260,8 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     const isHydratingNewTree =
       root.hydrationScope !== null &&
-      root.hydratingRawText === null &&
-      currentFirstChild === null &&
-      parent.tag !== PortalTag;
+      root.hydrationOptOut === null &&
+      currentFirstChild === null;
 
     // A key getter can synchronously flush a different renderer. Keep the
     // single child local and reuse slots only within this renderer.

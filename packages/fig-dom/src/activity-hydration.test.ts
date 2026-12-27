@@ -2,6 +2,7 @@
 import {
   Activity,
   createContext,
+  ErrorBoundary,
   type FigNode,
   type StateSetter,
   Suspense,
@@ -727,3 +728,47 @@ it.each<
   expect(container.textContent).toMatch(/^late(side)+$/);
   expect(container.querySelector("template")).toBeNull();
 });
+
+it.each([
+  ["an error", true],
+  ["a suspension", false],
+])(
+  "client-renders a revealed Activity after a boundary in it catches %s",
+  async (_name, throws) => {
+    const never = new Promise<string>(() => {});
+    const Broken = (): FigNode => {
+      if (throws) throw new Error("broken");
+      return readPromise(never);
+    };
+    for (const fallback of [null, "fallback", h("i", null, "fallback")]) {
+      const app = (server: boolean) =>
+        h("main", null, [
+          h("p", { key: "outside" }, "outside"),
+          h(
+            Activity,
+            { key: "activity", mode: server ? "hidden" : "visible" },
+            h("p", null, "before"),
+            server
+              ? h("div", null, h("b", null, "server"))
+              : h(
+                  throws ? ErrorBoundary : Suspense,
+                  { fallback },
+                  h("div", null, h(Broken, null)),
+                ),
+            h("p", null, "after"),
+          ),
+        ]);
+      const container = serverRoot(await renderToHtml(app(true)));
+      const outside = container.querySelector("p");
+      const onRecoverableError = vi.fn();
+      roots.push(hydrateRoot(container, app(false), { onRecoverableError }));
+      await waitForHostTurns();
+
+      expect(onRecoverableError).toHaveBeenCalledTimes(1);
+      expect(container.querySelector("p")).toBe(outside);
+      expect(container.textContent).toBe(
+        `outsidebefore${fallback === null ? "" : "fallback"}after`,
+      );
+    }
+  },
+);
