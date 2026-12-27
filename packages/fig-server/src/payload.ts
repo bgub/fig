@@ -333,7 +333,12 @@ function retryTask(request: PayloadRequest, task: Task): void {
     }
     flushFrameAssets(frame, task.id);
     emitDataRows(request);
-    emitRow(request, { id: task.id, tag: "model", value });
+    emitRow(
+      request,
+      task.kind === "promise"
+        ? { id: task.id, tag: "model", value }
+        : { id: task.id, tag: "model", node: true, value },
+    );
     finishTask(request);
   } catch (error) {
     // No model row was published for this attempt, so its ids cannot be referenced.
@@ -972,7 +977,8 @@ function emitClientReference(
   const value: Extract<PayloadRow, { tag: "client" }>["value"] = {
     id: reference.id,
   };
-  if (assets.length > 0) value.assets = assets;
+  // Kept when empty: the decoder must know that the reference declares assets.
+  if (assets !== undefined) value.assets = assets;
   // The "<module>#<export>" authoring convention is split here, once, so the
   // wire is self-describing and the client never string-parses ids.
   const exportName = clientReferenceExportName(reference.id);

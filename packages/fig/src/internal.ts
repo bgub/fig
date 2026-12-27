@@ -140,6 +140,7 @@ export {
   serializePayloadSet,
   type SerializedAssetResource,
 } from "./payload-format.ts";
+export { wrappedClientComponent } from "./payload-client-reference.ts";
 export {
   type AssetResourceDestination,
   type AssetResourceHostProps,
@@ -151,7 +152,6 @@ export {
   assetResourceKey,
   type ClientReferenceAssets,
   clientReferenceAssets,
-  isDeliveryOnlyAssets,
   isFigAssetResource,
   preventAssetResourceHoist,
 } from "./resource.ts";

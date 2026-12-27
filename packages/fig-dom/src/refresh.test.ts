@@ -4,6 +4,7 @@ import {
   ErrorBoundary,
   type FigNode,
   readPromise,
+  stylesheet,
   Suspense,
   useBeforePaint,
   useCallback,
@@ -204,6 +205,48 @@ describe("@bgub/fig-dom fast refresh", () => {
     // family renders the new version in place with hook state preserved.
     refreshUpdated(family, IslandV2);
     expect(container.textContent).toBe("v2:5");
+  });
+
+  it("keeps the state of a styled island when its payload refreshes after an edit", async () => {
+    let setCount: (next: number) => void = () => undefined;
+    function IslandV1(): FigNode {
+      const [count, set] = useState(0);
+      setCount = set;
+      return createElement("div", null, `v1:${count}`);
+    }
+    function IslandV2(): FigNode {
+      const [count, set] = useState(0);
+      setCount = set;
+      return createElement("div", null, `v2:${count}`);
+    }
+    function Other(): FigNode {
+      return createElement("div", null, "other");
+    }
+    const Island = clientReference<Record<string, never>>({
+      assets: [stylesheet("/island.css")],
+      id: "app/Island.tsx#Island",
+    });
+    const decode = async (island: typeof IslandV1) =>
+      (await decodePayloadStream(
+        renderToPayloadStream(createElement(Island, {})).stream,
+        { resolveClientReference: () => island },
+      )) as FigNode;
+
+    const family = familyOf(IslandV1, IslandV2);
+    const container = mount(await decode(IslandV1));
+    flushSync(() => setCount(5));
+    refreshUpdated(family, IslandV2);
+    expect(container.textContent).toBe("v2:5");
+
+    // The new version has its own wrapper.
+    const root = mountedRoots.at(-1)!;
+    const refreshed = await decode(IslandV2);
+    flushSync(() => root.render(refreshed));
+    expect(container.textContent).toBe("v2:5");
+
+    const replaced = await decode(Other);
+    flushSync(() => root.render(replaced));
+    expect(container.textContent).toBe("other");
   });
 
   it("is a no-op when no refresh handler is installed", () => {

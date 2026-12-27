@@ -4,8 +4,10 @@ import {
   assets,
   type AwaitedFigNode,
   clientReference,
+  type ElementType,
   createElement as h,
   type FigNode,
+  readPromise,
   Suspense,
   stylesheet,
   title,
@@ -19,14 +21,14 @@ import {
 import { renderToHtml } from "@bgub/fig-server";
 import { renderToPayloadStream } from "@bgub/fig-server/payload";
 import { expect, it, vi } from "vitest";
-import { flushSync, hydrateRoot } from "./index.ts";
+import { createRoot, flushSync, hydrateRoot } from "./index.ts";
 import { waitForHostTurns } from "./test-utils.ts";
 
 const css = stylesheet("data:text/css,");
 const Styled = ({ children }: { children?: FigNode }) => assets(css, children);
 const Late = async ({ children }: { children?: FigNode }) => children;
 const field = clientReference({ id: "field" });
-const styledField = clientReference({ assets: [css], id: "field" });
+const styledField = clientReference({ assets: [css], id: "styled-field" });
 
 let ids: string[] = [];
 function Field(): FigNode {
@@ -34,6 +36,17 @@ function Field(): FigNode {
   ids.push(id);
   return h("input", { id });
 }
+
+const slot = clientReference<{ content: Promise<FigNode> }>({ id: "slot" });
+function Slot({ content }: { content: Promise<FigNode> }): FigNode {
+  return h("div", null, h(Field, null), readPromise(content));
+}
+const components: Record<string, ElementType<any>> = {
+  field: Field,
+  "styled-field": Field,
+  slot: Slot,
+};
+const resolve = ({ id }: { id: string }) => components[id];
 
 const layouts: [string, () => FigNode][] = [
   ["a styled element", () => h(Styled, null, h("p", null, h(field, null)))],
@@ -65,20 +78,45 @@ const layouts: [string, () => FigNode][] = [
     () => assets([css, title("Page")], h("p", null, h(field, null))),
   ],
   [
+    "a styled async component",
+    () => assets(css, h(Late as never, null, h("p", null, h(field, null)))),
+  ],
+  [
+    "nested styled async components",
+    () =>
+      h(
+        "main",
+        null,
+        h(
+          (async () =>
+            assets(css, h(Late as never, null, h(field, null)))) as never,
+          null,
+        ),
+      ),
+  ],
+  ["a styled part that is empty", () => assets(css, null)],
+  [
+    "a styled part in a promise prop",
+    () =>
+      h(slot, {
+        content: Promise.resolve(h(Styled, null, h(field, null))),
+      }),
+  ],
+  [
     "a styled client component",
     () => h("p", null, h(styledField, null), h(field, null)),
   ],
 ];
 const resolvers: [string, () => PayloadDecodeOptions][] = [
-  ["a plain resolver", () => ({ resolveClientReference: () => Field })],
+  ["a plain resolver", () => ({ resolveClientReference: resolve })],
   [
     "an async resolver",
-    () => ({ resolveClientReference: () => Promise.resolve(Field) }),
+    () => ({ resolveClientReference: (ref) => Promise.resolve(resolve(ref)) }),
   ],
   [
     "a stateful resolver",
     () => ({
-      resolveClientReference: createPayloadClientReferenceResolver(() => Field),
+      resolveClientReference: createPayloadClientReferenceResolver(resolve),
     }),
   ],
 ];
@@ -104,7 +142,9 @@ it.each(
         ...options(),
         retainAssets: retain,
       });
-    const App = ({ page }: { page: AwaitedFigNode }) => page;
+    // Beside siblings, a shifted path would collide with theirs.
+    const App = ({ page }: { page: AwaitedFigNode }) =>
+      h("section", null, h(Field, null), page, h(Field, null));
 
     ids = [];
     const container = document.createElement("div");
@@ -112,6 +152,7 @@ it.each(
       h(App, { page: await decode(true) }),
     );
     const server = [...new Set(ids)].sort();
+    expect(server).toHaveLength(container.querySelectorAll("input").length);
     const inputs = [...container.querySelectorAll("input")];
     expect(inputs.map((input) => input.id).sort()).toEqual(server);
 
@@ -129,3 +170,43 @@ it.each(
     flushSync(() => root.unmount());
   },
 );
+
+it("keeps the page mounted when a refresh adds or drops a stylesheet", async () => {
+  const decode = (node: FigNode) =>
+    decodePayloadStream(renderToPayloadStream(node).stream, {
+      resolveClientReference: resolve,
+    });
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const plain = h("p", null, h(field, null));
+  const page = await decode(plain);
+  flushSync(() => root.render(page));
+  const input = container.querySelector("input");
+  expect(input).not.toBeNull();
+
+  for (const next of [h(Styled, null, plain), plain]) {
+    const refreshed = await decode(next);
+    flushSync(() => root.render(refreshed));
+    expect(container.querySelector("input")).toBe(input);
+  }
+  flushSync(() => root.unmount());
+});
+
+it("keeps a styled client component mounted when an earlier row delivered its stylesheet", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const render = async (node: FigNode) => {
+    const page = await decodePayloadStream(renderToPayloadStream(node).stream, {
+      resolveClientReference: resolve,
+    });
+    flushSync(() => root.render(page));
+  };
+  await render(h("p", null, h(styledField, null)));
+  const input = container.querySelector("input");
+  expect(input).not.toBeNull();
+
+  // The root declares the same stylesheet, so one of the two is left out.
+  await render(assets(css, h("p", null, h(styledField, null))));
+  expect(container.querySelector("input")).toBe(input);
+  flushSync(() => root.unmount());
+});

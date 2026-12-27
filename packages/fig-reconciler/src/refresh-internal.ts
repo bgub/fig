@@ -1,3 +1,4 @@
+import { wrappedClientComponent } from "@bgub/fig/internal";
 import type { RefreshFamily, RefreshUpdate } from "./refresh.ts";
 
 type RefreshFamilyResolver = (type: unknown) => RefreshFamily | undefined;
@@ -58,6 +59,11 @@ export function matchesComponentFamily(
 ): boolean {
   const resolve = resolveFamily;
   if (resolve === null) return fiberType === childType;
+  const wrapped = wrappedClientComponent(fiberType);
+  if (wrapped !== undefined && fiberType !== childType) {
+    const next = wrappedClientComponent(childType);
+    return next !== undefined && matchesComponentFamily(wrapped, next);
+  }
   const family = resolve(fiberType);
   if (family === undefined) return fiberType === childType;
   if (family !== resolve(childType)) return false;

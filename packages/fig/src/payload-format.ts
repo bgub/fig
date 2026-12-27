@@ -84,6 +84,7 @@ export type PayloadRow =
       tag: "client";
       value: {
         id: string;
+        // Empty if earlier rows already delivered everything it declares.
         assets?: SerializedAssetResource[];
         exportName?: string;
         ssr?: true;
@@ -91,7 +92,9 @@ export type PayloadRow =
     }
   | { tag: "data"; value: PayloadDataHydrationEntry[] }
   | { id: number; tag: "error"; value: PayloadErrorValue }
-  | { id: number; tag: "model"; value: PayloadModel };
+  // `node` marks rendered content. Other rows hold the value of a promise in a
+  // prop, which may be data.
+  | { id: number; node?: true; tag: "model"; value: PayloadModel };
 
 /**
  * Transport-safe model value used inside internal payload rows. This is an

@@ -1,7 +1,6 @@
 import {
   Assets,
   createElement,
-  type ElementType,
   type FigClientReference,
   type FigElement,
   type FigNode,
@@ -160,30 +159,6 @@ export function assets(
   children?: FigNode,
 ): FigElement<AssetsProps> {
   return createElement(Assets, { assets: value }, children);
-}
-
-// Attaches the assets a payload declared for decoded content. Only a decoder that
-// retains delivery assets, as the server's does, adds an element for those alone.
-// Such an element is not part of the canonical id path, so that ids match a
-// decoder that adds none.
-export function deliveredAssets(
-  value: readonly FigAssetResource[],
-  children: FigNode,
-): FigElement {
-  return createElement(
-    Assets as ElementType<AssetsProps & { deliveryOnly: boolean }>,
-    {
-      assets: value,
-      deliveryOnly: value.every(
-        (resource) => assetResourceDestination(resource) === "stream",
-      ),
-    },
-    children,
-  );
-}
-
-export function isDeliveryOnlyAssets(props: Props): boolean {
-  return props.deliveryOnly === true;
 }
 
 /** Stylesheet. */

@@ -23,26 +23,27 @@ export class PayloadAssets {
     private readonly resolveClientReference?: ResolveClientReferenceAssets,
   ) {}
 
-  append(value: unknown, output: SerializedAssetResource[]): void {
-    if (isFigAssetResource(value)) {
-      this.appendResource(value, output);
-      return;
+  /** Returns whether the value holds any resource, already emitted or not. */
+  append(value: unknown, output: SerializedAssetResource[]): boolean {
+    let found = false;
+    for (const resource of Array.isArray(value) ? value : [value]) {
+      if (!isFigAssetResource(resource)) continue;
+      found = true;
+      this.appendResource(resource, output);
     }
-    if (!Array.isArray(value)) return;
-    for (const resource of value) {
-      if (isFigAssetResource(resource)) this.appendResource(resource, output);
-    }
+    return found;
   }
 
+  /** Undefined if the reference declares none. */
   serializeClientReference(
     reference: FigClientReference,
-  ): SerializedAssetResource[] {
+  ): SerializedAssetResource[] | undefined {
     const declared = clientReferenceAssets(reference);
     const resolved = this.resolveClientReference?.({ id: reference.id });
     const serialized: SerializedAssetResource[] = [];
-    this.append(declared, serialized);
-    this.append(resolved, serialized);
-    return serialized;
+    const hasDeclared = this.append(declared, serialized);
+    const hasResolved = this.append(resolved, serialized);
+    return hasDeclared || hasResolved ? serialized : undefined;
   }
 
   private appendResource(

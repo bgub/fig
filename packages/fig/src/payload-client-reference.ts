@@ -5,8 +5,12 @@ import {
   type Props,
 } from "./element.ts";
 import { readPromise } from "./hooks.ts";
-import { deliveredAssets, type FigAssetResource } from "./resource.ts";
+import { assets as attachAssets, type FigAssetResource } from "./resource.ts";
 import { isThenable, trackThenable } from "./thenables.ts";
+
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
 /** Describes payload client reference. */
 export interface PayloadClientReference {
@@ -93,22 +97,36 @@ export function resolveClientComponent(
   }
 
   // A direct synchronous component needs no wrapper when identity does not
-  // need resolver ownership and the reference has no assets. Whether this decode
-  // gates or retains them must not matter: useId would differ between decodes.
+  // need resolver ownership and the reference declares no assets.
   const direct = entries === undefined && !isThenable(resolved);
   if (direct && !hasAssets) return resolved as ElementType<any>;
 
-  const owner = direct && typeof resolved === "function" ? resolved : undefined;
+  const owner =
+    direct && typeof resolved === "function"
+      ? (resolved as (props: any) => FigNode)
+      : undefined;
   const component =
     (owner && componentWrappers.get(owner)) ??
     clientReferenceWrapper(resolved, reference.id);
-  if (owner !== undefined) componentWrappers.set(owner, component);
+  if (owner !== undefined) {
+    componentWrappers.set(owner, component);
+    if (__DEV__) wrappedComponents.set(component as object, owner);
+  }
   entries?.set(reference.id, component);
   return component;
 }
 
 // Keeps the identity of a wrapped component stable across decodes.
 const componentWrappers = new WeakMap<object, ElementType<any>>();
+const wrappedComponents = new WeakMap<object, ElementType<any>>();
+
+// Development-only: an edited component gets a new wrapper, and Fast Refresh
+// compares what they wrap to keep its state.
+export function wrappedClientComponent(
+  type: unknown,
+): ElementType<any> | undefined {
+  return typeof type === "function" ? wrappedComponents.get(type) : undefined;
+}
 
 function clientReferenceWrapper(
   resolved: ElementType<any> | PromiseLike<ElementType<any>>,
@@ -142,9 +160,8 @@ function clientReferenceWrapper(
       gate: delivery?.gate,
       props,
     });
-    return delivery?.assets.length
-      ? deliveredAssets(delivery.assets, content)
-      : content;
+    // Always the same shape, so useId and state do not depend on the delivery.
+    return attachAssets(delivery?.assets ?? [], content);
   };
 }
 

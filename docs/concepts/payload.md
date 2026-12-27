@@ -63,8 +63,8 @@ Deploy matching producers and consumers together and invalidate cached Payload r
 
 Payload `useId` values use the `fig-pl-` prefix. The semantic row kinds are:
 
-- `model` — a serialized tree chunk. Row `0` is the root.
-- `client` — a client reference with `{ id, exportName?, assets?, ssr? }`.
+- `model` — a serialized tree chunk. Row `0` is the root. `node: true` marks rendered content; a row without it holds the value of a promise in a prop, which may be data.
+- `client` — a client reference with `{ id, exportName?, assets?, ssr? }`. `assets` is present whenever the reference declares any, and is empty if earlier rows already delivered them all.
 - `data` — settled data-resource hydration entries.
 - `assets` — descriptors, optionally attached to the row that owns them.
 - `error` — `{ digest?, message? }` from the server's `onError` handler.
@@ -195,10 +195,12 @@ Important options are:
 - `signal` cancels ingestion. Late rows are ignored and unresolved holes receive an internal cancellation reason.
 - `hydrate(entries)` receives data rows. The caller should guard it with the owning data-resource generation.
 - `prepareAssets(assets)` prepares delivery assets as soon as they arrive. Its promise gates only the content that declared those assets; fulfillment or rejection both release the gate.
-- `retainAssets` keeps delivery descriptors attached to decoded owners. Server document decoding uses this; browsers usually retain only metadata. An element that exists only to hold delivery assets is not part of the canonical id path, so `useId` returns the same ids with and without this option.
+- `retainAssets` keeps delivery descriptors attached to decoded owners. Server document decoding uses this; browsers usually retain only metadata. It never changes the shape of the decoded tree (see below).
 - `resolveClientReference` resolves client components.
 - `onHoleError` observes non-cancellation hole failures.
 - `onStreamDone` runs exactly once with `"complete"`, `"failed"`, or `"aborted"`.
+
+Rendered content decodes to one assets element around the content, even when the row declares no assets or this decode retains none. The root is therefore always an assets element, so render it rather than inspect it. `useId` depends on the shape of the tree, and the reconciler keeps state by it. A shape that followed the assets would give the server and the browser different ids, and would remount content when a refresh adds, drops, or deduplicates a stylesheet. For the same reason, a row that resolves to another promise settles only once that promise does. The value of a promise in a prop gets the element only if its row declares assets.
 
 Observer callbacks are never awaited. Their own errors and rejected promises are swallowed so reporting cannot break decoder teardown.
 
@@ -216,7 +218,7 @@ A Payload component is a client-visible delivery and cache boundary, not a serve
 
 ## Reference Identity And Asset Gates
 
-A synchronously resolved reference without assets decodes to the component itself, preserving type identity across refreshes. One with assets decodes to a wrapper that belongs to the component, so its identity is stable too, whether or not a decode gates the assets. An asynchronously resolved reference gets a wrapper per decode.
+A synchronously resolved reference that declares no assets decodes to the component itself, preserving type identity across refreshes. If it declares assets, it decodes to a wrapper cached per component, so its identity is stable too, whether or not a decode gates or retains them. In development, Fast Refresh compares the components inside two such wrappers, so an edit keeps state. An asynchronously resolved reference, or one that resolves to a host element name and declares assets, gets a wrapper per decode.
 
 `createPayloadClientReferenceResolver(resolve)` owns one stable wrapper per reference id across every decode that shares the resolver. This lets component state survive repeated Payload refreshes even when resolution or assets are asynchronous.
 

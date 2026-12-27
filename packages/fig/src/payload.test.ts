@@ -9,6 +9,7 @@ import {
   Suspense,
 } from "./index.ts";
 import {
+  Assets,
   type RenderDispatcher,
   readThenable,
   setCurrentDispatcher,
@@ -162,6 +163,14 @@ function streamDone(): {
     resolve = innerResolve;
   });
   return { done, onStreamDone: resolve };
+}
+
+// What a row that declares assets decodes to, without the element around it.
+function assetsContent(decoded: unknown): FigElement {
+  if (!isValidElement(decoded) || decoded.type !== Assets) {
+    throw new Error("Expected an assets element.");
+  }
+  return decoded.props.children as FigElement;
 }
 
 // Rendering gate-held content suspends by throwing the gate's thenable.
@@ -578,7 +587,7 @@ describe("decodePayloadStream", () => {
     expect(valueSettled()).toBe(false);
 
     releaseGate();
-    const root = (await decode) as FigElement;
+    const root = assetsContent(await decode);
     expect(root.type).toBe("div");
     expect(await done).toEqual({ status: "complete" });
   });
@@ -683,7 +692,7 @@ describe("decodePayloadStream", () => {
       { prepareAssets: () => Promise.reject(new Error("stylesheet failed")) },
     );
 
-    const root = (await decode) as FigElement;
+    const root = assetsContent(await decode);
     expect(root.type).toBe("div");
   });
 
@@ -707,7 +716,7 @@ describe("decodePayloadStream", () => {
 
     controller.abort();
     expect(await done).toEqual({ status: "aborted" });
-    const root = (await decode) as FigElement;
+    const root = assetsContent(await decode);
     expect(root.type).toBe("div");
   });
 
@@ -731,7 +740,7 @@ describe("decodePayloadStream", () => {
 
     expect(await done).toEqual({ status: "complete" });
     controller.abort();
-    const root = (await decode) as FigElement;
+    const root = assetsContent(await decode);
     expect(root.type).toBe("div");
   });
 

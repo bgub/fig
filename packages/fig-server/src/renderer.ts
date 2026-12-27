@@ -28,7 +28,6 @@ import {
   isAssets,
   isClientReference,
   isContext,
-  isDeliveryOnlyAssets,
   isErrorBoundary,
   isFigAssetResource,
   isPortal,
@@ -954,21 +953,7 @@ function renderContextProvider(
 
 function renderAssets(props: Props, frame: RenderFrame): void {
   renderAssetValue(props.assets, frame);
-  if (!isDeliveryOnlyAssets(props)) {
-    renderChildren(props.children, frame);
-    return;
-  }
-
-  // The browser has no element here, so leave it out of the id path.
-  const { idPathString } = frame;
-  const index = frame.idPath.pop()!;
-  frame.idPathString = null;
-  try {
-    renderChildren(props.children, frame);
-  } finally {
-    frame.idPath.push(index);
-    frame.idPathString = idPathString;
-  }
+  renderChildren(props.children, frame);
 }
 
 function renderAssetValue(value: unknown, frame: RenderFrame): void {

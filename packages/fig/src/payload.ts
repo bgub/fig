@@ -44,7 +44,7 @@ import {
 } from "./payload-format.ts";
 import {
   assetResourceDestination,
-  deliveredAssets,
+  assets as attachAssets,
   type FigAssetResource,
   isFigAssetResource,
 } from "./resource.ts";
@@ -212,17 +212,35 @@ export function decodePayloadStream(
       case "model": {
         const chunk = getChunk(row.id);
         const delivery = takeDelivery(row.id);
-        let decoded = decodeModel(row.value);
-        if (delivery?.assets.length)
-          decoded = deliveredAssets(delivery.assets, decoded as FigNode);
+        const decoded = decodeModel(row.value);
+        // Rendered content always gets the element, even if it holds nothing.
+        // What this decode retains must not change the shape of the tree: useId
+        // depends on it, and a refresh would remount the content.
+        const wrap =
+          row.node === true || delivery?.declared === true
+            ? (value: unknown) =>
+                attachAssets(delivery?.assets ?? [], value as FigNode)
+            : (value: unknown) => value;
+        const settle = () => {
+          if (!isThenable(decoded)) {
+            settleChunk(chunk, "fulfilled", wrap(decoded));
+            return;
+          }
+          // Wait for the content itself. Otherwise the shape would depend on
+          // whether it arrived before this row was read.
+          decoded.then(
+            (value) => settleChunk(chunk, "fulfilled", wrap(value)),
+            (error) => settleChunk(chunk, "rejected", error),
+          );
+        };
         chunk.arrived = true;
         if (!delivery?.gates.length) {
-          settleChunk(chunk, "fulfilled", decoded);
+          settle();
           return;
         }
         const reveal = () => {
           if (!gated.delete(reveal)) return;
-          settleChunk(chunk, "fulfilled", decoded);
+          settle();
           stopListening();
         };
         gated.add(reveal);
@@ -247,7 +265,7 @@ export function decodePayloadStream(
         const component = resolveClientComponent(
           options.resolveClientReference,
           reference,
-          assets.length > 0,
+          row.value.assets !== undefined,
         );
         chunk.arrived = true;
         chunk.client = { delivery };
@@ -266,8 +284,13 @@ export function decodePayloadStream(
         const assets = decodeAssetResources(row.value);
         const gate = prepareAssets(assets);
         if (row.for === undefined) return;
-        const delivery = takeDelivery(row.for) ?? { assets: [], gates: [] };
+        const delivery = takeDelivery(row.for) ?? {
+          assets: [],
+          declared: false,
+          gates: [],
+        };
         deliveries.set(row.for, delivery);
+        delivery.declared ||= assets.length > 0;
         delivery.assets.push(...retainedAssets(assets));
         if (gate !== undefined) delivery.gates.push(gate);
       }
@@ -449,6 +472,8 @@ interface DecodeChunk {
 
 interface RowDelivery {
   assets: FigAssetResource[];
+  // Whether the row declared any, retained or not.
+  declared: boolean;
   gates: Promise<void>[];
 }
 
