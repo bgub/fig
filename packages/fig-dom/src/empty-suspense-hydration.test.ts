@@ -71,9 +71,20 @@ it("fills a boundary that hydrated empty", async () => {
   expect(container.querySelector("p")).toBe(end);
 });
 
-it("recovers if the client renders content in a boundary the server left empty", async () => {
-  await hydrate(page(boundary(null)), page(boundary(h("b", null, "new"))));
+it.each<[string, FigNode, string]>([
+  ["the server left empty", null, "newend"],
+  ["after the server content", h("i", null, "old"), "oldnewend"],
+])("recovers if the client adds content %s", async (_name, content, shown) => {
+  await hydrate(
+    page(boundary(content)),
+    page(boundary(content, h("b", null, "new"))),
+  );
 
   expect(onRecoverableError).toHaveBeenCalledOnce();
-  expect(container.textContent).toBe("newend");
+  const [error, info] = onRecoverableError.mock.calls[0];
+  expect(error.message).toBe(
+    "Hydration mismatch: expected <b>, but found no DOM node.",
+  );
+  expect(info.actual).toBe("nothing");
+  expect(container.textContent).toBe(shown);
 });
