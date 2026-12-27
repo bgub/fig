@@ -34,12 +34,13 @@ The operations are:
 - `s(placeholderId, segmentId)` fills a partial segment inside content that is still streaming.
 - `x(boundaryId, digest, message, stagedIds?, browser?)` removes any listed staging containers, marks a boundary for client rendering, and wakes its hydration retry. The browser flag records an intentional browser-only render instead of a recoverable server error. Cleanup runs even if the boundary placeholder has already disappeared.
 - `r(ids, fn)` waits for blocking stylesheets before revealing content.
-- `ac` and `ax` are the matching completion and error operations for content inside a hidden Activity template.
 - `d(identifierPrefix, rows)` delivers the data the flushed segments read, encoded with the Payload value codec. It queues rows on `document.__figStreamedData[identifierPrefix]` until a hydrating root with that prefix claims them by replacing the queue with a receiver, so later rows reach that root directly.
+
+`c`, `s`, and `x` look for their target in the document first, and then in the content of hidden Activity templates at any depth, which `getElementById` cannot reach.
 
 ## Streamed Data
 
-Each segment records the canonical keys its own render read. When a segment flushes, its keys join the request's pending set; the next `s`, `c`, or `ac` is preceded by one `d` carrying the pending keys' settled values. Scripts run in document order, so a boundary's rows are in the client store before its reveal can wake that boundary's hydration retry. This is the ordering selective hydration depends on.
+Each segment records the canonical keys its own render read. When a segment flushes, its keys join the request's pending set; the next `s` or `c` is preceded by one `d` carrying the pending keys' settled values. Scripts run in document order, so a boundary's rows are in the client store before its reveal can wake that boundary's hydration retry. This is the ordering selective hydration depends on.
 
 Each key is delivered at most once per request. Shell reads are not streamed: the shell has no reveal to precede, and the client bootstrap may run before anything after the shell parses. The document delivers them through `takeData()` (see [Server Rendering](./server-rendering.md)), which also marks its keys delivered. Their opted-in `transfer` dependencies are the exception: a `d` operation right after the shell carries their forms, behind markers the renderer writes ahead of the shell, first in `<head>` for a document ([data.md](./data.md#transfer-rules)). Rows for a failed boundary are not sent; `x` renders it in the browser from scratch, and any pending keys ride the next reveal.
 
@@ -51,7 +52,7 @@ If hydration already owns a boundary, `c` leaves metadata to the renderer commit
 
 ## View Transitions
 
-Staged and fallback surfaces may carry `data-fig-vt-name` and `data-fig-vt-class`. When the browser supports native view transitions, the `s`, `c`, and `ac` DOM moves run inside `document.startViewTransition`.
+Staged and fallback surfaces may carry `data-fig-vt-name` and `data-fig-vt-class`. When the browser supports native view transitions, the `s` and `c` DOM moves run inside `document.startViewTransition`.
 
 Streaming reveals share the document's `__figViewTransition` mutex with client commits. A reveal waits for an active transition instead of skipping animation. Without annotations or browser support, the same operations take the normal non-animated path.
 

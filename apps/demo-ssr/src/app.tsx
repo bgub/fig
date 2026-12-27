@@ -523,10 +523,10 @@ function TransitionMessage({ message }: { message: Resource<string> }) {
 
 // Two Suspense boundaries that suspend inside a hidden Activity. The success one
 // resolves on the server: its completion streams into the activity's inert
-// <template> (via the `ac` runtime op) and hydrates on reveal — the client
+// <template> (via the `c` runtime op) and hydrates on reveal — the client
 // promise never resolves, so any revealed content must be the server stream. The
 // error one rejects on the server: it is marked client-render inside the template
-// (via the `ax` runtime op) and recovers on the client when revealed.
+// (via the `x` runtime op) and recovers on the client when revealed.
 function HiddenActivityPanel({
   resource,
   errorResource,

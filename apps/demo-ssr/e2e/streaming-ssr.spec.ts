@@ -123,7 +123,7 @@ test("preserves server-rendered Suspense content inside a hidden Activity on rev
   );
 
   // Wait for the full stream so the hidden boundary's server completion has been
-  // streamed into the activity's inert template (the `ac` runtime fill).
+  // streamed into the activity's inert template (the `c` runtime fill).
   await page.waitForLoadState("load");
 
   // Before reveal the content lives in the inert <template>, not the live DOM.
@@ -154,7 +154,7 @@ test("client-recovers a failed Suspense inside a hidden Activity on reveal", asy
     "true",
   );
 
-  // Wait for the full stream so the failed boundary's `ax` client-render marker
+  // Wait for the full stream so the failed boundary's `x` client-render marker
   // has been applied inside the activity's inert template.
   await page.waitForLoadState("load");
 
@@ -164,7 +164,7 @@ test("client-recovers a failed Suspense inside a hidden Activity on reveal", asy
 
   await page.getByRole("button", { name: "Reveal hidden activity" }).click();
 
-  // The boundary errored on the server (marked client-render via `ax` inside the
+  // The boundary errored on the server (marked client-render via `x` inside the
   // template); on reveal the client recovers it and renders the recovered
   // content rather than getting stuck on the fallback.
   await expect(

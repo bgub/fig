@@ -1,10 +1,12 @@
 // @vitest-environment happy-dom
 import {
   Activity,
+  createContext,
   type FigNode,
   type StateSetter,
   Suspense,
   createElement as h,
+  readContext,
   readPromise,
   transition,
   useId,
@@ -676,4 +678,52 @@ it("reveals a hidden Activity that starts a visible one", async () => {
   expect(container.textContent).toBe("innerafter");
   expect(container.querySelector("b")).toBe(inner);
   expect(inner.id).toBe(id);
+});
+
+it.each<
+  [
+    string,
+    (hide: (...children: FigNode[]) => FigNode, content: FigNode) => FigNode,
+  ]
+>([
+  [
+    "a nested hidden Activity",
+    (hide, content) => hide(hide(h(Suspense, { fallback: "wait" }, content))),
+  ],
+  [
+    "a hidden Activity in a boundary that is still streaming",
+    (hide, content) => h(Suspense, { fallback: "wait" }, hide(content)),
+  ],
+  [
+    "nested ones in a boundary that is still streaming",
+    (hide, content) => h(Suspense, { fallback: "wait" }, hide(hide(content))),
+  ],
+])("reveals content that streamed late into %s", async (name, layout) => {
+  const Mode = createContext<"visible" | "hidden">("hidden");
+  const Panel = ({ children }: { children?: FigNode }) =>
+    h(Activity, { mode: readContext(Mode) }, children);
+  const hide = (...children: FigNode[]) =>
+    h(Panel, null, ...children, text("side"));
+  const app = (mode: "visible" | "hidden") =>
+    h(
+      Mode,
+      { value: mode },
+      layout(hide, h(Later, { id: name }, text("late"))),
+    );
+  const container = serverRoot(await renderToHtml(app("hidden")));
+  for (const script of container.querySelectorAll("script")) {
+    new Function(script.textContent)();
+    script.remove();
+  }
+  const onRecoverableError = vi.fn();
+  const root = hydrateRoot(container, app("hidden"), { onRecoverableError });
+  roots.push(root);
+  await waitForHostTurns();
+  expect(container.textContent).toBe("");
+
+  flushSync(() => root.render(app("visible")));
+  await waitForHostTurns();
+  expect(onRecoverableError).not.toHaveBeenCalled();
+  expect(container.textContent).toMatch(/^late(side)+$/);
+  expect(container.querySelector("template")).toBeNull();
 });

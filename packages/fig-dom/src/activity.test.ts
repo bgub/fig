@@ -700,7 +700,7 @@ describe("@bgub/fig-dom activity", () => {
 
   it("hydrates a completed Suspense boundary filled into a hidden Activity template on reveal", async () => {
     // Simulates the post-fill DOM: the server streamed the inner Suspense
-    // completion into the hidden Activity's inert template content (via the `ac`
+    // completion into the hidden Activity's inert template content (via the `c`
     // runtime op), so the template content holds a COMPLETED boundary. On reveal
     // the client must hydrate that server content — preserving node identity and
     // never showing the fallback — instead of client-rendering it.
@@ -761,7 +761,7 @@ describe("@bgub/fig-dom activity", () => {
   });
 
   it("client-renders a failed Suspense marked client inside a hidden Activity template on reveal", async () => {
-    // Simulates the post-`ax` DOM: a Suspense boundary inside the hidden Activity
+    // Simulates the post-`x` DOM: a Suspense boundary inside the hidden Activity
     // failed on the server, so its marker was flipped to client-render inside the
     // template content. On reveal the client must discard the server fallback and
     // render the boundary fresh.
