@@ -491,6 +491,51 @@ describe("reconciler", () => {
     renderer.flushSync(() => root.unmount());
   });
 
+  it("does not retry two suspended updates forever because of a deferred value", async () => {
+    const first = deferred<string>();
+    const second = deferred<string>();
+    let renders = 0;
+    let setCount!: StateSetter<number>;
+    let setPending!: StateSetter<Promise<string> | null>;
+
+    function App() {
+      if ((renders += 1) > 100) throw new Error("Rendered forever.");
+      const [count, updateCount] = useState(0);
+      const [pending, updatePending] = useState<Promise<string> | null>(null);
+      setCount = updateCount;
+      setPending = updatePending;
+      const late = useDeferredValue(count);
+      const text = pending === null ? "Ready" : readPromise(pending);
+      return createElement("span", null, `${text}:${count}:${late}`);
+    }
+
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+    flushSync(() => root.render(createElement(App, null)));
+    expect(container.textContent).toBe("Ready:0:0");
+
+    // Without a Suspense boundary, both wait at the root.
+    setCount(1);
+    setPending(first.promise);
+    await waitForHostTurns();
+    flushSync(() => {
+      setCount((count) => count + 1);
+      setPending(second.promise);
+    });
+    await waitForHostTurns();
+    expect(container.textContent).toBe("Ready:0:0");
+    const waiting = renders;
+    await waitForHostTurns();
+    expect(renders).toBe(waiting);
+
+    second.resolve("Second");
+    first.resolve("First");
+    await waitForHostTurns();
+    expect(container.textContent).toBe("Second:2:2");
+    flushSync(() => root.unmount());
+  });
+
   it("does not preserve an unrelated committed Suspense boundary when an urgent update entangles DeferredLane", async () => {
     const initialHeader = deferred<string>();
     const detail2 = deferred<string>();

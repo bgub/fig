@@ -356,6 +356,24 @@ describe("lanes", () => {
     expect(getEntangledLanes(laneRoot, DeferredLane)).toBe(DeferredLane);
   });
 
+  it("keeps other lanes suspended when a render schedules deferred work", () => {
+    const laneRoot = root();
+    markRootUpdated(laneRoot, SyncLane);
+    markRootUpdated(laneRoot, DefaultLane);
+    markRootUpdated(laneRoot, DeferredLane);
+    markRootSuspended(laneRoot, SyncLane | DefaultLane | DeferredLane);
+    markRootPinged(laneRoot, DefaultLane);
+
+    markRootUpdated(laneRoot, DeferredLane);
+    expect(laneRoot.suspendedLanes).toBe(SyncLane | DefaultLane);
+    expect(laneRoot.pingedLanes).toBe(DefaultLane);
+
+    // Any other update may be what they wait for.
+    markRootUpdated(laneRoot, TransitionLane1);
+    expect(laneRoot.suspendedLanes).toBe(NoLanes);
+    expect(laneRoot.pingedLanes).toBe(NoLanes);
+  });
+
   it("preserves originating pings when an entangled deferred render suspends", () => {
     const laneRoot = root();
     markRootUpdated(laneRoot, DefaultLane);
