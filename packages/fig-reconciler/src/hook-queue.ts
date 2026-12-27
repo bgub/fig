@@ -24,6 +24,8 @@ export interface HookQueue<S> {
   // Absolute position of the first pending update.
   offset: number;
   dispatch: StateSetter<S> | null;
+  // The permanent fiber that updates are scheduled on.
+  owner: object;
 }
 
 // A committed hook acknowledges only its observed prefix. Updates appended
