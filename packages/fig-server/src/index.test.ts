@@ -381,15 +381,20 @@ describe("@bgub/fig-server", () => {
           hidden(),
           visible(createElement("b", null)),
           hidden(),
+          visible("text", hidden()),
+          visible(),
+          createElement(Suspense, { fallback: null }, visible(hidden())),
         ),
       ),
     ).resolves.toBe(
       "<main>" +
         '<template data-fig-activity=""><i></i></template>' +
-        '<template data-fig-activity="0-1-0"><i></i></template>' +
+        '<template data-fig-activity="1-0"><i></i></template>' +
         '<template data-fig-activity=""><i></i></template>' +
-        '<template data-fig-activity="0-3"><i></i></template>' +
+        '<template data-fig-activity="3"><i></i></template>' +
         '<b></b><template data-fig-activity=""><i></i></template>' +
+        'text<template data-fig-activity=""><i></i></template>' +
+        '<!--fig:suspense:completed--><template data-fig-activity="0-0"><i></i></template><!--/fig:suspense-->' +
         "</main>",
     );
   });

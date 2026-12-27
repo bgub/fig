@@ -122,10 +122,11 @@ export function attachHydration(): void {
       hydrateElement(element, props);
     },
     setDehydratedSuspenseVisibility,
-    getActivityBoundary: (node: Element | TextLike, idPath: string) => {
+    getActivityBoundary: (node: Element | TextLike, owner: string | null) => {
       if (!isElementNode(node) || elementName(node) !== "template") return null;
-      const owner = node.getAttribute(ACTIVITY_TEMPLATE_ATTRIBUTE);
-      return owner === "" || owner === idPath ? node : null;
+      const named = node.getAttribute(ACTIVITY_TEMPLATE_ATTRIBUTE);
+      if (named === null) return null;
+      return named === "" || owner === null || named === owner ? node : null;
     },
     getFirstActivityHydratable: (boundary: Element) =>
       nextHydratableNode(
