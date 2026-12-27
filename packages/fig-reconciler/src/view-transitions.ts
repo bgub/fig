@@ -388,9 +388,9 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
     }
   }
 
-  // The deletion walk starts below the surviving ancestors. An Activity
-  // revealing in this commit still hid its children in the old snapshot, and a
-  // node that mounts deletes only what a suspended attempt left.
+  // Whether the old snapshot did not show this fiber's children: an Activity
+  // around them was hidden, even if this commit reveals it, or a node around
+  // them mounts now, and any counterparts are what a suspended attempt left.
   function wasHidden(node: PlannerFiber | null): boolean {
     while (node !== null) {
       const current = committedFiber(node);
@@ -440,12 +440,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
   }
 
   function isStablyHiddenBoundary(node: PlannerFiber): boolean {
-    if (!isHiddenBoundary(node)) return false;
-    const current = committedFiber(node);
-    return (
-      current === null ||
-      (current.memoizedProps ?? current.props).mode === "hidden"
-    );
+    return isHiddenBoundary(node) && wasHidden(node);
   }
 
   function devViewTransitionChangedOutsideNested(

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options { "settings": { "disableCSSFileLoading": true } }
 import {
+  Activity,
   createElement,
   readPromise,
   Suspense,
@@ -493,6 +494,7 @@ describe("ViewTransition", () => {
       children: (slow: FigNode) => FigNode,
       later = children,
       last = later,
+      fallback: FigNode = "wait",
     ) {
       const container = document.createElement("div");
       document.body.append(container);
@@ -515,7 +517,7 @@ describe("ViewTransition", () => {
           null,
           createElement(
             Suspense,
-            { fallback: "wait" },
+            { fallback },
             content(createElement(Slow, { key: "slow" })),
           ),
           "end",
@@ -589,13 +591,71 @@ describe("ViewTransition", () => {
     });
 
     it("enters when it is nested in other content", async () => {
-      const { events, html } = await reveal((slow) =>
-        createElement("div", null, slow, createElement("p", null, card())),
+      const nested = createElement("p", { key: "p" }, card());
+      for (const children of [
+        (slow: FigNode) => createElement("div", null, slow, nested),
+        (slow: FigNode) => createElement("div", null, nested, slow),
+      ]) {
+        expect((await reveal(children)).events).toEqual(["enter new"]);
+      }
+    });
+
+    it.each(["before", "after"])(
+      "does not enter in an Activity %s it that was hidden before the reveal",
+      async (place) => {
+        const at =
+          (mode: "hidden" | "visible") =>
+          (slow: FigNode): FigNode => {
+            const activity = createElement(
+              Activity,
+              { key: "activity", mode },
+              card(),
+            );
+            return place === "before" ? [activity, slow] : [slow, activity];
+          };
+        // Hidden while waiting, then in the render that reveals the content.
+        for (const later of [at("hidden"), at("visible")]) {
+          const { events, html } = await reveal(
+            at("visible"),
+            later,
+            at("hidden"),
+          );
+          expect(html).toContain('<b style="display: none !important;">card');
+          expect(events).toEqual([]);
+        }
+      },
+    );
+
+    it("does not share its name from an Activity hidden before the reveal", async () => {
+      const hero = (id: string) =>
+        createElement(
+          ViewTransition,
+          {
+            name: "hero",
+            onTransition: (event) => {
+              events.push(`${id} ${event.phase}`);
+            },
+          },
+          createElement("b", null, id),
+        );
+      const at = (mode: "hidden" | "visible") => (slow: FigNode) =>
+        createElement(
+          ViewTransition,
+          { name: "outer" },
+          createElement(
+            "div",
+            null,
+            createElement(Activity, { mode }, hero("hidden")),
+            slow,
+          ),
+        );
+      const { events: seen } = await reveal(
+        at("visible"),
+        undefined,
+        at("hidden"),
+        hero("wait"),
       );
-      expect(html).toBe(
-        "<main><div><i>slow</i><p><b>card</b></p></div>end</main>",
-      );
-      expect(events).toEqual(["enter new"]);
+      expect(seen).toEqual(["wait exit"]);
     });
 
     it("enters after it changed or moved while waiting", async () => {
