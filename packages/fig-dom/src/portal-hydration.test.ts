@@ -6,8 +6,10 @@ import {
   type FigNode,
   readPromise,
   Suspense,
+  useDeferredValue,
   useId,
   useState,
+  useSyncExternalStore,
 } from "@bgub/fig";
 import { renderToHtml } from "@bgub/fig-server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -247,32 +249,82 @@ describe("portals during hydration", () => {
     expect(target.querySelector("i")!.id).not.toBe(serverId);
   });
 
-  it("renders a portal inside a text-only element", async () => {
-    const target = document.createElement("div");
-    const { container, errors } = await hydrate(() =>
-      h("textarea", null, "a", createPortal(span("portal"), target)),
-    );
-    const area = container.querySelector("textarea");
-    await waitForHostTurns();
+  it.each(["textarea", "style"])(
+    "renders a portal inside a %s",
+    async (type) => {
+      const target = document.createElement("div");
+      const Id = () => h("i", { id: useId() }, "portal");
+      const tree = (text: string) =>
+        h("main", null, h(type, null, text, createPortal(h(Id, null), target)));
+      const { container, errors } = await hydrate(() => tree("a"));
+      const host = container.querySelector(type);
+      await waitForHostTurns();
 
-    expect(errors).toEqual([]);
-    expect(container.querySelector("textarea")).toBe(area);
-    expect(target.innerHTML).toBe("<span>portal</span>");
-  });
+      expect(errors).toEqual([]);
+      expect(container.querySelector(type)).toBe(host);
+      expect(target.innerHTML).toMatch(/^<i id="fig-C-\w+">portal<\/i>$/);
+
+      // The element's own text still has to match.
+      const other = await hydrate((server) => tree(server ? "a" : "b"));
+      await waitForHostTurns();
+      expect(other.errors).toHaveLength(1);
+    },
+  );
+
+  for (const [place, wrap] of Object.entries(places)) {
+    it(`renders hooks in a portal in a ${place} as in a new tree`, async () => {
+      const target = document.createElement("div");
+      const seen: string[] = [];
+      let live = "live";
+      let notify = () => {};
+      function Hooks(): FigNode {
+        const store = useSyncExternalStore(
+          (changed) => {
+            notify = changed;
+            return () => {};
+          },
+          () => live,
+        );
+        const deferred = useDeferredValue("final", "initial");
+        seen.push(`${store} ${deferred}`);
+        return h("span", null, store, " ", deferred);
+      }
+      const { container, errors } = await hydrate((server) =>
+        wrap(server, [
+          createPortal(h(Hooks, null), target),
+          h("p", { key: "p" }, "page"),
+        ]),
+      );
+      await waitForHostTurns();
+
+      expect(errors).toEqual([]);
+      expect(seen[0]).toBe("live initial");
+      expect(target.textContent).toBe("live final");
+      expect(container.querySelectorAll("p")).toHaveLength(1);
+
+      live = "changed";
+      flushSync(notify);
+      expect(target.textContent).toBe("changed final");
+    });
+  }
 
   it("checks nesting of portal text", async () => {
-    const target = document.createElement("table");
-    const onUncaughtError = vi.fn();
-    const container = document.createElement("div");
-    container.innerHTML = "<main></main>";
-    hydrateRoot(
-      container,
-      h("main", null, createPortal(h("tr", null, "text"), target)),
-      { onUncaughtError },
-    );
-    await waitForHostTurns();
+    for (const type of ["main", "style"]) {
+      const target = document.createElement("tbody");
+      const onUncaughtError = vi.fn();
+      const container = document.createElement("div");
+      container.innerHTML = `<${type}></${type}>`;
+      hydrateRoot(
+        container,
+        h(type, null, createPortal(h("tr", null, "text"), target)),
+        { onUncaughtError },
+      );
+      await waitForHostTurns();
 
-    expect(String(onUncaughtError.mock.calls[0]?.[0])).toContain("<tr>");
+      expect(String(onUncaughtError.mock.calls[0]?.[0])).toContain(
+        "text cannot be a child of <tr>",
+      );
+    }
   });
 
   it("bubbles events from a portal through the hydrated page", async () => {

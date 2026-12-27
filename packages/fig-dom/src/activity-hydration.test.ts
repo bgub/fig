@@ -772,3 +772,144 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["an error in a revealed Activity", true, true],
+  ["a suspension in a revealed Activity", false, true],
+  ["an error", true, false],
+  ["a suspension", false, false],
+])(
+  "discards what content claimed before a boundary catches %s",
+  async (_name, throws, inActivity) => {
+    const text = (value: string) => h("i", null, value);
+    // The fallback, and what the client renders before it throws. All of it is
+    // in the server HTML, so nothing else notices what was discarded.
+    const cases: [FigNode, (broken: FigNode) => FigNode][] = [
+      [text("b"), (broken) => h("div", null, text("a"), broken, text("b"))],
+      [text("b"), (broken) => [text("a"), broken, text("b")]],
+      [null, (broken) => [text("a"), broken]],
+      [null, (broken) => h("div", null, broken)],
+      ["text", (broken) => [text("a"), broken, "text"]],
+    ];
+    for (const [fallback, content] of cases) {
+      let resolve!: (value: string) => void;
+      const promise = new Promise<string>((done) => (resolve = done));
+      const Broken = (): FigNode => {
+        if (throws) throw new Error("broken");
+        return readPromise(promise);
+      };
+      let show!: StateSetter<boolean>;
+      const Toggle = ({ children }: { children?: FigNode }) => {
+        const [shown, setShown] = useState(true);
+        show = setShown;
+        return shown ? children : null;
+      };
+      const app = (server: boolean) => {
+        const part = [
+          h(
+            Toggle,
+            { key: "toggle" },
+            server
+              ? content(null)
+              : h(
+                  throws ? ErrorBoundary : Suspense,
+                  { fallback },
+                  content(h(Broken, null)),
+                ),
+          ),
+          h("p", { key: "after" }, "after"),
+        ];
+        const mode = server ? "hidden" : "visible";
+        return h("main", null, inActivity ? h(Activity, { mode }, part) : part);
+      };
+      const plain = async (node: FigNode) => {
+        const html = await renderToHtml(h("main", null, node));
+        return html.replace(/<!--.*?-->/g, "");
+      };
+      const html = () => container.innerHTML.replace(/<!--.*?-->/g, "");
+      const after = h("p", null, "after");
+      const container = serverRoot(await renderToHtml(app(true)));
+      const onRecoverableError = vi.fn();
+      const onUncaughtError = vi.fn();
+      roots.push(
+        hydrateRoot(container, app(false), {
+          onRecoverableError,
+          onUncaughtError,
+        }),
+      );
+      await waitForHostTurns();
+      expect(onRecoverableError).toHaveBeenCalledTimes(1);
+      expect(html()).toBe(await plain([fallback, after]));
+
+      if (!throws) {
+        resolve("ready");
+        await waitForHostTurns();
+        expect(html()).toBe(await plain([content("ready"), after]));
+      }
+      flushSync(() => show(false));
+      expect(html()).toBe(await plain(after));
+      expect(onUncaughtError).not.toHaveBeenCalled();
+    }
+  },
+);
+
+it.each([true, false])(
+  "hydrates a fallback that matches the server HTML (in an Activity: %s)",
+  async (inActivity) => {
+    const Broken = (): FigNode => {
+      throw new Error("broken");
+    };
+    const app = (server: boolean) => {
+      const part = h(
+        ErrorBoundary,
+        { fallback: [h("i", { key: "i" }, "a"), h("b", { key: "b" }, "b")] },
+        server ? null : h("i", null, "a"),
+        h(Broken, null),
+      );
+      const mode = server ? "hidden" : "visible";
+      return h("main", null, inActivity ? h(Activity, { mode }, part) : part);
+    };
+    const container = serverRoot(
+      `<main>${inActivity ? "<template data-fig-activity><i>a</i><b>b</b></template>" : "<i>a</i><b>b</b>"}</main>`,
+    );
+    const within = inActivity
+      ? container.querySelector("template")!.content
+      : container;
+    const nodes = [within.querySelector("i"), within.querySelector("b")];
+    const onRecoverableError = vi.fn();
+    roots.push(hydrateRoot(container, app(false), { onRecoverableError }));
+    await waitForHostTurns();
+
+    expect(onRecoverableError).not.toHaveBeenCalled();
+    expect(container.innerHTML).toBe("<main><i>a</i><b>b</b></main>");
+    expect(container.querySelector("i")).toBe(nodes[0]);
+    expect(container.querySelector("b")).toBe(nodes[1]);
+  },
+);
+
+it("keeps an Activity that suspended content and its fallback both claimed", async () => {
+  let resolve!: (value: string) => void;
+  const promise = new Promise<string>((done) => (resolve = done));
+  const Slow = () => readPromise(promise);
+  const panel = h(
+    Activity,
+    { key: "panel", mode: "hidden" },
+    h("i", null, "panel"),
+  );
+  const container = serverRoot(
+    "<main><template data-fig-activity><i>panel</i></template></main>",
+  );
+  const onRecoverableError = vi.fn();
+  const app = h(
+    "main",
+    null,
+    h(Suspense, { fallback: panel }, panel, h(Slow, { key: "slow" })),
+  );
+  roots.push(hydrateRoot(container, app, { onRecoverableError }));
+  await waitForHostTurns();
+  resolve("ready");
+  await waitForHostTurns();
+
+  expect(onRecoverableError).not.toHaveBeenCalled();
+  expect(container.textContent).toBe("panelready");
+});

@@ -45,7 +45,7 @@ As for `useId`, the server and client must render the same components. A wrapper
 
 The client leaves that template dehydrated: no fibers, hooks, or hydration work are created until the Activity reveals. At reveal, Fig hydrates against the template contents and moves the same nodes into the live DOM. Node identity is preserved. If the server hid content that the client renders visible, the render that claims the template leaves it dehydrated and leaves work for another render after it commits. A discarded attempt therefore schedules nothing.
 
-If an error or suspension leaves the Activity during hydration, Fig abandons the attempt and leaves the template untouched so a later reveal can retry cleanly. One that a boundary inside the Activity catches does not end hydration: the fallback has to match the server HTML like anything else, and a mismatch client-renders that Activity (see [Mismatch Recovery](./hydration.md#mismatch-recovery)).
+If an error or suspension leaves the Activity during hydration, Fig abandons the attempt and leaves the template untouched so a later reveal can retry cleanly. One that a boundary inside the Activity catches does not end hydration: the fallback has to match the server HTML from where that boundary began, and a mismatch client-renders that Activity (see [Mismatch Recovery](./hydration.md#mismatch-recovery)).
 
 Suspense may continue streaming inside a hidden Activity. Its segments stage in hidden light-DOM containers.
 
