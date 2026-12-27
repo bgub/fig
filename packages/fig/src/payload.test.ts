@@ -725,6 +725,20 @@ describe("decodePayloadStream", () => {
     expect(assetsContent(data.icon).type).toBe("i");
   });
 
+  it("gives elements without retained assets the same empty list", async () => {
+    // Otherwise each refresh would commit the assets again.
+    const css = [{ href: "/a.css", kind: "stylesheet" }];
+    const held = ["$", ["$assets"], null, { assets: css }];
+    const decode = () => decodeRows([nodeRow(0, held as TestModel)]);
+    const first = (await decode()) as FigElement;
+    const second = (await decode()) as FigElement;
+    expect(first.props.assets).toEqual([]);
+    expect(second.props.assets).toBe(first.props.assets);
+    const inner = (root: FigElement) => root.props.children as FigElement;
+    expect(inner(first).props.assets).toEqual([]);
+    expect(inner(second).props.assets).toBe(inner(first).props.assets);
+  });
+
   it.each([1, 2, 3])("rejects a cycle of %i waiting rows", async (length) => {
     const holes: unknown[] = [];
     const root = (await decodeRows(

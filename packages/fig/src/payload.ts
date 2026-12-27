@@ -25,6 +25,7 @@ import {
   type PayloadClientReferenceResolver,
   type ElementDelivery,
   holdAssets,
+  noAssets,
   elementDelivery,
   resolveClientComponent,
   type ResolveClientReference,
@@ -329,12 +330,14 @@ export function decodePayloadStream(
     }
   }
 
-  function retainedAssets(assets: FigAssetResource[]): FigAssetResource[] {
-    return options.retainAssets === true
-      ? assets
-      : assets.filter(
-          (resource) => assetResourceDestination(resource) === "head",
-        );
+  function retainedAssets(
+    assets: readonly FigAssetResource[],
+  ): readonly FigAssetResource[] {
+    if (options.retainAssets === true) return assets;
+    const retained = assets.filter(
+      (resource) => assetResourceDestination(resource) === "head",
+    );
+    return retained.length > 0 ? retained : noAssets;
   }
 
   function getChunk(id: number): DecodeChunk {
@@ -522,6 +525,7 @@ function settleChunk(
   value: unknown,
 ): void {
   if (chunk.status !== "pending") return;
+  chunk.awaits = undefined;
   chunk.status = status;
   chunk.value = value;
   chunk.settle?.();

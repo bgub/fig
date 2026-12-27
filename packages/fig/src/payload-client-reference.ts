@@ -129,10 +129,11 @@ export function wrappedClientComponent(
   return typeof type === "function" ? wrappedComponents.get(type) : undefined;
 }
 
-const noAssets: readonly FigAssetResource[] = [];
+// One shared list, so an update does not look like a change.
+export const noAssets: readonly FigAssetResource[] = [];
 
 // Always the same shape, so useId and state do not depend on what a decode
-// retains. One shared empty list, so an update does not look like a change.
+// retains.
 export function holdAssets(
   assets: readonly FigAssetResource[] | undefined,
   children: FigNode,

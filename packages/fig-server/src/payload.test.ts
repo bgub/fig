@@ -1028,6 +1028,79 @@ describe("payload rendering", () => {
     },
   );
 
+  it("keeps the identity of a styled element shared in promised data", async () => {
+    const Viewer = clientReference<{
+      data: Promise<unknown>;
+      other: Promise<unknown>;
+    }>({ id: "V" });
+    const shared = createElement(
+      "div",
+      { key: "shared" },
+      assets(title("Shared"), "hello"),
+    );
+    const { stream } = renderToPayloadStream(
+      createElement(Viewer, {
+        data: Promise.resolve({
+          first: shared,
+          map: new Map([[shared, "hit"]]),
+          second: shared,
+          set: new Set([shared]),
+        }),
+        other: Promise.resolve({ shared }),
+      }),
+    );
+    const { props } = payloadContent(
+      await decodePayloadStream(stream, {
+        resolveClientReference: () => "fig-viewer",
+      }),
+    ) as FigElement;
+    const data = await props.data;
+    expect(data.first.props.assets).toEqual([
+      { kind: "title", value: "Shared" },
+    ]);
+    expect(data.first.key).toBe("shared");
+    expect(payloadContent(data.first)).toMatchObject({
+      props: { children: "hello" },
+      type: "div",
+    });
+    expect(data.second).toBe(data.first);
+    expect(data.map.get(data.first)).toBe("hit");
+    expect(data.set.has(data.first)).toBe(true);
+    expect((await props.other).shared).toBe(data.first);
+  });
+
+  it("sends the assets of a styled element in promised data once", async () => {
+    const Viewer = clientReference<{ data: Promise<unknown> }>({ id: "V" });
+    const css = stylesheet("/button.css");
+    const Button = () =>
+      assets([css, font("/brand.woff2", "font/woff2"), title("Page")], "ok");
+    const rows = await renderToPayloadRows(
+      createElement(Viewer, {
+        data: Promise.resolve({
+          panel: createElement(
+            "div",
+            null,
+            createElement(Button, null),
+            createElement(Button, null),
+          ),
+        }),
+      }),
+    );
+    const delivered = rows.filter((row) => row.tag === "assets");
+    // Metadata is of no use to a row that cannot publish it.
+    expect(delivered).toMatchObject([
+      { value: [{ href: "/button.css" }, { href: "/brand.woff2" }] },
+    ]);
+    const data = rows.find((row) => row.tag === "model" && row.id === 2);
+    const [, type, , props] = (data as any).value[2].panel;
+    expect(type).toEqual(["$assets"]);
+    const hrefs = props.assets.map((asset: any) => asset.href ?? asset.kind);
+    expect(hrefs.filter((href: string) => href !== "title")).toEqual([
+      "/button.css",
+      "/brand.woff2",
+    ]);
+  });
+
   it("serializes promise-valued children as node promise rows", async () => {
     const pending = deferred<string>();
     const comments = pending.promise.then((value) =>
