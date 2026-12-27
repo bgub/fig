@@ -27,7 +27,9 @@ export const SUSPENSE_END_MARKER = "/fig:suspense";
 export const TEXT_SEPARATOR_DATA = ",";
 
 // Hidden Activity content streams inside an inert template carrying this
-// attribute; the client treats such templates as dehydrated boundaries.
+// attribute; the client treats such templates as dehydrated boundaries. The value
+// is the owner's id path from the nearest host element or boundary, or empty if no
+// other Activity can reach the template first.
 /** The activity template attribute. */
 export const ACTIVITY_TEMPLATE_ATTRIBUTE = "data-fig-activity";
 

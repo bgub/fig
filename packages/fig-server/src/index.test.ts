@@ -364,6 +364,41 @@ describe("@bgub/fig-server", () => {
     );
   });
 
+  it("names a hidden Activity's owner only if another could claim it", async () => {
+    const hidden = () =>
+      createElement(Activity, { mode: "hidden" }, createElement("i", null));
+    const visible = (...children: FigNode[]) =>
+      createElement(Activity, { mode: "visible" }, ...children);
+
+    await expect(
+      renderToHtml(
+        createElement(
+          "main",
+          null,
+          hidden(),
+          visible(hidden(), hidden()),
+          visible(),
+          hidden(),
+          visible(createElement("b", null)),
+          hidden(),
+          visible("text", hidden()),
+          visible(),
+          createElement(Suspense, { fallback: null }, visible(hidden())),
+        ),
+      ),
+    ).resolves.toBe(
+      "<main>" +
+        '<template data-fig-activity="" id="a-0"><i></i></template>' +
+        '<template data-fig-activity="1-0" id="a-1"><i></i></template>' +
+        '<template data-fig-activity="" id="a-2"><i></i></template>' +
+        '<template data-fig-activity="3" id="a-3"><i></i></template>' +
+        '<b></b><template data-fig-activity="" id="a-4"><i></i></template>' +
+        'text<template data-fig-activity="" id="a-5"><i></i></template>' +
+        '<!--fig:suspense:completed--><template data-fig-activity="0-0" id="a-6"><i></i></template><!--/fig:suspense-->' +
+        "</main>",
+    );
+  });
+
   it("renders current deferred values on the server", async () => {
     function App() {
       const value = useDeferredValue("Server", "Initial");

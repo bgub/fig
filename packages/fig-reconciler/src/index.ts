@@ -428,7 +428,12 @@ export interface HostConfig<Container, Instance, TextInstance> {
     nextProps: Props,
   ): void;
   commitHydratedInstance?(instance: Instance, nextProps: Props): void;
-  getActivityBoundary?(node: HostNode<Instance, TextInstance>): Instance | null;
+  // The node, if it is an Activity template that names this owner or none. If the
+  // owner is null, any template matches.
+  getActivityBoundary?(
+    node: HostNode<Instance, TextInstance>,
+    owner: string | null,
+  ): Instance | null;
   getFirstActivityHydratable?(
     boundary: Instance,
   ): HostNode<Instance, TextInstance> | null;
@@ -3108,7 +3113,14 @@ export function createRenderer<Container, Instance, TextInstance>(
     let end: HostNode<Instance, TextInstance>;
     if (activity !== undefined) {
       if (host.getActivityBoundary === undefined) return false;
-      const boundary = host.getActivityBoundary(next);
+      // A hidden Activity starts with its own template. A visible one may have no
+      // markup, and then reaches a template that belongs to a later Activity.
+      const boundary = host.getActivityBoundary(
+        next,
+        activityHidden(node.props)
+          ? null
+          : fiberPath(node, root.hydrationParent),
+      );
       if (boundary === null) return false;
       if (__DEV__) {
         requireHost(

@@ -7,6 +7,7 @@ import {
   createElement as h,
   readPromise,
   transition,
+  useId,
   useState,
 } from "@bgub/fig";
 import { renderToHtml } from "@bgub/fig-server";
@@ -513,4 +514,166 @@ it("hydrates a boundary with a revealed Activity while an update is suspended", 
   text.open("new");
   await waitForHostTurns();
   expect(container.textContent).toBe("newtab-end");
+});
+
+const text = (value: string) => h("span", { key: value }, value);
+const later = new Map<string, Promise<string>>();
+// Suspends once, on the server.
+function Later({ id, children }: { id: string; children?: FigNode }): FigNode {
+  let ready = later.get(id);
+  if (ready === undefined)
+    later.set(id, (ready = Promise.resolve().then(() => id)));
+  readPromise(ready);
+  return children;
+}
+const visible = (...children: FigNode[]) =>
+  h(Activity, { mode: "visible" }, ...children);
+const hidden = (...children: FigNode[]) =>
+  h(Activity, { mode: "hidden" }, ...children);
+
+it.each<[string, () => FigNode, string]>([
+  [
+    "starts a visible one",
+    () => visible(hidden(text("inner")), text("after")),
+    "after",
+  ],
+  [
+    "starts several visible ones",
+    () =>
+      visible(visible(hidden(text("inner")), hidden(text("next")), "after")),
+    "after",
+  ],
+  [
+    "follows an empty one",
+    () => [visible(null), visible(), hidden(text("inner")), text("after")],
+    "after",
+  ],
+  [
+    "is inside a boundary in a visible one",
+    () =>
+      visible(
+        h(
+          Suspense,
+          { fallback: "wait" },
+          visible(hidden(text("inner")), text("after")),
+        ),
+      ),
+    "after",
+  ],
+  [
+    "follows a component that suspends before it renders an empty one",
+    () => [
+      h(Later, { id: "empty" }, visible()),
+      hidden(text("inner")),
+      text("after"),
+    ],
+    "after",
+  ],
+  [
+    "starts a visible one that suspended",
+    () => visible(h(Later, { id: "full" }, hidden(text("inner"))), "after"),
+    "after",
+  ],
+])("hydrates a hidden Activity that %s", async (_name, content, shown) => {
+  const container = serverRoot(
+    await renderToHtml(h("div", null, content(), h("p", null, "end"))),
+  );
+  const nodes = [...container.querySelectorAll("div, span, p")];
+  const html = container.innerHTML;
+  const onRecoverableError = vi.fn();
+  roots.push(
+    hydrateRoot(container, h("div", null, content(), h("p", null, "end")), {
+      onRecoverableError,
+    }),
+  );
+  await waitForHostTurns();
+  expect(onRecoverableError).not.toHaveBeenCalled();
+  expect([...container.querySelectorAll("div, span, p")]).toEqual(nodes);
+  expect(container.innerHTML.replace(/<!--.*?-->/g, "")).toBe(
+    html.replace(/<!--.*?-->/g, ""),
+  );
+  expect(container.textContent).toBe(`${shown}end`);
+});
+
+// The server and client paths differ if only one side has a wrapper, such as the
+// one that holds the stylesheets of a server payload.
+it.each<[string, () => FigNode]>([
+  ["starts a visible one", () => visible(hidden(text("inner")))],
+  ["follows an empty one", () => [visible(), hidden(text("inner"))]],
+  [
+    "follows a component that suspends",
+    () => [
+      h(Later, { id: "sibling" }, h("i", null, "sibling")),
+      hidden(text("inner")),
+    ],
+  ],
+  ["follows text in a visible one", () => visible("text", hidden("inner"))],
+])(
+  "hydrates a hidden Activity that %s under another path",
+  async (_name, content) => {
+    const Wrapper = ({ children }: { children?: FigNode }) => children;
+    const app = (inner: FigNode = content()) =>
+      h("div", null, inner, h("p", null, "end"));
+    for (const [server, client] of [
+      [app(), h(Wrapper, null, app())],
+      [h(Wrapper, null, app()), app()],
+      [app(h(Wrapper, null, content())), app()],
+    ]) {
+      later.clear();
+      const container = serverRoot(await renderToHtml(server));
+      const template = container.querySelector("template");
+      const onRecoverableError = vi.fn();
+      roots.push(hydrateRoot(container, client, { onRecoverableError }));
+      await waitForHostTurns();
+      expect(onRecoverableError).not.toHaveBeenCalled();
+      expect(container.querySelector("template")).toBe(template);
+    }
+  },
+);
+
+it("shows a hidden Activity that follows a component that suspends under another path", async () => {
+  const app = (mode: "visible" | "hidden") =>
+    h(
+      "div",
+      null,
+      h(Later, { id: "shown" }, h("i", null, "sibling")),
+      h(Activity, { mode }, text("inner")),
+      h("p", null, "end"),
+    );
+  const container = serverRoot(await renderToHtml(app("hidden")));
+  const inner = container.querySelector("template")!.content.firstChild;
+  const onRecoverableError = vi.fn();
+  const Wrapper = ({ children }: { children?: FigNode }) => children;
+  roots.push(
+    hydrateRoot(container, h(Wrapper, null, app("visible")), {
+      onRecoverableError,
+    }),
+  );
+  await waitForHostTurns();
+  expect(onRecoverableError).not.toHaveBeenCalled();
+  expect(container.querySelector("span")).toBe(inner);
+  expect(container.textContent).toBe("siblinginnerend");
+});
+
+it("reveals a hidden Activity that starts a visible one", async () => {
+  let reveal!: StateSetter<"visible" | "hidden">;
+  function App(): FigNode {
+    const [mode, setMode] = useState<"visible" | "hidden">("hidden");
+    reveal = setMode;
+    return h(
+      "div",
+      null,
+      visible(h(Activity, { mode }, h(Id, null)), text("after")),
+    );
+  }
+  const Id = () => h("b", { id: useId() }, "inner");
+  const container = serverRoot(await renderToHtml(h(App, null)));
+  const inner = container.querySelector("template")!.content.firstElementChild!;
+  const { id } = inner;
+  roots.push(hydrateRoot(container, h(App, null)));
+  await waitForHostTurns();
+  flushSync(() => reveal("visible"));
+  expect(container.textContent).toBe("innerafter");
+  expect(container.querySelector("b")).toBe(inner);
+  expect(inner.id).toBe(id);
 });
