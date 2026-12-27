@@ -39,7 +39,7 @@ When an already committed Activity hides before a Suspense boundary inside it hy
 
 The server places hidden Activity content inside an inert `<template data-fig-activity>`. Its elements and text do not appear on screen before hydration.
 
-The client leaves that template dehydrated: no fibers, hooks, or hydration work are created until the Activity reveals. At reveal, Fig hydrates against the template contents and moves the same nodes into the live DOM. Node identity is preserved.
+The client leaves that template dehydrated: no fibers, hooks, or hydration work are created until the Activity reveals. At reveal, Fig hydrates against the template contents and moves the same nodes into the live DOM. Node identity is preserved. If the server hid content that the client renders visible, the render that claims the template leaves it dehydrated and leaves work for another render after it commits. A discarded attempt therefore schedules nothing.
 
 If Activity hydration throws, Fig abandons the attempt and leaves the template untouched so a later reveal can retry cleanly. A hydration mismatch falls back to root client rendering.
 

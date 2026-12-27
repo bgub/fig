@@ -1661,7 +1661,12 @@ export function createRenderer<Container, Instance, TextInstance>(
         }
       }
     }
-    return getNextLanes(root, wipLanes, excluded);
+    const lanes = getNextLanes(root, wipLanes, excluded);
+    // Without the root's own update, a render would replace the server's shell
+    // with nothing.
+    return lanes !== NoLanes && root.hydrationScope?.kind === "shell"
+      ? lanes | root.current.lanes
+      : lanes;
   }
 
   function scheduleRoot(root: R): void {
@@ -2316,9 +2321,9 @@ export function createRenderer<Container, Instance, TextInstance>(
     state: ActivityState<Instance>,
   ): void {
     if (state.dehydrated === null && tryDehydrateBoundary(root, node, state)) {
-      // Server-hidden content stays dehydrated; if the client wants it
-      // visible, a follow-up render hydrates through.
-      if (!hidden) scheduleFiber(node, DefaultLane);
+      // Server-hidden content stays dehydrated. If the client wants it visible,
+      // leave work for a render after this one commits.
+      if (!hidden) node.lanes |= DefaultLane;
       return;
     }
 
