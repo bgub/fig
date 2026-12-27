@@ -215,16 +215,21 @@ describe("document hydration", () => {
       const serverDocument = document.implementation.createHTMLDocument("");
       const html = serverDocument.documentElement;
       const before = position === "before" ? html : null;
-      for (const data of ["fig:suspense:completed", "/fig:suspense"])
+      // The client does not render the nested boundary, so the outer one mismatches.
+      for (const data of [
+        "fig:suspense:completed",
+        "fig:suspense:completed",
+        "/fig:suspense",
+        "/fig:suspense",
+      ])
         serverDocument.insertBefore(serverDocument.createComment(data), before);
       serverDocument.body.innerHTML = "<main>Ready</main>";
       const serverMain = serverDocument.querySelector("main");
       const recoveries: unknown[] = [];
-      // The server markup has no nested boundary, so this one mismatches.
       const sibling = createElement(
         Suspense,
         { key: "sibling", fallback: null },
-        createElement(Suspense, { fallback: null }, null),
+        null,
       );
       const page = createElement(
         "html",

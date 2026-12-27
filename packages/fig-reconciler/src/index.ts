@@ -3140,11 +3140,11 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     if (!boundary.forceClientRender) {
       if (boundary.status === "completed") {
-        const first = hydrationHost.getNextHydratableSibling(boundary.start);
+        // An empty boundary starts at its end marker, where every other one stops.
         enterHydrationScope(
           root,
           { kind: "suspense", boundary: node, state },
-          first === boundary.end ? null : first,
+          hydrationHost.getNextHydratableSibling(boundary.start),
         );
       } else if (boundary.status === "pending") {
         node.boundaryState = state;
