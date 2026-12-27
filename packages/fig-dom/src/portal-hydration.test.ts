@@ -43,6 +43,9 @@ async function hydrate(tree: (server: boolean) => FigNode) {
   return { container, errors, root };
 }
 
+// Where "nested portal" renders its inner portal.
+const innerTarget = document.createElement("div");
+
 const contents: Record<string, () => FigNode> = {
   element: () => span("portal"),
   text: () => "portal",
@@ -55,7 +58,7 @@ const contents: Record<string, () => FigNode> = {
   "visible Activity": () => h(Activity, { mode: "visible" }, span("portal")),
   Suspense: () => h(Suspense, { fallback: "wait" }, span("portal")),
   "nested portal": () => [
-    createPortal(span("inner"), document.createElement("div")),
+    createPortal(span("inner"), innerTarget),
     span("outer"),
   ],
 };
@@ -120,6 +123,10 @@ describe("portals during hydration", () => {
           expect([inside("span"), inside("i")]).toEqual(before);
           expect(inside("span")).toBe(before[0]);
           expect(inside("i")).toBe(before[1]);
+          expect(innerTarget.innerHTML).toBe(
+            name === "nested portal" ? "<span>inner</span>" : "",
+          );
+          innerTarget.replaceChildren();
 
           const expected = document.createElement("div");
           createRoot(document.createElement("div")).render(
@@ -128,6 +135,7 @@ describe("portals during hydration", () => {
           await waitForHostTurns();
           expect(target.innerHTML).toBe(expected.innerHTML);
           expect(target.innerHTML).not.toBe("");
+          innerTarget.replaceChildren();
         }
       },
     );
@@ -217,7 +225,7 @@ describe("portals during hydration", () => {
     });
   }
 
-  it("does not suspend a portal's page while portal content waits", async () => {
+  it("keeps the server HTML while portal content suspends the page", async () => {
     const target = document.createElement("div");
     let resolve!: (value: string) => void;
     const promise = new Promise<string>((done) => (resolve = done));

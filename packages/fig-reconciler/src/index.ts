@@ -888,8 +888,7 @@ interface Fiber<
   // Suspense/ErrorBoundary only: attempt ownership when this boundary began,
   // so capture releases all observations and work from its discarded subtree.
   renderCheckpoint?: RenderCheckpoint;
-  // The server node hydration had reached when this Suspense or ErrorBoundary
-  // began.
+  // The server node hydration had reached when this boundary began.
   hydrationCursor?: HostNode<Instance, TextInstance> | null;
   hiddenPrimaryChild: Fiber<Container, Instance, TextInstance> | null;
 }
@@ -2080,13 +2079,23 @@ export function createRenderer<Container, Instance, TextInstance>(
     // A boundary cannot catch its own render, or catch again in its fallback.
     for (let frame: F | null = node; frame !== null; frame = frame.return) {
       if (frame !== node && frame.boundaryState === null) {
-        if (suspended && frame.tag === SuspenseTag) {
-          rewindHydration(root, frame);
-          return captureSuspenseBoundary(root, frame, error);
-        }
-        if (!suspended && !mismatch && frame.tag === ErrorBoundaryTag) {
-          rewindHydration(root, frame);
-          return captureErrorBoundary(root, frame, error, node);
+        if (
+          suspended
+            ? frame.tag === SuspenseTag
+            : !mismatch && frame.tag === ErrorBoundaryTag
+        ) {
+          if (shouldHydrateFiber(root, frame)) {
+            // The discarded content may have claimed server nodes. The fallback
+            // has to match the server HTML from where the boundary began.
+            root.hydrationParent = nextHydrationParent(frame);
+            root.nextHydratableInstance = frame.hydrationCursor!;
+            // The server marks every Suspense boundary, and this one had no
+            // marker to claim.
+            if (suspended) throwHydrationMismatch(root, frame, "<Suspense>");
+          }
+          return suspended
+            ? captureSuspenseBoundary(root, frame, error)
+            : captureErrorBoundary(root, frame, error, node);
         }
       }
       if (frame === root.hydratingRawText) root.hydratingRawText = null;
@@ -2109,14 +2118,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       root.uncaughtErrorInfo = errorInfoFor(node, error);
     }
     throw error;
-  }
-
-  // The discarded content may have claimed server nodes. Its fallback has to
-  // match the server HTML from where the boundary began.
-  function rewindHydration(root: R, boundary: F): void {
-    if (!isHydrating(root)) return;
-    root.hydrationParent = nextHydrationParent(boundary);
-    root.nextHydratableInstance = boundary.hydrationCursor!;
   }
 
   function completeUnit(root: R, node: F): F | null {
@@ -2532,7 +2533,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     const scope = root.hydrationScope;
     if (scope === null) return;
 
-    if (scope.kind !== "shell" && scope.boundary === node) {
+    if (scope.boundary === node) {
       if (scope.kind === "suspense") {
         const boundary = scope.state.boundary;
         if (
@@ -3239,10 +3240,9 @@ export function createRenderer<Container, Instance, TextInstance>(
     >,
     firstHydratable: HostNode<Instance, TextInstance> | null,
   ): void {
+    resetHydrationCursor(root);
     root.hydrationScope = scope;
     root.hydrationParent = scope.boundary;
-    root.hydratingRawText = null;
-    root.hydratingPortal = null;
     root.nextHydratableInstance = firstHydratable;
   }
 
@@ -6002,13 +6002,11 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     // There is no committed primary on an initial suspension. Keep the partial
     // render only as retry input; committing it hidden would publish an
-    // incomplete host tree. While hydrating, that render may hold server nodes
-    // that now belong to the fallback, so the retry starts over.
+    // incomplete host tree.
     boundary.boundaryState = {
       kind: "fallback",
-      primaryChild: isHydrating(root)
-        ? null
-        : boundary.child?.tag === ActivityTag && boundary.child.type === null
+      primaryChild:
+        boundary.child?.tag === ActivityTag && boundary.child.type === null
           ? boundary.child.child
           : boundary.child,
     };

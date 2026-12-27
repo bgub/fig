@@ -12,6 +12,7 @@ import {
   transition,
   useId,
   useState,
+  useSyncExternalStore,
 } from "@bgub/fig";
 import { renderToHtml } from "@bgub/fig-server";
 import { afterEach, expect, it, vi } from "vitest";
@@ -887,29 +888,108 @@ it.each([true, false])(
   },
 );
 
-it("keeps an Activity that suspended content and its fallback both claimed", async () => {
-  let resolve!: (value: string) => void;
-  const promise = new Promise<string>((done) => (resolve = done));
-  const Slow = () => readPromise(promise);
-  const panel = h(
-    Activity,
-    { key: "panel", mode: "hidden" },
-    h("i", null, "panel"),
-  );
-  const container = serverRoot(
-    "<main><template data-fig-activity><i>panel</i></template></main>",
-  );
+it.each([null, "hidden panel"])(
+  "client-renders a Suspense that suspends without a server marker (fallback: %s)",
+  async (fallback) => {
+    let resolve!: (value: string) => void;
+    const settled = new Promise<string>((done) => (resolve = done));
+    // Creates its promise in a hook, so the retry needs that hook's state.
+    const Slow = (): FigNode => {
+      const [promise] = useState(() => settled.then((value) => value));
+      return readPromise(promise);
+    };
+    const panel = h(
+      Activity,
+      { key: "panel", mode: "hidden" },
+      h("i", null, "panel"),
+    );
+    const container = serverRoot(
+      "<main><template data-fig-activity><i>panel</i></template></main>",
+    );
+    const errors: string[] = [];
+    const app = h(
+      "main",
+      null,
+      h(
+        Suspense,
+        { fallback: fallback === null ? null : panel },
+        panel,
+        h(Slow, { key: "slow" }),
+      ),
+    );
+    roots.push(
+      hydrateRoot(container, app, {
+        onRecoverableError: (error) => errors.push(String(error)),
+      }),
+    );
+    await waitForHostTurns();
+    resolve("ready");
+    await waitForHostTurns();
+
+    expect(errors).toEqual(["Error: Hydration mismatch: expected <Suspense>."]);
+    expect(container.textContent).toBe("panelready");
+  },
+);
+
+it("renders the fallback of an outer boundary when a server boundary throws", async () => {
+  const Broken = ({ server }: { server: boolean }): FigNode => {
+    if (server) return "server";
+    throw new Error("broken");
+  };
+  // Has no server snapshot, so it throws if this still counts as hydrating.
+  const Fallback = () =>
+    h(
+      "i",
+      null,
+      useSyncExternalStore(
+        () => () => {},
+        () => "fallback",
+      ),
+    );
+  const app = (server: boolean) =>
+    h(
+      "main",
+      null,
+      h(
+        ErrorBoundary,
+        { fallback: h(Fallback, null) },
+        h(Suspense, { fallback: "wait" }, h(Broken, { server })),
+      ),
+      h("p", null, "page"),
+    );
+  const container = serverRoot(await renderToHtml(app(true)));
+  const page = container.querySelector("p");
   const onRecoverableError = vi.fn();
-  const app = h(
-    "main",
-    null,
-    h(Suspense, { fallback: panel }, panel, h(Slow, { key: "slow" })),
-  );
-  roots.push(hydrateRoot(container, app, { onRecoverableError }));
-  await waitForHostTurns();
-  resolve("ready");
+  roots.push(hydrateRoot(container, app(false), { onRecoverableError }));
   await waitForHostTurns();
 
   expect(onRecoverableError).not.toHaveBeenCalled();
-  expect(container.textContent).toBe("panelready");
+  expect(container.innerHTML).toBe("<main><i>fallback</i><p>page</p></main>");
+  expect(container.querySelector("p")).toBe(page);
+});
+
+it("keeps the page when a boundary in a hoisted element catches an error", async () => {
+  const Broken = (): FigNode => {
+    throw new Error("broken");
+  };
+  const link = { rel: "stylesheet", href: "data:text/css,hoisted" };
+  const container = serverRoot("<main><p>page</p></main>");
+  const page = container.querySelector("p");
+  const onRecoverableError = vi.fn();
+  roots.push(
+    hydrateRoot(
+      container,
+      h(
+        "main",
+        null,
+        h("link", link, h(ErrorBoundary, { fallback: null }, h(Broken, null))),
+        h("p", null, "page"),
+      ),
+      { onRecoverableError },
+    ),
+  );
+  await waitForHostTurns();
+
+  expect(onRecoverableError).not.toHaveBeenCalled();
+  expect(container.querySelector("p")).toBe(page);
 });
