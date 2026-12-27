@@ -8,7 +8,13 @@ import {
 import { DefaultLane, NoLane, SyncLane } from "./lanes.ts";
 
 function queue(pending: HookUpdate<number>[]): HookQueue<number> {
-  return { pending, offset: 0, dispatch: null, transitionLanes: NoLane };
+  return {
+    pending,
+    offset: 0,
+    dispatch: null,
+    owner: {},
+    transitionLanes: NoLane,
+  };
 }
 
 describe("hook queue read boundaries", () => {

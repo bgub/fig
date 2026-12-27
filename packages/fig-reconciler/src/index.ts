@@ -616,6 +616,14 @@ interface Hook<S = any> {
 // the first write and may reuse the entire previous array on a clean pass.
 const NoHooks: readonly Hook[] = [];
 
+// What hooks record on the fiber that renders them.
+const HookFlags =
+  LiveHookStaticFlag |
+  ExternalStoreFlag |
+  BeforeLayoutEffectFlag |
+  BeforePaintEffectFlag |
+  ReactiveEffectFlag;
+
 interface QueuedHook<S = any> extends Hook<S> {
   kind: QueuedHookKind;
   baseState: S;
@@ -624,6 +632,34 @@ interface QueuedHook<S = any> extends Hook<S> {
   readThrough: number;
   queue: HookQueue<S>;
 }
+
+interface DataRead {
+  resource: DataResource<unknown[], unknown>;
+  args: unknown[];
+  value: unknown;
+}
+
+// What a component read and produced in an attempt that has not committed. The
+// next attempt compares the inputs when it reaches the component, so whatever
+// changes one of them does not have to know that the result exists.
+interface ComponentResult {
+  // The last attempt that used it. Two fibers must not share its hooks.
+  attemptId: number;
+  type: unknown;
+  props: Props;
+  previousHooks: readonly Hook[] | null;
+  hooks: readonly Hook[];
+  contexts: ContextDependency[] | null;
+  data: DataRead[] | null;
+  flags: Flag;
+  effects: Effect[] | null;
+  children: FigNode;
+}
+
+// Keyed by the permanent fiber, or by the props of a component that mounts:
+// a parent that keeps its result passes the same object again. One that renders
+// again makes new objects, and the results of the old ones can be collected.
+type ComponentResults = WeakMap<object, ComponentResult>;
 
 interface EffectInstance extends RunInstance {
   pending: Effect | null;
@@ -670,6 +706,7 @@ interface RunInstance {
 }
 
 interface OptimisticQueue<S> {
+  owner: object;
   dispatch: StateSetter<S>;
   entries: { action: StateUpdate<S>; scope: ActiveTransitionScope }[];
   // Suspense disables dispatch but keeps settlement listeners for retry.
@@ -970,6 +1007,10 @@ interface FiberRoot<Container, Instance, TextInstance>
   changedContextMask: number;
   // This attempt changes the visibility of a subtree, so it visits whole lists.
   fullChildren: boolean;
+  // Results of unfinished attempts by their lanes, and the ones that this
+  // attempt can reuse. It adds to the first.
+  savedResults: Map<Lanes, ComponentResults>;
+  results: ComponentResults[] | null;
   // Updates dispatched during that attempt. Marking their fibers waits for its
   // outcome: the attempt must neither re-render them nor owe their lanes, and a
   // committed reveal changes the lane of updates in a hidden Activity.
@@ -1102,6 +1143,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   let wipHooks: Hook[] | null = null;
   let hookIndex = 0;
   let localIdCounter = 0;
+  let renderingData: DataRead[] | null = null;
 
   function installCommitCoordinator(
     coordinator: ReconcilerCommitCoordinator<Container, Instance>,
@@ -1160,11 +1202,18 @@ export function createRenderer<Container, Instance, TextInstance>(
       const root = renderingRoot!;
       hasDataReads = true;
       record(root.attempt, fiber, DataDependencyFlag);
-      return root.dataStore.readData(
+      const value = root.dataStore.readData(
         resource,
         args,
         dataReads(root.attempt, fiber),
       );
+      if (root.results !== null)
+        (renderingData ??= []).push({
+          resource: resource as DataRead["resource"],
+          args,
+          value,
+        });
+      return value;
     },
     readPromise: readThenable,
   };
@@ -1235,7 +1284,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       { children: null },
       stateNode,
     );
-    node.memoizedState = [createQueuedHook<FigNode>(StateHook, null)];
+    node.memoizedState = [createQueuedHook<FigNode>(StateHook, null, node)];
     return node;
   }
 
@@ -1300,6 +1349,8 @@ export function createRenderer<Container, Instance, TextInstance>(
       attemptId: 0,
       changedContextMask: 0,
       fullChildren: false,
+      savedResults: new Map(),
+      results: null,
       interleaved: [],
       hydrationScope: null,
       hydrationParent: null,
@@ -1513,7 +1564,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     const state = root.current.memoizedState[0] as QueuedHook<FigNode>;
     // Root renders follow the same priority/rebase rules as component state.
     // A high-priority child update must not publish pending transition props.
-    scheduleHookUpdate(root.current, state.queue, () => children, lane);
+    scheduleHookUpdate(state.queue, () => children, lane);
   }
 
   function markRootPending(root: R, lane: Lane): void {
@@ -1527,6 +1578,14 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function markRootCompleted(root: R, remainingLanes: Lanes): void {
     markRootFinished(root, remainingLanes);
+    for (const lanes of root.savedResults.keys()) {
+      if (
+        includesSomeLane(lanes, root.renderLanes) ||
+        (lanes & ~remainingLanes) !== NoLanes
+      )
+        root.savedResults.delete(lanes);
+    }
+    root.results = null;
     // Release hidden Suspense primary updates once their batch commits, and
     // hidden Activity markers once their batch commits (keeping interleaved
     // markers that arrived during this render for the next batch).
@@ -1754,21 +1813,25 @@ export function createRenderer<Container, Instance, TextInstance>(
     root.hydrationInitialElement = NoHydrationInitialElement;
   }
 
+  function interruptCapture(root: R): void {
+    // Keep commit-phase updates queued until restoration releases ownership.
+    commitDepth += 1;
+    try {
+      root.pendingCapture!();
+      if (root.pendingCapture !== null)
+        throw new Error(
+          "A commit coordinator must release capture synchronously when interrupted.",
+        );
+    } finally {
+      commitDepth -= 1;
+    }
+  }
+
   function performRootWork(root: R, mode: WorkMode): void {
     const interruptedCapture = root.pendingCapture !== null;
-    if (root.pendingCapture) {
+    if (interruptedCapture) {
       if (mode !== "forced") return;
-      // Keep commit-phase updates queued until restoration releases ownership.
-      commitDepth += 1;
-      try {
-        root.pendingCapture();
-        if (root.pendingCapture !== null)
-          throw new Error(
-            "A commit coordinator must release capture synchronously when interrupted.",
-          );
-      } finally {
-        commitDepth -= 1;
-      }
+      interruptCapture(root);
     }
     // flushSync may finish work that already yielded. Finishing synchronously
     // does not undo an external-store mutation between its earlier chunks.
@@ -1830,6 +1893,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     if (root.wip === null) {
       root.renderLanes = nextLanes;
       root.attemptId += 1;
+      root.results = resultsFor(root, nextLanes);
       root.changedContextMask = 0;
       root.fullChildren =
         commitCoordinator?.viewTransitions === true &&
@@ -1957,6 +2021,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   function resetRootWork(root: R): Lanes {
     root.wip = null;
     root.finishedWork = null;
+    root.results = null;
     root.renderLanes = NoLanes;
     root.coalescedReadyLanes = NoLanes;
     root.flags &= ~RootDeferredAttemptFlag;
@@ -2299,6 +2364,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         !includesSomeLane(root.renderLanes, OffscreenLane)
       ) {
         root.renderLanes |= OffscreenLane;
+        root.results = null;
       }
       // Deferred effects and parked hook updates (including committed hidden
       // Suspense primaries) can live below otherwise unchanged wrapper
@@ -2678,16 +2744,16 @@ export function createRenderer<Container, Instance, TextInstance>(
     // Hot reload: run the latest version of this component's family and flag
     // whether this committed fiber swapped implementations so memos/effects
     // invalidate once. In production the whole block strips out.
-    if (__DEV__) {
-      if (hasRefreshHandler()) {
-        const latestType = resolveLatestType(node.type) as F["type"];
-        node.type = latestType;
-        renderingRefreshedFiber =
-          node.alternate !== null && latestType !== node.alternate.type;
-      } else {
-        renderingRefreshedFiber = false;
-      }
+    if (__DEV__ && hasRefreshHandler())
+      node.type = resolveLatestType(node.type) as F["type"];
+    const result = reuseResult(node, root);
+    if (result !== null) {
+      reconcileCurrentChildren(node, result.children, root);
+      return;
     }
+    if (__DEV__)
+      renderingRefreshedFiber =
+        node.alternate !== null && node.type !== node.alternate.type;
     prepareHookRender(node, root);
 
     const previousDispatcher = setCurrentDispatcher(dispatcher);
@@ -2721,6 +2787,9 @@ export function createRenderer<Container, Instance, TextInstance>(
       if (hookIndex < currentHooks.length) {
         throw hookOrderError("fewer");
       }
+      node.memoizedState = wipHooks ?? (hookIndex > 0 ? currentHooks : NoHooks);
+      if (root.results !== null)
+        saveResult(root.results[0], node, root, rendered);
       reconcileCurrentChildren(node, rendered, root);
     } finally {
       if (__DEV__) renderingRefreshedFiber = false;
@@ -2733,7 +2802,155 @@ export function createRenderer<Container, Instance, TextInstance>(
       wipHooks = null;
       hookIndex = 0;
       localIdCounter = 0;
+      renderingData = null;
     }
+  }
+
+  // Urgent renders do not yield, so they keep no results. Offscreen renders keep
+  // none because what a hidden component reads depends on the pending batches of
+  // visible lanes. An attempt for more transitions than an earlier one can use
+  // its results as well: a component with work in the others has none.
+  function resultsFor(root: R, lanes: Lanes): ComponentResults[] | null {
+    if (
+      isSyncLane(getHighestPriorityLane(lanes)) ||
+      includesSomeLane(lanes, OffscreenLane)
+    )
+      return null;
+    const { savedResults } = root;
+    let own = savedResults.get(lanes);
+    if (own === undefined) savedResults.set(lanes, (own = new WeakMap()));
+    const results = [own];
+    if (savedResults.size > 1 && includesOnlyTransitions(lanes)) {
+      for (const [savedLanes, saved] of savedResults) {
+        if (saved !== own && (savedLanes & ~lanes) === NoLanes)
+          results.push(saved);
+      }
+    }
+    return results;
+  }
+
+  function saveResult(
+    results: ComponentResults,
+    node: F,
+    root: R,
+    children: FigNode,
+  ): void {
+    const { alternate } = node;
+    if (
+      // It skipped updates or scheduled more work.
+      node.lanes !== NoLanes ||
+      // Server snapshots and ids belong to hydration.
+      root.hydrationScope !== null ||
+      // Hiding drops optimistic updates without a trace.
+      node.memoizedState.some(hasOptimisticUpdate)
+    )
+      return;
+    results.set(alternate ?? node.props, {
+      attemptId: root.attemptId,
+      type: node.type,
+      props: node.props,
+      previousHooks: alternate && alternate.memoizedState,
+      hooks: node.memoizedState,
+      contexts: node.contextDependencies,
+      data: renderingData,
+      flags: node.flags & HookFlags,
+      effects: node.effects,
+      children,
+    });
+  }
+
+  // Gives the fiber the result of an earlier attempt if nothing it read has
+  // changed. A hook with a new input needs a check here or in hookChanged.
+  function reuseResult(node: F, root: R): ComponentResult | null {
+    if (root.results === null || root.hydrationScope !== null) return null;
+    const { alternate } = node;
+    const key = alternate ?? node.props;
+    let result: ComponentResult | undefined;
+    for (const results of root.results)
+      if ((result = results.get(key)) !== undefined) break;
+    if (
+      result === undefined ||
+      result.attemptId === root.attemptId ||
+      result.type !== node.type ||
+      result.props !== node.props ||
+      result.previousHooks !== (alternate && alternate.memoizedState) ||
+      result.contexts?.some(
+        ({ context, memoizedValue }) =>
+          !Object.is(currentContextValue(root, context), memoizedValue),
+      ) ||
+      result.hooks.some((hook) => hookChanged(hook, result!.effects)) ||
+      (result.data !== null && !readSameData(node, root, result.data))
+    )
+      return null;
+
+    result.attemptId = root.attemptId;
+    node.memoizedState = result.hooks;
+    node.contextDependencies = result.contexts;
+    node.effects = result.effects;
+    if (hasDataReads) record(root.attempt, node, DataDependencyFlag);
+    if (result.flags !== NoFlags) record(root.attempt, node, result.flags);
+    for (const [index, hook] of result.hooks.entries()) {
+      if (hook.kind === ExternalStoreHook)
+        observeStore(root.attempt, node, hook.memoizedState);
+      if (alternate === null) {
+        // The fiber that first rendered this component never mounted.
+        const { queue } = hook as Partial<QueuedHook | OptimisticHookNode>;
+        if (queue !== undefined) queue.owner = node;
+      } else if (isQueuedHook(hook)) {
+        // It has none if it suspended before it ever committed.
+        const previous = alternate.memoizedState[index] as
+          | QueuedHook
+          | undefined;
+        if (previous !== undefined && previous !== hook)
+          recordQueuedHook(root.attempt, hook, previous);
+      }
+    }
+    if (alternate === null)
+      for (const effect of result.effects ?? [])
+        effect.owner = node as Fiber<unknown, unknown, unknown>;
+    return result;
+  }
+
+  function hasOptimisticUpdate(hook: Hook): boolean {
+    return (
+      hook.kind === OptimisticHook &&
+      (hook as OptimisticHookNode).queue.entries.length !== 0
+    );
+  }
+
+  function hookChanged(hook: Hook, effects: Effect[] | null): boolean {
+    if (isQueuedHook(hook)) {
+      const { offset, pending } = hook.queue;
+      return hook.readThrough !== offset + (pending?.length ?? 0);
+    }
+    if (hook.kind === ExternalStoreHook)
+      return snapshotChanged(hook.memoizedState);
+    if (hasOptimisticUpdate(hook)) return true;
+    if (!isEffectHook(hook.kind)) return false;
+    // Hiding stops the effects that this render left running.
+    const effect: Effect = hook.memoizedState;
+    return (
+      effect.instance.controller?.signal.aborted !== false &&
+      !effects?.includes(effect)
+    );
+  }
+
+  // Reads through the store again, which also holds and revalidates entries.
+  function readSameData(node: F, root: R, data: DataRead[]): boolean {
+    const checkpoint = renderCheckpoint(root.attempt);
+    const reads = dataReads(root.attempt, node);
+    try {
+      const same = root.dataStore.run(() =>
+        data.every(({ resource, args, value }) =>
+          Object.is(root.dataStore.readData(resource, args, reads), value),
+        ),
+      );
+      if (same) return true;
+    } catch {
+      // The component reads it again and throws the same error.
+    }
+    rollback(root.attempt, checkpoint);
+    return false;
   }
 
   function prepareHookRender(node: F, root: R): void {
@@ -2743,6 +2960,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     wipHooks = null;
     hookIndex = 0;
     localIdCounter = 0;
+    renderingData = null;
     node.memoizedState = NoHooks;
     node.contextDependencies = null;
     node.flags &= ~LiveHookStaticFlag;
@@ -3004,19 +3222,19 @@ export function createRenderer<Container, Instance, TextInstance>(
   ): [S, StateSetter<S>] {
     const hook = updateQueuedHook(StateHook, initialState);
     const queue = hook.queue;
-    queue.dispatch ??= createStateSetter(permanentOf(renderingFiber!), queue);
+    queue.dispatch ??= createStateSetter(queue);
     return [hook.memoizedState, queue.dispatch];
   }
 
-  // Only mount captures a fiber and queue. Updates reuse this closure.
-  function createStateSetter<S>(fiber: F, queue: HookQueue<S>): StateSetter<S> {
+  // Only mount captures a queue. Updates reuse this closure.
+  function createStateSetter<S>(queue: HookQueue<S>): StateSetter<S> {
     return (action) => {
       if (renderingFiber !== null) {
         throw new Error(
           "State updates are not allowed while rendering a component.",
         );
       }
-      scheduleHookUpdate(fiber, queue, action, requestUpdateLane());
+      scheduleHookUpdate(queue, action, requestUpdateLane());
     };
   }
 
@@ -3067,6 +3285,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function createOptimisticQueue<S>(fiber: F): OptimisticQueue<S> {
     const queue: OptimisticQueue<S> = {
+      owner: fiber,
       entries: [],
       live: false,
       listeners: null,
@@ -3096,12 +3315,13 @@ export function createRenderer<Container, Instance, TextInstance>(
             const lane = scope.cancelled ? DefaultLane : scope.lane;
             // A retained Suspense primary must retry on the settling lane
             // even when the optimistic value's promise never resolves.
-            scheduleFiber(fiber, lane);
+            scheduleFiber(queue.owner as F, lane);
           };
           listeners.set(scope, onAbort);
           scope.signal.addEventListener("abort", onAbort, { once: true });
         }
-        scheduleFiber(fiber, hiddenSubtreeLane(fiber, SyncLane));
+        const owner = queue.owner as F;
+        scheduleFiber(owner, hiddenSubtreeLane(owner, SyncLane));
       },
     };
     return queue;
@@ -3115,7 +3335,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       createActionState(action, initialState),
     ) as ActionHook<S, Args>;
     const queue = hook.queue;
-    const fiber = permanentOf(renderingFiber!);
     record(renderingRoot!.attempt, renderingFiber!, LiveHookStaticFlag);
     const instance = hook.memoizedState.instance;
     // Callback identity belongs to the candidate, outside replayable queue
@@ -3136,12 +3355,10 @@ export function createRenderer<Container, Instance, TextInstance>(
         // — value or rejection — never touches state, error, or pending.
         runLatest(
           instance,
-          fiber,
           queue,
           (signal) => instance.action(instance.value, ...args, signal),
           (lane, value, failed) => {
             scheduleHookUpdate(
-              fiber,
               queue,
               (state) => ({
                 ...state,
@@ -3236,7 +3453,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       pending: 0,
       start: null,
     }));
-    const fiber = permanentOf(renderingFiber!);
     record(renderingRoot!.attempt, renderingFiber!, LiveHookStaticFlag);
     const queue = hook.queue;
 
@@ -3258,7 +3474,6 @@ export function createRenderer<Container, Instance, TextInstance>(
         // cancelled run has nothing to commit atomically with.
         runLatest(
           instance,
-          fiber,
           queue,
           (signal, update) =>
             callback(signal, (run) => {
@@ -3267,7 +3482,7 @@ export function createRenderer<Container, Instance, TextInstance>(
               if (instance.live) update(run);
             }),
           (lane, value, failed, asynchronous) => {
-            schedulePendingDelta(fiber, queue, -1, lane);
+            schedulePendingDelta(queue, -1, lane);
             if (failed) {
               if (!asynchronous) throw value;
               queueMicrotask(() => {
@@ -3285,13 +3500,11 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function schedulePendingDelta<S extends PendingRunState>(
-    fiber: F,
     queue: HookQueue<S>,
     delta: 1 | -1,
     lane: Lane,
   ): void {
     scheduleHookUpdate(
-      fiber,
       queue,
       (state) => ({ ...state, pending: Math.max(0, state.pending + delta) }),
       lane,
@@ -3303,7 +3516,6 @@ export function createRenderer<Container, Instance, TextInstance>(
   // scope, one owning controller, and settlements from only the latest run.
   function runLatest<S extends PendingRunState, T>(
     instance: RunInstance,
-    fiber: F,
     queue: HookQueue<S>,
     run: TransitionCallback<T | PromiseLike<T>>,
     settled: (
@@ -3317,7 +3529,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     const lane = claimNextTransitionLane();
     const controller = new AbortController();
     const scope = createTransitionScope(lane, controller);
-    const store = rootOfOrNull(fiber)?.dataStore;
+    const store = rootOfOrNull(queue.owner as F)?.dataStore;
     const live = instance.live && store !== undefined;
     if (live) {
       const previous = instance.controller;
@@ -3326,9 +3538,8 @@ export function createRenderer<Container, Instance, TextInstance>(
       if (instance.scope !== null) instance.scope.cancelled = true;
       instance.scope = scope;
       instance.controller = controller;
-      if (previous !== null)
-        schedulePendingDelta(fiber, queue, -1, DefaultLane);
-      schedulePendingDelta(fiber, queue, 1, SyncLane);
+      if (previous !== null) schedulePendingDelta(queue, -1, DefaultLane);
+      schedulePendingDelta(queue, 1, SyncLane);
       previous?.abort();
     } else controller.abort();
 
@@ -3378,7 +3589,11 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
     const hook =
       oldHook === null
-        ? createQueuedHook(kind, resolveInitialState(initialState))
+        ? createQueuedHook(
+            kind,
+            resolveInitialState(initialState),
+            permanentOf(renderingFiber!),
+          )
         : { ...oldHook };
     writeHook(hook);
     if (oldHook !== null)
@@ -3588,12 +3803,12 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function scheduleHookUpdate<S>(
-    fiber: F,
     queue: HookQueue<S>,
     action: StateUpdate<S>,
     lane: Lane,
   ): void {
     checkUpdatePhase();
+    const fiber = queue.owner as F;
     const requestedLane = lane;
     const hidden = hiddenAncestor(fiber);
     if (hidden !== null && hidden.type !== null) lane = OffscreenLane;
@@ -6293,6 +6508,17 @@ export function createRenderer<Container, Instance, TextInstance>(
         }
         try {
           flushSync(() => {
+            // A tree that has not committed may have used old versions.
+            if (root.pendingCapture !== null && commitDepth === 0)
+              interruptCapture(root);
+            if (
+              root.wip !== null ||
+              (root.flags & RootParkedCommitFlag) !== 0
+            ) {
+              root.flags &= ~RootParkedCommitFlag;
+              resetRootWork(root);
+              scheduleOrBatchRoot(root);
+            }
             if (crashedRoots!.has(root) && root.element !== null) {
               crashedRoots!.delete(root);
               updateRoot(root, root.element);
@@ -7306,7 +7532,6 @@ export function createRenderer<Container, Instance, TextInstance>(
         (hook.kind === TransitionHook || hook.kind === ActionStateHook)
       ) {
         schedulePendingDelta(
-          owner,
           (hook as QueuedHook<PendingRunState>).queue,
           -1,
           OffscreenLane,
@@ -7361,7 +7586,19 @@ function createHook<S>(kind: HookKind, state: S): Hook<S> {
   return { kind, memoizedState: state };
 }
 
-function createQueuedHook<S>(kind: QueuedHookKind, state: S): QueuedHook<S> {
+function isQueuedHook(hook: Hook): hook is QueuedHook {
+  return (
+    hook.kind === StateHook ||
+    hook.kind === TransitionHook ||
+    hook.kind === ActionStateHook
+  );
+}
+
+function createQueuedHook<S>(
+  kind: QueuedHookKind,
+  state: S,
+  owner: object,
+): QueuedHook<S> {
   return {
     kind,
     memoizedState: state,
@@ -7372,6 +7609,7 @@ function createQueuedHook<S>(kind: QueuedHookKind, state: S): QueuedHook<S> {
       pending: null,
       offset: 0,
       dispatch: null,
+      owner,
       transitionLanes: NoLanes,
     },
   };

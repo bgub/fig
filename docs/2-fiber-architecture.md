@@ -50,7 +50,7 @@ Each render selects a set of lanes led by the highest-priority pending work. Tra
 
 ## Interrupts
 
-What happens when you're in the middle of rendering a tree and receive a higher-priority update? Fig discards the current work tree and starts working on the higher-priority state update. This ensures things stay fast.
+What happens when you're in the middle of rendering a tree and receive a higher-priority update? Fig discards the current work tree and starts working on the higher-priority state update. This ensures things stay fast. Afterwards Fig renders the interrupted update from the start, but components that already finished don't run again unless something they read has changed.
 
 Interruption explains how a higher-priority update can jump ahead, but it creates an ordering problem: a render may skip an earlier, lower-priority update while applying a later one. We keep track of `baseState` and `baseQueue` so the skipped update can be replayed later without changing the order in which the updates were dispatched.
 
