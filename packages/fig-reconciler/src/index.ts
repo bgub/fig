@@ -2620,8 +2620,8 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   // The message and the recoverable-error fields derive from two facts: what
   // was expected (`<div>`/"text"; undefined means an unexpected extra node)
-  // and whether the hydration cursor was empty — the expected-node throw
-  // sites all test root.nextHydratableInstance directly.
+  // and whether the hydration cursor was empty: at null, or at the end marker of
+  // the Suspense boundary that is hydrating.
   function throwHydrationMismatch(
     root: R,
     node: F,
@@ -2629,7 +2629,11 @@ export function createRenderer<Container, Instance, TextInstance>(
     where = "",
     boundaryId?: string,
   ): never {
-    const nothing = root.nextHydratableInstance === null;
+    const next = root.nextHydratableInstance;
+    const scope = root.hydrationScope;
+    const nothing =
+      next === null ||
+      (scope?.kind === "suspense" && next === scope.state.boundary.end);
     const message =
       expected === undefined
         ? `found an extra DOM node${where}`
@@ -3140,11 +3144,11 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     if (!boundary.forceClientRender) {
       if (boundary.status === "completed") {
-        const first = hydrationHost.getNextHydratableSibling(boundary.start);
+        // An empty boundary starts at its end marker, where every other one stops.
         enterHydrationScope(
           root,
           { kind: "suspense", boundary: node, state },
-          first === boundary.end ? null : first,
+          hydrationHost.getNextHydratableSibling(boundary.start),
         );
       } else if (boundary.status === "pending") {
         node.boundaryState = state;
