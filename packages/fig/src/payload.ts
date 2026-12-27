@@ -44,7 +44,7 @@ import {
 } from "./payload-format.ts";
 import {
   assetResourceDestination,
-  assets as attachAssets,
+  deliveredAssets,
   type FigAssetResource,
   isFigAssetResource,
 } from "./resource.ts";
@@ -106,8 +106,8 @@ export interface PayloadDecodeOptions {
   retainAssets?: boolean;
   /**
    * Resolves client-reference rows to components. A plain function keeps
-   * identity per decode: gated and asynchronously resolved references decode
-   * to per-decode wrappers and remount on re-decode. A stateful resolver
+   * identity for components it returns directly: asynchronously resolved
+   * references decode to per-decode wrappers and remount on re-decode. A stateful resolver
    * (created by `createPayloadClientReferenceResolver`) keeps every
    * resolvable reference's identity stable across the decodes sharing it.
    */
@@ -214,7 +214,7 @@ export function decodePayloadStream(
         const delivery = takeDelivery(row.id);
         let decoded = decodeModel(row.value);
         if (delivery?.assets.length)
-          decoded = attachAssets(delivery.assets, decoded as FigNode);
+          decoded = deliveredAssets(delivery.assets, decoded as FigNode);
         chunk.arrived = true;
         if (!delivery?.gates.length) {
           settleChunk(chunk, "fulfilled", decoded);
@@ -247,7 +247,7 @@ export function decodePayloadStream(
         const component = resolveClientComponent(
           options.resolveClientReference,
           reference,
-          delivery !== null,
+          assets.length > 0,
         );
         chunk.arrived = true;
         chunk.client = { delivery };

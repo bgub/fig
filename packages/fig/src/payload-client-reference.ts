@@ -5,7 +5,7 @@ import {
   type Props,
 } from "./element.ts";
 import { readPromise } from "./hooks.ts";
-import { assets as attachAssets, type FigAssetResource } from "./resource.ts";
+import { deliveredAssets, type FigAssetResource } from "./resource.ts";
 import { isThenable, trackThenable } from "./thenables.ts";
 
 /** Describes payload client reference. */
@@ -70,7 +70,7 @@ export const elementDelivery = new WeakMap<Props, ElementDelivery>();
 export function resolveClientComponent(
   resolve: ResolveClientReference | undefined,
   reference: PayloadClientReference,
-  hasDelivery: boolean,
+  hasAssets: boolean,
 ): ElementType<any> {
   const entries = resolve && resolverEntries.get(resolve);
   const existing = entries?.get(reference.id);
@@ -93,15 +93,22 @@ export function resolveClientComponent(
   }
 
   // A direct synchronous component needs no wrapper when identity does not
-  // need resolver ownership and this decode has no delivery state.
-  if (entries === undefined && !isThenable(resolved) && !hasDelivery) {
-    return resolved as ElementType<any>;
-  }
+  // need resolver ownership and the reference has no assets. Whether this decode
+  // gates or retains them must not matter: useId would differ between decodes.
+  const direct = entries === undefined && !isThenable(resolved);
+  if (direct && !hasAssets) return resolved as ElementType<any>;
 
-  const component = clientReferenceWrapper(resolved, reference.id);
+  const owner = direct && typeof resolved === "function" ? resolved : undefined;
+  const component =
+    (owner && componentWrappers.get(owner)) ??
+    clientReferenceWrapper(resolved, reference.id);
+  if (owner !== undefined) componentWrappers.set(owner, component);
   entries?.set(reference.id, component);
   return component;
 }
+
+// Keeps the identity of a wrapped component stable across decodes.
+const componentWrappers = new WeakMap<object, ElementType<any>>();
 
 function clientReferenceWrapper(
   resolved: ElementType<any> | PromiseLike<ElementType<any>>,
@@ -136,7 +143,7 @@ function clientReferenceWrapper(
       props,
     });
     return delivery?.assets.length
-      ? attachAssets(delivery.assets, content)
+      ? deliveredAssets(delivery.assets, content)
       : content;
   };
 }

@@ -195,7 +195,7 @@ Important options are:
 - `signal` cancels ingestion. Late rows are ignored and unresolved holes receive an internal cancellation reason.
 - `hydrate(entries)` receives data rows. The caller should guard it with the owning data-resource generation.
 - `prepareAssets(assets)` prepares delivery assets as soon as they arrive. Its promise gates only the content that declared those assets; fulfillment or rejection both release the gate.
-- `retainAssets` keeps delivery descriptors attached to decoded owners. Server document decoding uses this; browsers usually retain only metadata.
+- `retainAssets` keeps delivery descriptors attached to decoded owners. Server document decoding uses this; browsers usually retain only metadata. An element that exists only to hold delivery assets is not part of the canonical id path, so `useId` returns the same ids with and without this option.
 - `resolveClientReference` resolves client components.
 - `onHoleError` observes non-cancellation hole failures.
 - `onStreamDone` runs exactly once with `"complete"`, `"failed"`, or `"aborted"`.
@@ -216,7 +216,7 @@ A Payload component is a client-visible delivery and cache boundary, not a serve
 
 ## Reference Identity And Asset Gates
 
-A synchronously resolved, ungated reference decodes to the component itself, preserving type identity across refreshes. Async or gated references need wrappers.
+A synchronously resolved reference without assets decodes to the component itself, preserving type identity across refreshes. One with assets decodes to a wrapper that belongs to the component, so its identity is stable too, whether or not a decode gates the assets. An asynchronously resolved reference gets a wrapper per decode.
 
 `createPayloadClientReferenceResolver(resolve)` owns one stable wrapper per reference id across every decode that shares the resolver. This lets component state survive repeated Payload refreshes even when resolution or assets are asynchronous.
 

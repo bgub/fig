@@ -847,10 +847,9 @@ describe("decodePayloadStream", () => {
 
   it("keeps gated references identity-stable across decodes sharing a stateful resolver", async () => {
     // The initial-document shape: the row carries the reference's stylesheet
-    // and prepareAssets returns a gate. With a plain function the decoder
-    // mints a fresh gate wrapper per decode, so a stable resolve callback
-    // alone cannot keep the island's identity — the stateful resolver is
-    // the contract for that.
+    // and prepareAssets returns a gate. With a plain function the wrapper
+    // belongs to the component, so only a promise for one, which gets a fresh
+    // wrapper per decode, needs the stateful resolver to keep its identity.
     const Widget = (props: { label: string }) =>
       createElement("em", null, props.label);
     const rows: PayloadRow[] = [
@@ -872,7 +871,19 @@ describe("decodePayloadStream", () => {
 
     const bare = (await decodeRows(rows, options)) as FigElement;
     const bareAgain = (await decodeRows(rows, options)) as FigElement;
-    expect(bareAgain.type).not.toBe(bare.type);
+    expect(bareAgain.type).toBe(bare.type);
+    const ungated = (await decodeRows(rows, {
+      resolveClientReference: () => Widget,
+    })) as FigElement;
+    expect(ungated.type).toBe(bare.type);
+
+    const lazy = {
+      ...options,
+      resolveClientReference: () => Promise.resolve(Widget),
+    };
+    const lazyOnce = (await decodeRows(rows, lazy)) as FigElement;
+    const lazyAgain = (await decodeRows(rows, lazy)) as FigElement;
+    expect(lazyAgain.type).not.toBe(lazyOnce.type);
 
     const resolver = createPayloadClientReferenceResolver(() => Widget);
     const cached = { ...options, resolveClientReference: resolver };

@@ -38,6 +38,7 @@ import {
   dataResourceKeysForError,
   type FigDataStore,
   type FigDataReads,
+  isDeliveryOnlyAssets,
   isPortal,
   isThenable,
   type StableEventCallerArgs,
@@ -3916,7 +3917,12 @@ export function createRenderer<Container, Instance, TextInstance>(
       // Suspense inserts a private Activity fiber around its primary tree.
       // The server has no corresponding element, so it is transparent to the
       // canonical id path just like React's implementation-only indirections.
-      if (node.tag !== ActivityTag || node.type !== null) {
+      // An element for the delivery assets of a payload may exist on one side only.
+      if (
+        node.tag === ActivityTag
+          ? node.type !== null
+          : node.tag !== AssetsTag || !isDeliveryOnlyAssets(node.props)
+      ) {
         parts.push(node.index.toString(32));
       }
     }
