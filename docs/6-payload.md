@@ -58,7 +58,7 @@ Payload currently uses newline-delimited JSON rows, identified by `text/x-fig-pa
 
 {"tag":"data","value":[{"key":["user","42"],"value":["$o",1,{"name":"Ada Lovelace"}]}]}
 
-{"id":0,"tag":"model","value":["$","main",null,{"children":[
+{"id":0,"tag":"model","node":true,"value":["$","main",null,{"children":[
   ["$","h1",null,{"children":"Ada Lovelace"}],
   ["$",["$c",1],null,{"userId":"42"}]
 ]}]}
@@ -68,7 +68,7 @@ Reading them in order:
 
 - The `client` row declares the reference. `LikeButton` never rendered on the server; it exists on the wire only as this row.
 - The `data` row carries the fulfilled `["user","42"]` entry for the client store. The `$o` tuple assigns its value a graph id so other entries can refer to the same object.
-- The `model` row contains the tree. Id 0 is the root. Each element carries its type, key, and props. The `LikeButton` element uses `["$c",1]` as its type to point to client row 1.
+- The `model` row contains the tree. Id 0 is the root, and `node` marks rendered content rather than data. Each element carries its type, key, and props. The `LikeButton` element uses `["$c",1]` as its type to point to client row 1.
 
 The full row vocabulary:
 
