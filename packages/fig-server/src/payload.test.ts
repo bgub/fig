@@ -48,6 +48,7 @@ import { renderToPayloadStream } from "./payload.ts";
 import { createStaticDispatcher, deferred } from "./shared.ts";
 import {
   controlledTextStream,
+  payloadContent,
   readStream,
   streamFromString,
 } from "./test-utils.ts";
@@ -111,11 +112,15 @@ async function renderToPayloadRows(
   return parseTestPayloadRows(await renderToPayloadText(node, options));
 }
 
+// Drops the `node` mark, which has its own test.
 function parseTestPayloadRows(input: string): TestPayloadRow[] {
   return input
     .split("\n")
     .filter((line) => line.length > 0)
-    .map((line) => JSON.parse(line) as TestPayloadRow);
+    .map((line) => {
+      const { node: _node, ...row } = JSON.parse(line);
+      return row as TestPayloadRow;
+    });
 }
 
 // Hand-authored (or pre-rendered) rows go back through the real codec and a
@@ -263,9 +268,11 @@ describe("payload rendering", () => {
       alias: child,
     });
     const { stream } = renderToPayloadStream(node);
-    const { props } = (await decodePayloadStream(stream, {
-      resolveClientReference: () => "fig-viewer",
-    })) as FigElement;
+    const { props } = payloadContent(
+      await decodePayloadStream(stream, {
+        resolveClientReference: () => "fig-viewer",
+      }),
+    ) as FigElement;
     expect(props.$fig).toBe("element");
     expect(Object.getPrototypeOf(props)).toBe(Object.prototype);
     expect(Object.getOwnPropertyDescriptor(props, "__proto__")?.value).toBe(
@@ -284,7 +291,7 @@ describe("payload rendering", () => {
 
   it("preserves special numbers in tree positions", async () => {
     const { stream } = renderToPayloadStream([NaN, Infinity, -Infinity, -0]);
-    expect(await decodePayloadStream(stream)).toEqual([
+    expect(payloadContent(await decodePayloadStream(stream))).toEqual([
       NaN,
       Infinity,
       -Infinity,
@@ -948,6 +955,152 @@ describe("payload rendering", () => {
     ]);
   });
 
+  it("marks the rows that hold rendered content", async () => {
+    const Viewer = clientReference<{
+      data: Promise<unknown>;
+      element: Promise<unknown>;
+    }>({ id: "V" });
+    const Late = async () => "late";
+    const text = await renderToPayloadText([
+      createElement(Viewer, {
+        data: Promise.resolve("data"),
+        element: Promise.resolve(createElement("i", null)),
+        key: "v",
+      }),
+      createElement(Late as never, { key: "late" }),
+    ]);
+    const marks = text
+      .split("\n")
+      .filter((line) => line.includes('"tag":"model"'))
+      .map((line) => JSON.parse(line) as { node?: true; value: unknown })
+      .map(({ node, value }) => [JSON.stringify(value), node]);
+    expect(marks).toHaveLength(4);
+    expect(marks).toContainEqual(['"late"', true]);
+    expect(marks).toContainEqual([expect.stringContaining('"i"'), true]);
+    expect(marks).toContainEqual(['"data"', undefined]);
+  });
+
+  it.each([false, true])(
+    "keeps promised data as it is around styled elements (retain: %s)",
+    async (retainAssets) => {
+      const Viewer = clientReference<{ data: Promise<unknown> }>({ id: "V" });
+      const css = stylesheet("/icon.css");
+      const Icon = () => assets([css, title("Icon")], createElement("i", null));
+      const decode = async (data: unknown): Promise<any> => {
+        const { stream } = renderToPayloadStream(
+          createElement(Viewer, { data: Promise.resolve(data) }),
+        );
+        const root = payloadContent(
+          await decodePayloadStream(stream, {
+            resolveClientReference: () => "fig-viewer",
+            retainAssets,
+          }),
+        ) as FigElement;
+        return root.props.data;
+      };
+      const expected = retainAssets
+        ? [
+            { href: "/icon.css", kind: "stylesheet" },
+            { kind: "title", value: "Icon" },
+          ]
+        : [{ kind: "title", value: "Icon" }];
+
+      const user = await decode({
+        icon: createElement(Icon, { key: "icon" }),
+        // An automatic preload does not change the element.
+        image: createElement("img", { fetchpriority: "high", src: "/a.png" }),
+        name: "Ada",
+      });
+      expect(user.name).toBe("Ada");
+      expect(user.image.type).toBe("img");
+      expect(user.icon.key).toBe("icon");
+      expect(user.icon.props.assets).toEqual(expected);
+      expect(payloadContent(user.icon).type).toBe("i");
+
+      const list = await decode([
+        createElement(Icon, { key: "a" }),
+        new Map([["b", createElement(Icon, null)]]),
+      ]);
+      expect(Array.isArray(list)).toBe(true);
+      expect(list[0].props.assets).toEqual(expected);
+      // The first one delivered the stylesheet, but the shape is the same.
+      expect(list[1].get("b").props.assets).toEqual(expected);
+    },
+  );
+
+  it("keeps the identity of a styled element shared in promised data", async () => {
+    const Viewer = clientReference<{
+      data: Promise<unknown>;
+      other: Promise<unknown>;
+    }>({ id: "V" });
+    const shared = createElement(
+      "div",
+      { key: "shared" },
+      assets(title("Shared"), "hello"),
+    );
+    const { stream } = renderToPayloadStream(
+      createElement(Viewer, {
+        data: Promise.resolve({
+          first: shared,
+          map: new Map([[shared, "hit"]]),
+          second: shared,
+          set: new Set([shared]),
+        }),
+        other: Promise.resolve({ shared }),
+      }),
+    );
+    const { props } = payloadContent(
+      await decodePayloadStream(stream, {
+        resolveClientReference: () => "fig-viewer",
+      }),
+    ) as FigElement;
+    const data = await props.data;
+    expect(data.first.props.assets).toEqual([
+      { kind: "title", value: "Shared" },
+    ]);
+    expect(data.first.key).toBe("shared");
+    expect(payloadContent(data.first)).toMatchObject({
+      props: { children: "hello" },
+      type: "div",
+    });
+    expect(data.second).toBe(data.first);
+    expect(data.map.get(data.first)).toBe("hit");
+    expect(data.set.has(data.first)).toBe(true);
+    expect((await props.other).shared).toBe(data.first);
+  });
+
+  it("sends the assets of a styled element in promised data once", async () => {
+    const Viewer = clientReference<{ data: Promise<unknown> }>({ id: "V" });
+    const css = stylesheet("/button.css");
+    const Button = () =>
+      assets([css, font("/brand.woff2", "font/woff2"), title("Page")], "ok");
+    const rows = await renderToPayloadRows(
+      createElement(Viewer, {
+        data: Promise.resolve({
+          panel: createElement(
+            "div",
+            null,
+            createElement(Button, null),
+            createElement(Button, null),
+          ),
+        }),
+      }),
+    );
+    const delivered = rows.filter((row) => row.tag === "assets");
+    // Metadata is of no use to a row that cannot publish it.
+    expect(delivered).toMatchObject([
+      { value: [{ href: "/button.css" }, { href: "/brand.woff2" }] },
+    ]);
+    const data = rows.find((row) => row.tag === "model" && row.id === 2);
+    const [, type, , props] = (data as any).value[2].panel;
+    expect(type).toEqual(["$assets"]);
+    const hrefs = props.assets.map((asset: any) => asset.href ?? asset.kind);
+    expect(hrefs.filter((href: string) => href !== "title")).toEqual([
+      "/button.css",
+      "/brand.woff2",
+    ]);
+  });
+
   it("serializes promise-valued children as node promise rows", async () => {
     const pending = deferred<string>();
     const comments = pending.promise.then((value) =>
@@ -1208,7 +1361,7 @@ describe("payload rendering", () => {
       onStreamDone,
       resolveClientReference: () => "fig-viewer",
     });
-    const decoded = (await decode) as FigElement;
+    const decoded = payloadContent(await decode) as FigElement;
     if (!isValidElement(decoded)) throw new Error("Expected decoded element.");
     expect(await done).toEqual({ status: "complete" });
 
@@ -1242,7 +1395,7 @@ describe("payload rendering", () => {
       onStreamDone,
       resolveClientReference: () => "fig-viewer",
     });
-    const root = (await decode) as FigElement;
+    const root = payloadContent(await decode) as FigElement;
     expect(await done).toEqual({ status: "complete" });
     if (!isValidElement(root) || !Array.isArray(root.props.children)) {
       throw new Error("Expected decoded root children.");
@@ -1675,7 +1828,7 @@ describe("payload rendering", () => {
       { onStreamDone },
     );
 
-    expect(await decode).toMatchObject({
+    expect(payloadContent(await decode)).toMatchObject({
       props: { children: "Hi" },
       type: "p",
     });

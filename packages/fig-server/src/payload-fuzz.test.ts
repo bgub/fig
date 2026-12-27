@@ -6,6 +6,7 @@ import { clientReference, createElement, type FigElement } from "@bgub/fig";
 import { decodePayloadStream } from "@bgub/fig/payload";
 import { describe, expect, it } from "vitest";
 import { renderToPayloadStream } from "./payload.ts";
+import { payloadContent } from "./test-utils.ts";
 
 function rng(seed: number) {
   let s = seed >>> 0 || 1;
@@ -251,10 +252,11 @@ describe("payload value round-trip fuzz", () => {
         const { stream } = renderToPayloadStream(
           createElement(Viewer, { value }),
         );
-        const { props } = (await decodePayloadStream(
-          rechunkStream(stream, rand),
-          { resolveClientReference: () => "fig-viewer" },
-        )) as FigElement;
+        const { props } = payloadContent(
+          await decodePayloadStream(rechunkStream(stream, rand), {
+            resolveClientReference: () => "fig-viewer",
+          }),
+        ) as FigElement;
         rendered = props.value;
       } catch (error) {
         failures.push(`seed ${seed}: threw ${(error as Error).message}`);
@@ -288,7 +290,7 @@ describe("payload value round-trip fuzz", () => {
           await Promise.resolve();
           entry!.resolve();
         }
-        const { props } = (await decodePromise) as FigElement;
+        const { props } = payloadContent(await decodePromise) as FigElement;
         rendered = props.value;
       } catch (error) {
         failures.push(`seed ${seed}: threw ${(error as Error).message}`);

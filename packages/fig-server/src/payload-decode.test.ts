@@ -28,7 +28,7 @@ import { describe, expect, it } from "vitest";
 import { prerender, renderToStream } from "./index.ts";
 import { renderToPayloadStream } from "./payload.ts";
 import { createStaticDispatcher, deferred } from "./shared.ts";
-import { readStream } from "./test-utils.ts";
+import { payloadContent, readStream } from "./test-utils.ts";
 
 // Render → decode round trips: the decoder's own row-level semantics are
 // unit-tested in @bgub/fig (packages/fig/src/payload.test.ts); these tests
@@ -110,7 +110,7 @@ describe("renderToPayloadStream → decodePayloadStream", () => {
         resolveClientReference: () => "fig-viewer",
       },
     );
-    const { props } = (await decode) as FigElement;
+    const { props } = payloadContent(await decode) as FigElement;
     await expect(props.first).rejects.toThrow("invalid prop");
     await expect(props.second).resolves.toEqual({ name: "Ada" });
     expect(await done).toEqual({ status: "complete" });
@@ -125,7 +125,7 @@ describe("renderToPayloadStream → decodePayloadStream", () => {
       createElement("div", null, child),
     );
 
-    const root = (await decode) as FigElement;
+    const root = payloadContent(await decode) as FigElement;
     expect(root.type).toBe("div");
     expect(typeof (root.props.children as PromiseLike<unknown>).then).toBe(
       "function",
@@ -136,7 +136,7 @@ describe("renderToPayloadStream → decodePayloadStream", () => {
     expect(await done).toEqual({ status: "complete" });
 
     const resolved = await (root.props.children as PromiseLike<AwaitedFigNode>);
-    expect(resolved).toMatchObject({
+    expect(payloadContent(resolved)).toMatchObject({
       props: { children: "Ready" },
       type: "span",
     });
@@ -173,7 +173,7 @@ describe("renderToPayloadStream → decodePayloadStream", () => {
 
     const { decode, done, result } = decodeRender(createElement(Post, null));
 
-    const root = (await decode) as FigElement;
+    const root = payloadContent(await decode) as FigElement;
     expect(root.type).toBe("article");
     const [heading, suspense] = root.props.children as [FigElement, FigElement];
     expect(heading.props.children).toBe("Title");
@@ -229,7 +229,7 @@ describe("renderToPayloadStream → decodePayloadStream", () => {
       },
     });
 
-    const root = (await decode) as FigElement;
+    const root = payloadContent(await decode) as FigElement;
     await done;
     expect(loads).toEqual(["src/Island.tsx#Island"]);
 
@@ -306,7 +306,7 @@ describe("renderToPayloadStream → decodePayloadStream", () => {
       },
     });
 
-    const root = (await decode) as FigElement;
+    const root = payloadContent(await decode) as FigElement;
     expect(root.props.children).toBe("Grace");
     expect(hydrated).toEqual([
       { key: ["decode-user", "one"], value: { name: "Grace" } },
@@ -323,7 +323,7 @@ describe("renderToPayloadStream → decodePayloadStream", () => {
           createElement("span", null, "panel content"),
         ),
       );
-      const root = (await decode) as FigElement;
+      const root = payloadContent(await decode) as FigElement;
       expect(root.type).toBe(Activity);
       expect(root.key).toBe("panel");
       expect(root.props.mode).toBe(mode);
@@ -355,7 +355,7 @@ describe("renderToPayloadStream → decodePayloadStream", () => {
         ),
       ),
     );
-    const root = (await decode) as FigElement;
+    const root = payloadContent(await decode) as FigElement;
     expect(root.type).toBe(Activity);
     expect((root.props.children as FigElement).type).toBe(Activity);
     pending.resolve("resolved");
@@ -381,7 +381,7 @@ describe("renderToPayloadStream → decodePayloadStream", () => {
       ),
     );
 
-    const root = (await decode) as FigElement;
+    const root = payloadContent(await decode) as FigElement;
     expect(root.props.children).toBe("ada@example.com");
   });
 
@@ -410,7 +410,7 @@ describe("renderToPayloadStream → decodePayloadStream", () => {
       render: { onError: () => ({ digest: "digest-7" }) },
     });
 
-    const root = (await decode) as FigElement;
+    const root = payloadContent(await decode) as FigElement;
     expect(await done).toEqual({ status: "complete" });
 
     const suspense = root.props.children as FigElement;
@@ -453,7 +453,7 @@ describe("renderToPayloadStream → decodePayloadStream", () => {
     expect(revealed).toBe(false);
 
     gate.resolve(undefined);
-    const root = (await decode) as FigElement;
+    const root = payloadContent(await decode) as FigElement;
     expect(root.type).toBe("section");
   });
 
@@ -491,7 +491,7 @@ describe("renderToPayloadStream → decodePayloadStream", () => {
 
     // The root reveals ungated, yet the assets row is already on the wire —
     // preload starts before the hole's content settles.
-    const root = (await decode) as FigElement;
+    const root = payloadContent(await decode) as FigElement;
     expect(root.type).toBe("div");
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(prepared).toMatchObject([{ href: "/hole.css", kind: "stylesheet" }]);
@@ -543,7 +543,7 @@ describe("renderToPayloadStream → decodePayloadStream", () => {
       signal: controller.signal,
     });
 
-    const root = (await decode) as FigElement;
+    const root = payloadContent(await decode) as FigElement;
     controller.abort("superseded");
     expect(await done).toEqual({ status: "aborted" });
 

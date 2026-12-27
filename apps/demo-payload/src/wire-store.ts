@@ -469,7 +469,7 @@ export async function fetchTappedPayload({
   const tappedStream = response.body.pipeThrough(tap);
   return {
     contentType:
-      contentType ?? "text/x-fig-payload; codec=json2; charset=utf-8",
+      contentType ?? "text/x-fig-payload; codec=json3; charset=utf-8",
     stream: tappedStream,
   };
 }

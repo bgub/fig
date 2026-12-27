@@ -191,7 +191,7 @@ function WireJsonInspector({
       <div class="wire-viewer-pane" data-wire-viewer>
         {selected === undefined ? (
           <p class="wire-empty">
-            Streamed json2 records appear here as they arrive.
+            Streamed json3 records appear here as they arrive.
           </p>
         ) : (
           <>

@@ -48,12 +48,12 @@ Rows, codecs, and graph encoding remain internal.
 Payload uses newline-delimited JSON. The server returns this `Content-Type` header for the compact tuple format.
 
 ```text
-text/x-fig-payload; codec=json2; charset=utf-8
+text/x-fig-payload; codec=json3; charset=utf-8
 ```
 
-The media type stays `text/x-fig-payload`. The `codec` parameter identifies the private wire encoding. Fig DOM rejects a response that declares a different codec, including the previous `json` format, and cancels the body before decoding. A missing header or codec parameter skips this check. The low-level `decodePayloadStream` API receives only bytes and cannot check the header.
+The media type stays `text/x-fig-payload`. The `codec` parameter identifies the private wire encoding. Fig DOM rejects a response that declares a different codec, including the previous `json2` format, and cancels the body before decoding. A missing header or codec parameter skips this check. The low-level `decodePayloadStream` API receives only bytes and cannot check the header.
 
-Within a model, an element is `["$", type, key, props]` with a fifth graph id only when the element needs reference identity. Props are ordinary JSON objects. For example, `["$", "span", null, {"children":"Row 42"}]` represents `<span>Row 42</span>`. Built-in types use named tuples such as `["$fragment"]`. A client type points to its row with `["$c", id]`. Only host strings, built-in type tuples, and client references are valid element types. A missing key defaults to `null`. Omitted or null props default to an empty record, and other props must decode to a plain object.
+Within a model, an element is `["$", type, key, props]` with a fifth graph id only when the element needs reference identity. Props are ordinary JSON objects. For example, `["$", "span", null, {"children":"Row 42"}]` represents `<span>Row 42</span>`. Built-in types use named tuples such as `["$fragment"]`. `["$assets"]` appears only in data rows, around an element that declares assets. A client type points to its row with `["$c", id]`. Only host strings, built-in type tuples, and client references are valid element types. A missing key defaults to `null`. Omitted or null props default to an empty record, and other props must decode to a plain object.
 
 Only a string starting with `$` in the first slot of a model array introduces a tag. A child list starting with such a string travels as `["$e", list]` after rendering and flattening. The lists inside container tuples already have a known role and need no escape. Strings elsewhere and object keys such as `$fig` and `__proto__` are ordinary data.
 
@@ -63,8 +63,8 @@ Deploy matching producers and consumers together and invalidate cached Payload r
 
 Payload `useId` values use the `fig-pl-` prefix. The semantic row kinds are:
 
-- `model` — a serialized tree chunk. Row `0` is the root.
-- `client` — a client reference with `{ id, exportName?, assets?, ssr? }`.
+- `model` — a serialized tree chunk. Row `0` is the root. `node: true` marks rendered content. A row without it holds data: the value of a promise in a prop that did not resolve to an element.
+- `client` — a client reference with `{ id, exportName?, assets?, ssr? }`. `assets` is present whenever the reference declares any, and is empty if earlier rows already delivered them all.
 - `data` — settled data-resource hydration entries.
 - `assets` — descriptors, optionally attached to the row that owns them.
 - `error` — `{ digest?, message? }` from the server's `onError` handler.
@@ -195,10 +195,14 @@ Important options are:
 - `signal` cancels ingestion. Late rows are ignored and unresolved holes receive an internal cancellation reason.
 - `hydrate(entries)` receives data rows. The caller should guard it with the owning data-resource generation.
 - `prepareAssets(assets)` prepares delivery assets as soon as they arrive. Its promise gates only the content that declared those assets; fulfillment or rejection both release the gate.
-- `retainAssets` keeps delivery descriptors attached to decoded owners. Server document decoding uses this; browsers usually retain only metadata.
+- `retainAssets` keeps delivery descriptors attached to decoded owners. Server document decoding uses this; browsers usually retain only metadata. It never changes the shape of the decoded tree (see below).
 - `resolveClientReference` resolves client components.
 - `onHoleError` observes non-cancellation hole failures.
 - `onStreamDone` runs exactly once with `"complete"`, `"failed"`, or `"aborted"`.
+
+Rendered content decodes to one assets element around the content, even when the row declares no assets or this decode retains none. The root is therefore always an assets element, so render it rather than inspect it. `useId` depends on the shape of the tree, and the reconciler keeps state by it. A shape that followed the assets would give the server and the browser different ids, and would remount content when a refresh adds, drops, or deduplicates a stylesheet. For the same reason, a row that resolves to another promise settles only once that promise does. Rows that resolve to each other in a cycle are rejected.
+
+A promise in a prop follows the same rule when it resolves to an element. Any other value is data and decodes unchanged: its row's assets are prepared and gate it, and each element inside that declares assets decodes to an assets element that holds them, with the element's key. That includes assets another row delivered, so the shape does not depend on the rest of the page. It does change if the element itself starts or stops declaring assets. The automatic preload of a high-priority image does not count, so it stays an `img` element.
 
 Observer callbacks are never awaited. Their own errors and rejected promises are swallowed so reporting cannot break decoder teardown.
 
@@ -216,7 +220,7 @@ A Payload component is a client-visible delivery and cache boundary, not a serve
 
 ## Reference Identity And Asset Gates
 
-A synchronously resolved, ungated reference decodes to the component itself, preserving type identity across refreshes. Async or gated references need wrappers.
+A synchronously resolved reference that declares no assets decodes to the component itself, preserving type identity across refreshes. If it declares assets, it decodes to a wrapper cached per component, so its identity is stable too, whether or not a decode gates or retains them. In development, Fast Refresh compares the components inside two such wrappers, so an edit keeps state. An asynchronously resolved reference, or one that resolves to a host element name and declares assets, gets a wrapper per decode.
 
 `createPayloadClientReferenceResolver(resolve)` owns one stable wrapper per reference id across every decode that shares the resolver. This lets component state survive repeated Payload refreshes even when resolution or assets are asynchronous.
 

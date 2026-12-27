@@ -6,6 +6,7 @@
 import type { FigDataHydrationEntry } from "./data.ts";
 import {
   Activity,
+  Assets,
   type AwaitedFigNode,
   createElement,
   type ElementType,
@@ -23,6 +24,8 @@ import {
   type PayloadClientReference,
   type PayloadClientReferenceResolver,
   type ElementDelivery,
+  holdAssets,
+  noAssets,
   elementDelivery,
   resolveClientComponent,
   type ResolveClientReference,
@@ -44,7 +47,6 @@ import {
 } from "./payload-format.ts";
 import {
   assetResourceDestination,
-  assets as attachAssets,
   type FigAssetResource,
   isFigAssetResource,
 } from "./resource.ts";
@@ -106,8 +108,8 @@ export interface PayloadDecodeOptions {
   retainAssets?: boolean;
   /**
    * Resolves client-reference rows to components. A plain function keeps
-   * identity per decode: gated and asynchronously resolved references decode
-   * to per-decode wrappers and remount on re-decode. A stateful resolver
+   * identity for components it returns directly: asynchronously resolved
+   * references decode to per-decode wrappers and remount on re-decode. A stateful resolver
    * (created by `createPayloadClientReferenceResolver`) keeps every
    * resolvable reference's identity stable across the decodes sharing it.
    */
@@ -212,17 +214,45 @@ export function decodePayloadStream(
       case "model": {
         const chunk = getChunk(row.id);
         const delivery = takeDelivery(row.id);
-        let decoded = decodeModel(row.value);
-        if (delivery?.assets.length)
-          decoded = attachAssets(delivery.assets, decoded as FigNode);
+        const decoded = decodeModel(row.value);
+        // Rendered content always gets the element, even if it holds nothing.
+        // What this decode retains must not change the shape of the tree: useId
+        // depends on it, and a refresh would remount the content.
+        // Data stays as it is, and its elements hold their own assets.
+        const wrap = (value: unknown) =>
+          row.node === true
+            ? holdAssets(delivery?.assets, value as FigNode)
+            : value;
+        const settle = () => {
+          if (!isThenable(decoded)) {
+            settleChunk(chunk, "fulfilled", wrap(decoded));
+            return;
+          }
+          // Wait for the content itself. Otherwise the shape would depend on
+          // whether it arrived before this row was read.
+          chunk.awaits = getChunk((row.value as ["$p", number])[1]);
+          for (let next = chunk.awaits; next; next = next.awaits!) {
+            if (next !== chunk) continue;
+            chunk.awaits = undefined;
+            rejectChunk(
+              chunk,
+              new Error("Payload rows wait for each other in a cycle."),
+            );
+            return;
+          }
+          decoded.then(
+            (value) => settleChunk(chunk, "fulfilled", wrap(value)),
+            (error) => settleChunk(chunk, "rejected", error),
+          );
+        };
         chunk.arrived = true;
         if (!delivery?.gates.length) {
-          settleChunk(chunk, "fulfilled", decoded);
+          settle();
           return;
         }
         const reveal = () => {
           if (!gated.delete(reveal)) return;
-          settleChunk(chunk, "fulfilled", decoded);
+          settle();
           stopListening();
         };
         gated.add(reveal);
@@ -247,7 +277,7 @@ export function decodePayloadStream(
         const component = resolveClientComponent(
           options.resolveClientReference,
           reference,
-          delivery !== null,
+          row.value.assets !== undefined,
         );
         chunk.arrived = true;
         chunk.client = { delivery };
@@ -300,12 +330,14 @@ export function decodePayloadStream(
     }
   }
 
-  function retainedAssets(assets: FigAssetResource[]): FigAssetResource[] {
-    return options.retainAssets === true
-      ? assets
-      : assets.filter(
-          (resource) => assetResourceDestination(resource) === "head",
-        );
+  function retainedAssets(
+    assets: readonly FigAssetResource[],
+  ): readonly FigAssetResource[] {
+    if (options.retainAssets === true) return assets;
+    const retained = assets.filter(
+      (resource) => assetResourceDestination(resource) === "head",
+    );
+    return retained.length > 0 ? retained : noAssets;
   }
 
   function getChunk(id: number): DecodeChunk {
@@ -387,6 +419,7 @@ export function decodePayloadStream(
         return chunkPromise(getChunk(model[1]));
       case "$c":
       case "$activity":
+      case "$assets":
       case "$fragment":
       case "$suspense":
       case "$view-transition":
@@ -417,6 +450,11 @@ export function decodePayloadStream(
       props = rest;
     }
     element.props = props;
+    if (element.type === Assets) {
+      props.assets = retainedAssets(
+        decodeAssetResources(props.assets as SerializedAssetResource[]),
+      );
+    }
     const type = model[1];
     if (typeof type !== "string" && type[0] === "$c") {
       const delivery = chunks.get(type[1])!.client!.delivery;
@@ -435,6 +473,8 @@ interface DecodeChunk {
   // be waiting on an asset gate. Truncation and abort reject only chunks
   // whose rows never arrived.
   arrived: boolean;
+  // The row this one resolves to, while it waits.
+  awaits?: DecodeChunk;
   // Client rows only. `delivery` is null when the row declared no assets.
   client?: { delivery: ElementDelivery | null };
   // Materialized lazily: most rows settle synchronously at arrival and are
@@ -485,6 +525,7 @@ function settleChunk(
   value: unknown,
 ): void {
   if (chunk.status !== "pending") return;
+  chunk.awaits = undefined;
   chunk.status = status;
   chunk.value = value;
   chunk.settle?.();
@@ -529,6 +570,8 @@ function decodeElementType(
       switch (type[0]) {
         case "$activity":
           return Activity;
+        case "$assets":
+          return Assets;
         case "$fragment":
           return Fragment;
         case "$suspense":

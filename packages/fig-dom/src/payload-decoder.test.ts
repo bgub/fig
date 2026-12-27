@@ -102,7 +102,7 @@ describe("decodePayloadResponse", () => {
         loaderContext(),
       ),
     ).rejects.toThrow(
-      'Payload codec mismatch: producer used "json" but this client expects "json2".',
+      'Payload codec mismatch: producer used "json" but this client expects "json3".',
     );
     expect(cancelled).toBe(true);
   });

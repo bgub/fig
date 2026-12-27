@@ -84,6 +84,7 @@ export type PayloadRow =
       tag: "client";
       value: {
         id: string;
+        // Empty if earlier rows already delivered everything it declares.
         assets?: SerializedAssetResource[];
         exportName?: string;
         ssr?: true;
@@ -91,7 +92,9 @@ export type PayloadRow =
     }
   | { tag: "data"; value: PayloadDataHydrationEntry[] }
   | { id: number; tag: "error"; value: PayloadErrorValue }
-  | { id: number; tag: "model"; value: PayloadModel };
+  // `node` marks rendered content. Other rows hold data: the value of a promise
+  // in a prop that did not resolve to an element.
+  | { id: number; node?: true; tag: "model"; value: PayloadModel };
 
 /**
  * Transport-safe model value used inside internal payload rows. This is an
@@ -114,6 +117,7 @@ export type PayloadElementModel = [
     | ["$c", number]
     | ["$fragment"]
     | ["$activity"]
+    | ["$assets"]
     | ["$suspense"]
     | ["$view-transition"],
   key: Key | null,
@@ -150,7 +154,7 @@ export type PayloadDataHydrationEntry = Omit<FigDataHydrationEntry, "value"> & {
 
 export interface PayloadCodec {
   /**
-   * Opaque implementation id, e.g. "json2" or "binary". Fig checks this id at
+   * Opaque implementation id, e.g. "json3" or "binary". Fig checks this id at
    * transport boundaries; the encoded byte layout is not a public contract.
    */
   readonly id: string;
@@ -179,8 +183,8 @@ export function encodeJsonPayloadRow(row: PayloadRow): Uint8Array {
  * Readable development-oriented codec: one JSON payload row per newline.
  */
 export const jsonPayloadCodec: PayloadCodec = {
-  id: "json2",
-  contentType: "text/x-fig-payload; codec=json2; charset=utf-8",
+  id: "json3",
+  contentType: "text/x-fig-payload; codec=json3; charset=utf-8",
   createDecoder: createJsonPayloadDecoder,
 };
 

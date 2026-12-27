@@ -1,12 +1,17 @@
 import {
   createElement,
   type ElementType,
+  type FigElement,
   type FigNode,
   type Props,
 } from "./element.ts";
 import { readPromise } from "./hooks.ts";
 import { assets as attachAssets, type FigAssetResource } from "./resource.ts";
 import { isThenable, trackThenable } from "./thenables.ts";
+
+declare const __FIG_DEV__: boolean | undefined;
+
+const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
 /** Describes payload client reference. */
 export interface PayloadClientReference {
@@ -70,7 +75,7 @@ export const elementDelivery = new WeakMap<Props, ElementDelivery>();
 export function resolveClientComponent(
   resolve: ResolveClientReference | undefined,
   reference: PayloadClientReference,
-  hasDelivery: boolean,
+  hasAssets: boolean,
 ): ElementType<any> {
   const entries = resolve && resolverEntries.get(resolve);
   const existing = entries?.get(reference.id);
@@ -93,14 +98,47 @@ export function resolveClientComponent(
   }
 
   // A direct synchronous component needs no wrapper when identity does not
-  // need resolver ownership and this decode has no delivery state.
-  if (entries === undefined && !isThenable(resolved) && !hasDelivery) {
-    return resolved as ElementType<any>;
-  }
+  // need resolver ownership and the reference declares no assets.
+  const direct = entries === undefined && !isThenable(resolved);
+  if (direct && !hasAssets) return resolved as ElementType<any>;
 
-  const component = clientReferenceWrapper(resolved, reference.id);
+  const owner =
+    direct && typeof resolved === "function"
+      ? (resolved as (props: any) => FigNode)
+      : undefined;
+  const component =
+    (owner && componentWrappers.get(owner)) ??
+    clientReferenceWrapper(resolved, reference.id);
+  if (owner !== undefined) {
+    componentWrappers.set(owner, component);
+    if (__DEV__) wrappedComponents.set(component as object, owner);
+  }
   entries?.set(reference.id, component);
   return component;
+}
+
+// Keeps the identity of a wrapped component stable across decodes.
+const componentWrappers = new WeakMap<object, ElementType<any>>();
+const wrappedComponents = new WeakMap<object, ElementType<any>>();
+
+// Development-only: an edited component gets a new wrapper, and Fast Refresh
+// compares what they wrap to keep its state.
+export function wrappedClientComponent(
+  type: unknown,
+): ElementType<any> | undefined {
+  return typeof type === "function" ? wrappedComponents.get(type) : undefined;
+}
+
+// One shared list, so an update does not look like a change.
+export const noAssets: readonly FigAssetResource[] = [];
+
+// Always the same shape, so useId and state do not depend on what a decode
+// retains.
+export function holdAssets(
+  assets: readonly FigAssetResource[] | undefined,
+  children: FigNode,
+): FigElement {
+  return attachAssets(assets?.length ? assets : noAssets, children);
 }
 
 function clientReferenceWrapper(
@@ -135,9 +173,7 @@ function clientReferenceWrapper(
       gate: delivery?.gate,
       props,
     });
-    return delivery?.assets.length
-      ? attachAssets(delivery.assets, content)
-      : content;
+    return holdAssets(delivery?.assets, content);
   };
 }
 

@@ -5,6 +5,7 @@
  */
 import {
   type AwaitedFigNode,
+  type FigAssetResource,
   type FigAssetResourceList,
   type FigClientReference,
   type FigContext,
@@ -15,6 +16,7 @@ import {
   type Props,
 } from "@bgub/fig";
 import {
+  assetResourceDestination,
   attachThenableRetry,
   checkpointPayloadGraph,
   clientOnlyHostBehavior,
@@ -57,7 +59,7 @@ import {
   setCurrentDispatcher,
   type Thenable,
 } from "@bgub/fig/internal";
-import { PayloadAssets } from "./payload-assets.ts";
+import { assetList, PayloadAssets } from "./payload-assets.ts";
 import {
   type ContextValues,
   type StackFrame,
@@ -180,6 +182,11 @@ type RenderFrame = {
   // the assets discovered inside it to its outlined row. Scope exits happen
   // within the same synchronous attempt, so buffering costs no wire latency.
   pendingAssets: SerializedAssetResource[];
+  // Whether the row is data, which cannot hold assets. The elements in it hold
+  // what they declare instead.
+  data: boolean;
+  // What the current element in data declared, delivered before or not.
+  heldAssets: FigAssetResource[] | null;
   request: PayloadRequest;
   imagePreloadsSuppressed: boolean;
   stack: StackFrame | null;
@@ -311,7 +318,9 @@ function retryTask(request: PayloadRequest, task: Task): void {
     // Tasks already capture a context snapshot when outlined. Provider
     // mutation is balanced, so retries can use that snapshot directly.
     contextValues: task.contextValues,
+    data: false,
     dispatcher: null,
+    heldAssets: null,
     pendingAssets: [],
     request,
     imagePreloadsSuppressed: task.imagePreloadsSuppressed,
@@ -327,13 +336,21 @@ function retryTask(request: PayloadRequest, task: Task): void {
       case "node-promise":
         value = serializeNode(readThenable(task.value), frame);
         break;
-      case "promise":
-        value = serializeValue(readThenable(task.value), frame);
+      case "promise": {
+        const resolved = readThenable(task.value);
+        frame.data = !isValidElement(resolved);
+        value = serializeValue(resolved, frame);
         break;
+      }
     }
     flushFrameAssets(frame, task.id);
     emitDataRows(request);
-    emitRow(request, { id: task.id, tag: "model", value });
+    emitRow(
+      request,
+      frame.data
+        ? { id: task.id, tag: "model", value }
+        : { id: task.id, tag: "model", node: true, value },
+    );
     finishTask(request);
   } catch (error) {
     // No model row was published for this attempt, so its ids cannot be referenced.
@@ -401,6 +418,22 @@ function flushFrameAssets(frame: RenderFrame, rowId: number): void {
   const value = frame.pendingAssets;
   frame.pendingAssets = [];
   emitRow(frame.request, { for: rowId, tag: "assets", value });
+}
+
+function declareAssets(frame: RenderFrame, value: unknown): void {
+  frame.request.assets.append(value, frame.pendingAssets);
+  frame.heldAssets?.push(...assetList(value));
+}
+
+// Takes the assets that a subtree declared since a checkpoint, because its
+// content moves to another row.
+function takeAssets(
+  frame: RenderFrame,
+  pending: number,
+  held: number | undefined,
+): SerializedAssetResource[] {
+  if (held !== undefined) frame.heldAssets!.length = held;
+  return frame.pendingAssets.splice(pending);
 }
 
 function createPayloadDispatcher(frame: RenderFrame): RenderDispatcher {
@@ -489,6 +522,7 @@ function serializeNodeOrLazy(
     return node;
   const graphCheckpoint = checkpointPayloadGraph(frame.request.graph);
   const assetCheckpoint = frame.pendingAssets.length;
+  const heldCheckpoint = frame.heldAssets?.length;
   try {
     if (!isValidElement(node)) return serializeNode(node, frame);
     return serializeElement(node, frame, preserveElementIdentity);
@@ -497,7 +531,7 @@ function serializeNodeOrLazy(
     // Assets discovered inside this subtree belong to the outlined row, not
     // the enclosing one: gating the enclosing row would hold the whole tree's
     // reveal on stylesheets only the hole's content needs.
-    const scopedAssets = frame.pendingAssets.splice(assetCheckpoint);
+    const scopedAssets = takeAssets(frame, assetCheckpoint, heldCheckpoint);
     if (isThenable(error)) {
       return outlineTask(
         frame,
@@ -657,10 +691,8 @@ function serializeFunctionComponent(
   frame: RenderFrame,
 ): PayloadModel {
   const assetCheckpoint = frame.pendingAssets.length;
-  frame.request.assets.append(
-    frame.request.componentAssets?.(type),
-    frame.pendingAssets,
-  );
+  const heldCheckpoint = frame.heldAssets?.length;
+  declareAssets(frame, frame.request.componentAssets?.(type));
   frame.dispatcher ??= createPayloadDispatcher(frame);
   const previousDispatcher = setCurrentDispatcher(frame.dispatcher);
   const previousDataStore = setCurrentDataStore(frame.request.dataStore);
@@ -681,7 +713,7 @@ function serializeFunctionComponent(
     }
     const result = type(props);
     if (isThenable(result)) {
-      const scopedAssets = frame.pendingAssets.splice(assetCheckpoint);
+      const scopedAssets = takeAssets(frame, assetCheckpoint, heldCheckpoint);
       return outlineTask(
         frame,
         { kind: "node-promise", value: result },
@@ -715,7 +747,7 @@ function serializeAssets(props: Props, frame: RenderFrame): PayloadModel {
   // Buffered, not emitted: the owning row id is decided at scope exit (see
   // RenderFrame.pendingAssets). Dedupe happens here, so a retried subtree
   // does not re-buffer assets an earlier attempt already shipped.
-  frame.request.assets.append(props.assets, frame.pendingAssets);
+  declareAssets(frame, props.assets);
   return serializeNode(props.children, frame);
 }
 
@@ -824,7 +856,11 @@ function serializeValue(value: unknown, frame: RenderFrame): PayloadModel {
     return ["$c", emitClientReference(frame.request, value)];
   }
 
-  if (isValidElement(value)) return serializeNodeOrLazy(value, frame, true);
+  if (isValidElement(value)) {
+    return frame.data && frame.heldAssets === null
+      ? serializeDataElement(value, frame)
+      : serializeNodeOrLazy(value, frame, true);
+  }
   if (isPortal(value)) return null;
   if (isThenable(value)) {
     return outlineTask(frame, { kind: "promise", value }, "promise", value);
@@ -862,6 +898,48 @@ function serializeValue(value: unknown, frame: RenderFrame): PayloadModel {
 
   throw new Error(`Cannot serialize ${typeof value} into the payload.`);
 }
+
+// The row still delivers and gates the assets, but its data must decode as it
+// is. So the element holds them, including any that another row delivered:
+// otherwise its shape would depend on what else the page declares.
+function serializeDataElement(
+  element: FigElement,
+  frame: RenderFrame,
+): PayloadModel {
+  const checkpoint = frame.pendingAssets.length;
+  const held: FigAssetResource[] = [];
+  frame.heldAssets = held;
+  let model: PayloadModel;
+  try {
+    model = serializeNodeOrLazy(element, frame, true);
+  } finally {
+    frame.heldAssets = null;
+  }
+  if (held.length === 0) return model;
+
+  // The row has no use for metadata, which only its owner publishes.
+  const pending = frame.pendingAssets.splice(checkpoint);
+  frame.pendingAssets.push(
+    ...pending.filter(
+      (resource) =>
+        assetResourceDestination(resource as FigAssetResource) === "stream",
+    ),
+  );
+  const assets: SerializedAssetResource[] = [];
+  new PayloadAssets().append(held, assets);
+  const holder: PayloadElementModel = [
+    "$",
+    ["$assets"],
+    element.key,
+    { assets: assets as unknown as PayloadModel, children: model },
+  ];
+  // Later references to the element must resolve to the one with the assets.
+  if (Array.isArray(model) && model[0] === "$" && model.length === 5) {
+    holder.push(model.pop() as number);
+  }
+  return holder;
+}
+
 function outlineTask(
   frame: RenderFrame,
   value: TaskValue,
@@ -972,7 +1050,8 @@ function emitClientReference(
   const value: Extract<PayloadRow, { tag: "client" }>["value"] = {
     id: reference.id,
   };
-  if (assets.length > 0) value.assets = assets;
+  // Kept when empty: the decoder must know that the reference declares assets.
+  if (assets !== undefined) value.assets = assets;
   // The "<module>#<export>" authoring convention is split here, once, so the
   // wire is self-describing and the client never string-parses ids.
   const exportName = clientReferenceExportName(reference.id);

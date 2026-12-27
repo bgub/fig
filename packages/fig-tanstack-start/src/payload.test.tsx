@@ -154,7 +154,11 @@ describe("TanStack Start payload resources", () => {
     expect(requests).toBe(1);
     expect(isValidElement(node)).toBe(true);
     if (!isValidElement(node)) throw new Error("Expected a payload element.");
-    expect(node.props.children).toBe("profile-ada</script>");
+    // The decoded root is an assets element around the rendered content.
+    expect(node.props.children).toMatchObject({
+      props: { children: "profile-ada</script>" },
+      type: "main",
+    });
   });
 });
 

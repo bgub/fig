@@ -2,6 +2,17 @@
 // shared.ts (the production helper); stream helpers live here because only
 // tests consume byte streams as whole strings.
 
+import { isValidElement } from "@bgub/fig";
+import { Assets } from "@bgub/fig/internal";
+
+/** What a rendered payload row holds, without the assets element around it. */
+export function payloadContent(decoded: unknown): any {
+  if (!isValidElement(decoded) || decoded.type !== Assets) {
+    throw new Error("Expected an assets element around rendered content.");
+  }
+  return decoded.props.children;
+}
+
 export async function readStream(
   stream: ReadableStream<Uint8Array>,
 ): Promise<string> {

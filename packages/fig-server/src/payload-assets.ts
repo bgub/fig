@@ -15,6 +15,11 @@ type ResolveClientReferenceAssets = (metadata: {
   id: string;
 }) => FigAssetResourceList;
 
+export function assetList(value: unknown): readonly FigAssetResource[] {
+  if (Array.isArray(value)) return value.filter(isFigAssetResource);
+  return isFigAssetResource(value) ? [value] : [];
+}
+
 /** Owns request-wide delivery-asset dedupe and wire lowering. */
 export class PayloadAssets {
   private readonly emittedKeys = new Set<string>();
@@ -24,24 +29,21 @@ export class PayloadAssets {
   ) {}
 
   append(value: unknown, output: SerializedAssetResource[]): void {
-    if (isFigAssetResource(value)) {
-      this.appendResource(value, output);
-      return;
-    }
-    if (!Array.isArray(value)) return;
-    for (const resource of value) {
-      if (isFigAssetResource(resource)) this.appendResource(resource, output);
+    for (const resource of assetList(value)) {
+      this.appendResource(resource, output);
     }
   }
 
+  /** Undefined if the reference declares none, empty if all were delivered. */
   serializeClientReference(
     reference: FigClientReference,
-  ): SerializedAssetResource[] {
+  ): SerializedAssetResource[] | undefined {
     const declared = clientReferenceAssets(reference);
     const resolved = this.resolveClientReference?.({ id: reference.id });
+    const resources = [...assetList(declared), ...assetList(resolved)];
+    if (resources.length === 0) return undefined;
     const serialized: SerializedAssetResource[] = [];
-    this.append(declared, serialized);
-    this.append(resolved, serialized);
+    this.append(resources, serialized);
     return serialized;
   }
 

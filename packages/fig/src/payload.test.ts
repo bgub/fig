@@ -9,6 +9,7 @@ import {
   Suspense,
 } from "./index.ts";
 import {
+  Assets,
   type RenderDispatcher,
   readThenable,
   setCurrentDispatcher,
@@ -56,6 +57,11 @@ function element(
 
 function model(id: number, value: TestModel): PayloadRow {
   return { id, tag: "model", value } as PayloadRow;
+}
+
+// A row marked as rendered content rather than data.
+function nodeRow(id: number, value: TestModel): PayloadRow {
+  return { id, tag: "model", node: true, value } as PayloadRow;
 }
 
 function streamFromRows(
@@ -162,6 +168,14 @@ function streamDone(): {
     resolve = innerResolve;
   });
   return { done, onStreamDone: resolve };
+}
+
+// What a row that declares assets decodes to, without the element around it.
+function assetsContent(decoded: unknown): FigElement {
+  if (!isValidElement(decoded) || decoded.type !== Assets) {
+    throw new Error("Expected an assets element.");
+  }
+  return decoded.props.children as FigElement;
 }
 
 // Rendering gate-held content suspends by throwing the gate's thenable.
@@ -571,14 +585,14 @@ describe("decodePayloadStream", () => {
     // Assets are prepared as soon as their row arrives, before the model.
     expect(prepared).toEqual([{ href: "/app.css", kind: "stylesheet" }]);
 
-    source.push(model(0, element("div", { children: "styled" })));
+    source.push(nodeRow(0, element("div", { children: "styled" })));
     source.close();
     const valueSettled = trackSettled(decode);
     await tick();
     expect(valueSettled()).toBe(false);
 
     releaseGate();
-    const root = (await decode) as FigElement;
+    const root = assetsContent(await decode);
     expect(root.type).toBe("div");
     expect(await done).toEqual({ status: "complete" });
   });
@@ -600,7 +614,7 @@ describe("decodePayloadStream", () => {
             },
           ],
         } as PayloadRow,
-        model(0, element("main", { children: "invoices" })),
+        nodeRow(0, element("main", { children: "invoices" })),
       ],
       {
         prepareAssets: (resources) => {
@@ -629,7 +643,7 @@ describe("decodePayloadStream", () => {
           tag: "assets",
           value: [{ href: "/route.css", kind: "stylesheet" }],
         } as PayloadRow,
-        model(0, element("main", { children: "styled" })),
+        nodeRow(0, element("main", { children: "styled" })),
       ],
       { retainAssets: true },
     )) as FigElement;
@@ -651,7 +665,7 @@ describe("decodePayloadStream", () => {
           tag: "assets",
           value: [{ href: "/hole.css", kind: "stylesheet" }],
         } as PayloadRow,
-        model(1, element("section", { children: "late" })),
+        nodeRow(1, element("section", { children: "late" })),
       ],
       { retainAssets: true },
     )) as FigElement;
@@ -670,6 +684,82 @@ describe("decodePayloadStream", () => {
     expect((hole.props.children as FigElement).type).toBe("section");
   });
 
+  it("gates promised data on its assets without changing it", async () => {
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((resolve) => (releaseGate = resolve));
+    const root = (await decodeRows(
+      [
+        model(0, element("main", { data: ["$p", 1] })),
+        {
+          for: 1,
+          tag: "assets",
+          value: [{ href: "/icon.css", kind: "stylesheet" }],
+        } as PayloadRow,
+        model(1, {
+          icon: [
+            "$",
+            ["$assets"],
+            "icon",
+            {
+              assets: [
+                { href: "/icon.css", kind: "stylesheet" },
+                { kind: "title", value: "Icon" },
+              ],
+              children: element("i", {}),
+            },
+          ],
+          label: "Ada",
+        }),
+      ],
+      { prepareAssets: () => gate },
+    )) as FigElement;
+    const settled = trackSettled(root.props.data as Promise<unknown>);
+    await tick();
+    expect(settled()).toBe(false);
+
+    releaseGate();
+    const data = (await root.props.data) as { icon: FigElement; label: string };
+    expect(data.label).toBe("Ada");
+    expect(data.icon.key).toBe("icon");
+    expect(data.icon.props.assets).toEqual([{ kind: "title", value: "Icon" }]);
+    expect(assetsContent(data.icon).type).toBe("i");
+  });
+
+  it("gives elements without retained assets the same empty list", async () => {
+    // Otherwise each refresh would commit the assets again.
+    const css = [{ href: "/a.css", kind: "stylesheet" }];
+    const held = ["$", ["$assets"], null, { assets: css }];
+    const decode = () => decodeRows([nodeRow(0, held as TestModel)]);
+    const first = (await decode()) as FigElement;
+    const second = (await decode()) as FigElement;
+    expect(first.props.assets).toEqual([]);
+    expect(second.props.assets).toBe(first.props.assets);
+    const inner = (root: FigElement) => root.props.children as FigElement;
+    expect(inner(first).props.assets).toEqual([]);
+    expect(inner(second).props.assets).toBe(inner(first).props.assets);
+  });
+
+  it.each([1, 2, 3])("rejects a cycle of %i waiting rows", async (length) => {
+    const holes: unknown[] = [];
+    const root = (await decodeRows(
+      [
+        model(0, element("main", { data: ["$p", 1] })),
+        ...Array.from({ length }, (_, index) =>
+          nodeRow(index + 1, ["$p", ((index + 1) % length) + 1]),
+        ),
+      ],
+      { onHoleError: (error) => holes.push(error) },
+    )) as FigElement;
+    await expect(root.props.data).rejects.toThrow("wait for each other");
+    expect(holes).toHaveLength(1);
+  });
+
+  it("rejects a root row that waits for itself", async () => {
+    await expect(decodeRows([nodeRow(0, ["$p", 0])])).rejects.toThrow(
+      "wait for each other",
+    );
+  });
+
   it("reveals gated content when the asset gate rejects", async () => {
     const decode = decodeRows(
       [
@@ -678,12 +768,12 @@ describe("decodePayloadStream", () => {
           tag: "assets",
           value: [{ href: "/broken.css", kind: "stylesheet" }],
         } as PayloadRow,
-        model(0, element("div", {})),
+        nodeRow(0, element("div", {})),
       ],
       { prepareAssets: () => Promise.reject(new Error("stylesheet failed")) },
     );
 
-    const root = (await decode) as FigElement;
+    const root = assetsContent(await decode);
     expect(root.type).toBe("div");
   });
 
@@ -702,12 +792,12 @@ describe("decodePayloadStream", () => {
       tag: "assets",
       value: [{ href: "/slow.css", kind: "stylesheet" }],
     } as PayloadRow);
-    source.push(model(0, element("div", {})));
+    source.push(nodeRow(0, element("div", {})));
     await tick();
 
     controller.abort();
     expect(await done).toEqual({ status: "aborted" });
-    const root = (await decode) as FigElement;
+    const root = assetsContent(await decode);
     expect(root.type).toBe("div");
   });
 
@@ -726,12 +816,12 @@ describe("decodePayloadStream", () => {
       tag: "assets",
       value: [{ href: "/slow.css", kind: "stylesheet" }],
     } as PayloadRow);
-    source.push(model(0, element("div", {})));
+    source.push(nodeRow(0, element("div", {})));
     source.close();
 
     expect(await done).toEqual({ status: "complete" });
     controller.abort();
-    const root = (await decode) as FigElement;
+    const root = assetsContent(await decode);
     expect(root.type).toBe("div");
   });
 
@@ -847,10 +937,9 @@ describe("decodePayloadStream", () => {
 
   it("keeps gated references identity-stable across decodes sharing a stateful resolver", async () => {
     // The initial-document shape: the row carries the reference's stylesheet
-    // and prepareAssets returns a gate. With a plain function the decoder
-    // mints a fresh gate wrapper per decode, so a stable resolve callback
-    // alone cannot keep the island's identity — the stateful resolver is
-    // the contract for that.
+    // and prepareAssets returns a gate. With a plain function the wrapper
+    // belongs to the component, so only a promise for one, which gets a fresh
+    // wrapper per decode, needs the stateful resolver to keep its identity.
     const Widget = (props: { label: string }) =>
       createElement("em", null, props.label);
     const rows: PayloadRow[] = [
@@ -872,7 +961,19 @@ describe("decodePayloadStream", () => {
 
     const bare = (await decodeRows(rows, options)) as FigElement;
     const bareAgain = (await decodeRows(rows, options)) as FigElement;
-    expect(bareAgain.type).not.toBe(bare.type);
+    expect(bareAgain.type).toBe(bare.type);
+    const ungated = (await decodeRows(rows, {
+      resolveClientReference: () => Widget,
+    })) as FigElement;
+    expect(ungated.type).toBe(bare.type);
+
+    const lazy = {
+      ...options,
+      resolveClientReference: () => Promise.resolve(Widget),
+    };
+    const lazyOnce = (await decodeRows(rows, lazy)) as FigElement;
+    const lazyAgain = (await decodeRows(rows, lazy)) as FigElement;
+    expect(lazyAgain.type).not.toBe(lazyOnce.type);
 
     const resolver = createPayloadClientReferenceResolver(() => Widget);
     const cached = { ...options, resolveClientReference: resolver };
@@ -1353,7 +1454,7 @@ describe("Payload value tuples", () => {
 describe("payload codec negotiation", () => {
   it("extracts codec ids from content types", () => {
     expect(payloadCodecIdFromContentType(jsonPayloadCodec.contentType)).toBe(
-      "json2",
+      "json3",
     );
     expect(payloadCodecIdFromContentType("text/x-fig-payload")).toBe(null);
     expect(
@@ -1368,7 +1469,7 @@ describe("payload codec negotiation", () => {
         "text/x-fig-payload; codec=json; charset=utf-8",
       ),
     ).toThrow(
-      'Payload codec mismatch: producer used "json" but this client expects "json2".',
+      'Payload codec mismatch: producer used "json" but this client expects "json3".',
     );
   });
 
