@@ -1553,6 +1553,8 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function updateRoot(root: R, children: FigNode): void {
     if (shouldClientRenderEarlyHydrationUpdate(root, children)) {
+      // A client render cannot continue a tree that adopted server nodes.
+      resetRootWork(root);
       forceClientRender(root);
     }
 
@@ -1661,7 +1663,14 @@ export function createRenderer<Container, Instance, TextInstance>(
         }
       }
     }
-    return getNextLanes(root, wipLanes, excluded);
+    const lanes = getNextLanes(root, wipLanes, excluded);
+    // Without any of the root's own updates, a render would replace the
+    // server's shell with nothing.
+    return lanes !== NoLanes &&
+      rootShellPendingHydration(root) &&
+      !includesSomeLane(lanes, root.current.lanes)
+      ? lanes | root.current.lanes
+      : lanes;
   }
 
   function scheduleRoot(root: R): void {
@@ -2316,9 +2325,9 @@ export function createRenderer<Container, Instance, TextInstance>(
     state: ActivityState<Instance>,
   ): void {
     if (state.dehydrated === null && tryDehydrateBoundary(root, node, state)) {
-      // Server-hidden content stays dehydrated; if the client wants it
-      // visible, a follow-up render hydrates through.
-      if (!hidden) scheduleFiber(node, DefaultLane);
+      // Server-hidden content stays dehydrated. If the client wants it visible,
+      // leave work for a render after this one commits.
+      if (!hidden) node.lanes |= DefaultLane;
       return;
     }
 
@@ -3116,10 +3125,6 @@ export function createRenderer<Container, Instance, TextInstance>(
         retrySuppressed: false,
         wasPending: boundary.status === "pending",
       };
-      const owner = permanentOf(node);
-      host.registerSuspenseBoundaryRetry?.(boundary, () =>
-        scheduleFiber(owner, DefaultLane),
-      );
       end = boundary.end;
     }
     root.nextHydratableInstance = hydrationHost.getNextHydratableSibling(end);
@@ -4758,6 +4763,11 @@ export function createRenderer<Container, Instance, TextInstance>(
       const state = fiberSuspenseState(cursor);
       if (state?.kind === "dehydrated") {
         byStartMarker.set(state.boundary.start, cursor);
+        if (state.boundary.status === "pending") {
+          host.registerSuspenseBoundaryRetry?.(state.boundary, () =>
+            scheduleFiber(cursor, DefaultLane),
+          );
+        }
         return false;
       }
       return (cursor.subtreeFlags & DehydratedStaticFlag) !== 0;
