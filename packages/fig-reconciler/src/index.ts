@@ -976,7 +976,8 @@ interface FiberRoot<Container, Instance, TextInstance>
   // Contexts whose provider value changed in this attempt. Children that
   // cannot read any of them may be left out of it.
   changedContextMask: number;
-  // This attempt changes the visibility of a subtree, so it visits whole lists.
+  // This attempt visits whole lists, and cannot pause or resume: it changes the
+  // visibility of a subtree, hydrates a boundary, or may animate a transition.
   fullChildren: boolean;
   // Oldest first.
   paused: PausedRender<Container, Instance, TextInstance>[];
@@ -1903,7 +1904,8 @@ export function createRenderer<Container, Instance, TextInstance>(
       for (const marker of root.hiddenUpdates)
         if (marker.interleaved) marker.interleaved = false;
       resetContextStack(root);
-      const paused = takePaused(root, nextLanes);
+      // A paused render may have left out children that this one must visit.
+      const paused = root.fullChildren ? null : takePaused(root, nextLanes);
       root.finishedWork =
         paused === null
           ? createWorkInProgress(root.current, { children: null })
@@ -2125,7 +2127,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       work === null ||
       work === root.current ||
       work === root.wip ||
-      // Changing visibility treats a whole subtree as new.
       root.fullChildren ||
       root.hydrationScope !== null ||
       root.clearContainerBeforeCommit ||
@@ -2148,12 +2149,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       mounts: new Map(),
       changedContextMask: earlier?.changedContextMask ?? 0,
     };
-    if (earlier !== null) {
-      for (const dead of earlier.reusable.values())
-        releaseSubtreeRecords(root.attempt, paused.records, dead);
-      for (const dead of earlier.mounts.values())
-        releaseSubtreeRecords(root.attempt, paused.records, dead);
-    }
+    if (earlier !== null) releaseAbandoned(root, paused);
     if (root.wip !== null) paused.next.add(root.wip);
     for (let node = root.wip; node !== null; node = node.return) {
       if (node !== root.wip) paused.incomplete.add(node);
@@ -2276,23 +2272,21 @@ export function createRenderer<Container, Instance, TextInstance>(
     return RenderAgain;
   }
 
-  function releaseSubtreeRecords(
-    attempt: RenderAttempt<
-      F,
-      PendingSuspenseRetry<Container, Instance, TextInstance>,
-      QueuedHook
-    >,
-    records: WorkRecords<F, QueuedHook>,
-    top: F,
+  // Keeps only the records of fibers that are still in the paused tree.
+  function releaseAbandoned(
+    root: R,
+    paused: PausedRender<Container, Instance, TextInstance>,
   ): void {
-    if (records.size === 0) return;
-    const owners: F[] = [];
-    walkFiberSubtree(top, (cursor) => {
-      if (records.has(cursor)) owners.push(cursor);
-      const temporary = (cursor.flags & WorkFiberFlag) !== 0;
-      return !temporary || cursor.child !== cursor.alternate!.child;
+    if (paused.records.size === 0) return;
+    const abandoned = new Set(paused.records.keys());
+    walkFiberSubtree(paused.work, (cursor) => {
+      abandoned.delete(cursor);
+      return (
+        (cursor.flags & WorkFiberFlag) === 0 ||
+        cursor.child !== cursor.alternate!.child
+      );
     });
-    if (owners.length !== 0) releaseRecords(attempt, records, owners);
+    releaseRecords(root.attempt, paused.records, abandoned);
   }
 
   function adoptPausedSubtree(
@@ -3229,6 +3223,8 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function markSubtreeLanes(node: F | null, lanes: Lanes): void {
     for (let child = node; child !== null; child = child.sibling) {
+      // A paused render may have rendered it before it was hidden.
+      if (pausedCount !== 0) markChanged(child, true);
       child.lanes |= lanes;
       child.childLanes |= lanes;
       markSubtreeLanes(child.child, lanes);
@@ -3410,6 +3406,9 @@ export function createRenderer<Container, Instance, TextInstance>(
     firstHydratable: HostNode<Instance, TextInstance> | null,
   ): void {
     root.hydrationScope = scope;
+    // The scope ends with its boundary, but this render still cannot resume:
+    // what it hydrated would render again as new content.
+    root.fullChildren = true;
     root.hydrationParent = scope.boundary;
     root.hydratingRawText = null;
     root.nextHydratableInstance = firstHydratable;

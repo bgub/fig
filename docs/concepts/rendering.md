@@ -76,7 +76,7 @@ Every update, context invalidation, and commit marks the permanent fibers it cha
 
 New components have no permanent state to compare with, so their context, store, and data reads are checked before their output is kept. Hidden readers have no subscription, so theirs are checked too. A boundary that captured an error or a suspension renders again. Recorded data reads stay retained until their fiber is kept, renders again, or its paused render is dropped; what suspended releases them immediately.
 
-Renders that hydrate or change the visibility of a subtree start over instead, and uncaught errors, hot refresh, and unmounting discard paused work. Resuming is an optimization: a render that starts over must produce the same tree.
+Renders that visit whole lists start over instead: those that hydrate or change the visibility of a subtree, and transitions while view transitions are enabled and a boundary is mounted. Showing content again counts as a change to everything inside it. Uncaught errors, hot refresh, and unmounting discard paused work. Resuming is an optimization: a render that starts over must produce the same tree.
 
 ## Strict Development Rendering
 

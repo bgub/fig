@@ -1784,4 +1784,150 @@ describe("paused-render resuming", () => {
     expect(container.textContent).toBe("11:1:s1--");
     root.unmount();
   });
+
+  it.each(["Activity", "Suspense"])(
+    "revives stable content that hid and reappeared while its render was paused (%s)",
+    async (kind) => {
+      const point = pausePoint();
+      const never = new Promise<void>(() => undefined);
+      let setTab: StateSetter<number> = () => undefined;
+      let setHidden: StateSetter<boolean> = () => undefined;
+      let setLeaf: StateSetter<number> = () => undefined;
+      let live = 0;
+      function Leaf() {
+        const [value, set] = useState(0);
+        setLeaf = set;
+        useBeforePaint((signal) => {
+          live += 1;
+          signal.addEventListener("abort", () => void (live -= 1));
+        }, []);
+        return createElement("b", null, value);
+      }
+      function Gate({ closed }: { closed: boolean }) {
+        if (closed) readPromise(never);
+        return null;
+      }
+      // The same element every time, so its parent can reuse paused work.
+      const leaf = createElement(Leaf, { key: "leaf" });
+      function App() {
+        const [tab, setT] = useState(0);
+        const [hidden, setH] = useState(false);
+        setTab = setT;
+        setHidden = setH;
+        return [
+          kind === "Activity"
+            ? createElement(
+                Activity,
+                { key: "a", mode: hidden ? "hidden" : "visible" },
+                leaf,
+              )
+            : createElement(Suspense, { key: "a", fallback: null }, [
+                leaf,
+                createElement(Gate, { key: "gate", closed: hidden }),
+              ]),
+          createElement(point.Slow, { key: "slow", tab }),
+        ];
+      }
+      const { renderer, container, root } = mountApp(
+        createElement(App, { key: "app" }),
+      );
+      expect(live).toBe(1);
+      point.arm();
+      transition(() => {
+        setLeaf(1);
+        setTab(1);
+      });
+      await waitForHostTurns(1);
+      expect(point.paused()).toBe(true);
+      renderer.flushSync(() => setHidden(true));
+      expect(live).toBe(0);
+      // Joins the paused transition, which rendered Leaf while it was visible.
+      transition(() => {
+        setTab(2);
+        setHidden(false);
+      });
+      await waitForHostTurns(10);
+      expect(container.textContent).toBe("01-");
+      expect(live).toBe(1);
+      root.unmount();
+    },
+  );
+
+  it.each(["a repeated element", "an error fallback", "a restarted list"])(
+    "releases the data of abandoned work when a resumed render pauses again (%s)",
+    async (kind) => {
+      const point = pausePoint();
+      const never = new Promise<void>(() => undefined);
+      let held = 0;
+      const resource = dataResource<[], string>({
+        key: () => ["held"],
+        inactiveRetentionMs: 0,
+        load: ({ signal }) => {
+          held += 1;
+          signal.addEventListener("abort", () => void (held -= 1));
+          return "data";
+        },
+      });
+      let reading = false;
+      let setTab: StateSetter<number> = () => undefined;
+      let setVer: StateSetter<number> = () => undefined;
+      function Reader(_props: { tab?: number }) {
+        return createElement("b", null, reading ? readData(resource) : "");
+      }
+      function Broken(): FigNode {
+        throw new Error("broken");
+      }
+      function Hold({ closed }: { closed: boolean }) {
+        if (closed) readPromise(never);
+        return null;
+      }
+      const reader = createElement(Reader, null);
+      const stable = createElement("p", { key: "stable" });
+      const rows = [0, 1].map((tab) =>
+        createElement(Reader, { key: "r", tab }),
+      );
+      function content(tab: number, ver: number): FigNode {
+        if (kind === "a restarted list") {
+          const list = [stable, rows[tab]];
+          if (tab === 1 && ver === 1)
+            list.push(createElement("s", { key: "new" }));
+          return createElement("div", { key: "content" }, list);
+        }
+        const read = tab === 1 && ver === 0;
+        return kind === "a repeated element"
+          ? read && [reader, reader]
+          : createElement(
+              ErrorBoundary,
+              { key: "content", fallback: reader },
+              read && createElement(Broken, null),
+            );
+      }
+      function App() {
+        const [tab, setT] = useState(0);
+        const [ver, setV] = useState(0);
+        setTab = setT;
+        setVer = setV;
+        return [
+          content(tab, ver),
+          createElement(point.Slow, { key: "slow", tab }),
+          createElement(Hold, { key: "hold", closed: tab === 1 && ver === 1 }),
+        ];
+      }
+      const { renderer, root } = mountApp(createElement(App, { key: "app" }));
+      reading = true;
+      point.arm();
+      transition(() => setTab(1));
+      await waitForHostTurns(1);
+      expect(point.paused()).toBe(true);
+      expect(held).toBe(1);
+      reading = false;
+      renderer.flushSync(() => setVer(1));
+      // Resumes, abandons the readers, and suspends.
+      await waitForHostTurns(10);
+      // Unretained data is dropped on a timer.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(held).toBe(0);
+      root.unmount();
+    },
+  );
 });
