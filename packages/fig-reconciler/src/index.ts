@@ -888,8 +888,9 @@ interface Fiber<
   // Suspense/ErrorBoundary only: attempt ownership when this boundary began,
   // so capture releases all observations and work from its discarded subtree.
   renderCheckpoint?: RenderCheckpoint;
-  // Where hydration was when this Suspense or ErrorBoundary began.
-  hydrationCursor?: HydrationCursor<Container, Instance, TextInstance> | null;
+  // The server node hydration had reached when this Suspense or ErrorBoundary
+  // began.
+  hydrationCursor?: HostNode<Instance, TextInstance> | null;
   hiddenPrimaryChild: Fiber<Container, Instance, TextInstance> | null;
 }
 
@@ -935,7 +936,7 @@ interface ViewTransitionState extends ViewTransitionPlannerState {
 }
 
 type HydrationScope<Container, Instance, TextInstance> =
-  | { kind: "shell" }
+  | { kind: "shell"; boundary?: undefined }
   | {
       kind: "suspense";
       boundary: Fiber<Container, Instance, TextInstance>;
@@ -946,11 +947,6 @@ type HydrationScope<Container, Instance, TextInstance> =
       boundary: Fiber<Container, Instance, TextInstance>;
       state: DehydratedActivityState<Instance>;
     };
-
-interface HydrationCursor<Container, Instance, TextInstance> {
-  parent: Fiber<Container, Instance, TextInstance> | null;
-  next: HostNode<Instance, TextInstance> | null;
-}
 
 interface FiberRoot<Container, Instance, TextInstance>
   extends LaneRoot, ViewTransitionPlannerRoot<Container> {
@@ -2095,10 +2091,10 @@ export function createRenderer<Container, Instance, TextInstance>(
       }
       if (frame === root.hydratingRawText) root.hydratingRawText = null;
       if (frame === root.hydratingPortal) root.hydratingPortal = null;
-      // Only a throw that leaves the Activity abandons its hydration. After one
-      // that is caught inside, the rest still has to match the server HTML.
-      const scope = root.hydrationScope;
-      if (scope?.kind === "activity" && scope.boundary === frame && !mismatch) {
+      // Only a throw that leaves a Suspense or Activity abandons its hydration.
+      // After one that is caught inside, the rest still has to match the server
+      // HTML.
+      if (!mismatch && root.hydrationScope?.boundary === frame) {
         deactivateHydration(root);
       }
       if (
@@ -2118,10 +2114,9 @@ export function createRenderer<Container, Instance, TextInstance>(
   // The discarded content may have claimed server nodes. Its fallback has to
   // match the server HTML from where the boundary began.
   function rewindHydration(root: R, boundary: F): void {
-    const cursor = boundary.hydrationCursor;
-    if (root.hydrationScope === null || cursor == null) return;
-    root.hydrationParent = cursor.parent;
-    root.nextHydratableInstance = cursor.next;
+    if (!isHydrating(root)) return;
+    root.hydrationParent = nextHydrationParent(boundary);
+    root.nextHydratableInstance = boundary.hydrationCursor!;
   }
 
   function completeUnit(root: R, node: F): F | null {
@@ -2156,10 +2151,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     // clone-and-descend bailout), so a capture always has a fresh watermark.
     if (tag === SuspenseTag || tag === ErrorBoundaryTag) {
       node.renderCheckpoint = renderCheckpoint(root.attempt);
-      node.hydrationCursor =
-        root.hydrationScope === null
-          ? null
-          : { parent: root.hydrationParent, next: root.nextHydratableInstance };
+      node.hydrationCursor = root.nextHydratableInstance;
     }
 
     if (alternate !== null && canBailout(node, alternate, root)) {
@@ -4185,8 +4177,6 @@ export function createRenderer<Container, Instance, TextInstance>(
         node.flags |= ViewTransitionStaticFlag;
         break;
       case ErrorBoundaryTag:
-        node.hydrationCursor = null;
-        break;
       case SuspenseTag:
         node.hydrationCursor = null;
         if (fiberSuspenseState(node)?.kind === "dehydrated") {
