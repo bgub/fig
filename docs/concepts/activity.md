@@ -45,6 +45,6 @@ The client leaves that template dehydrated: no fibers, hooks, or hydration work 
 
 If Activity hydration throws, Fig abandons the attempt and leaves the template untouched so a later reveal can retry cleanly. A hydration mismatch falls back to root client rendering.
 
-Suspense may continue streaming inside a hidden Activity. Its segments stage in hidden light-DOM containers because normal id lookup cannot reach a template's content fragment.
+Suspense may continue streaming inside a hidden Activity. Its segments stage in hidden light-DOM containers.
 
-The final `ac` operation moves completed content into the template, or into the live DOM if the Activity revealed early. Server errors use the matching `ax` operation. Either way, the completed boundary hydrates normally when the Activity becomes visible.
+The streaming operations then find their target in the template, or in the live DOM if the Activity revealed early. This works for nested hidden Activities, and for one inside a boundary that is still streaming. Either way, the completed boundary hydrates normally when the Activity becomes visible.

@@ -170,7 +170,7 @@ A Suspense fallback and its streamed primary content begin from the same name cu
 
 Deep branches that suspend more than once may still collide. The browser skips that pair without breaking the reveal.
 
-The inline Suspense operations `s`, `c`, and `ac` collect old and new annotated surfaces and perform their existing DOM move inside a native transition. They share the same mutex as client commits. Browsers without the API use the normal reveal path.
+The inline Suspense operations `s` and `c` collect old and new annotated surfaces and perform their existing DOM move inside a native transition. They share the same mutex as client commits. Browsers without the API use the normal reveal path.
 
 ## Native Lifecycle Checks
 

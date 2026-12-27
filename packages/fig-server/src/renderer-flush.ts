@@ -314,9 +314,6 @@ function writeSegmentRevealScript(
 ): void {
   writeProtocolRuntime(request);
   writeDataOperation(request, boundary);
-  // Partial segments — including those of a hidden-Activity boundary — stage and
-  // fill in light-DOM hidden divs; only the boundary's final reveal (`ac`) moves
-  // the assembled content into the inert activity template.
   writeScript(
     request,
     withAssetGate(
@@ -343,12 +340,7 @@ function writeBoundaryRevealScript(
   const contentRef = jsString(
     segmentId(request, ensureSegmentId(request, boundary.contentSegment)),
   );
-  // Inside a hidden Activity the boundary markers live in the activity
-  // template's inert content; reveal the completion there with `ac`.
-  const call =
-    boundary.activityId === null
-      ? `${RUNTIME_REF}.c(${boundaryRef},${contentRef}${metadataArgument})`
-      : `${RUNTIME_REF}.ac(${jsString(boundary.activityId)},${boundaryRef},${contentRef}${metadataArgument})`;
+  const call = `${RUNTIME_REF}.c(${boundaryRef},${contentRef}${metadataArgument})`;
   writeScript(request, withAssetGate(blockingIds, call));
   writeLateDataOperations(request, boundary);
 }
@@ -646,10 +638,7 @@ function flushClientRenderedBoundary(
     stagedIds.length === 0 && !browser
       ? ""
       : `,${escapeScriptJson(stagedIds)}${browser ? ",1" : ""}`;
-  const call =
-    boundary.activityId === null
-      ? `${RUNTIME_REF}.x(${boundaryRef},${digest},${message}${cleanup})`
-      : `${RUNTIME_REF}.ax(${jsString(boundary.activityId)},${boundaryRef},${digest},${message}${cleanup})`;
+  const call = `${RUNTIME_REF}.x(${boundaryRef},${digest},${message}${cleanup})`;
   boundary.stagedSegmentIds.clear();
   writeScript(request, call);
   // The browser renders this boundary itself, but loads may still wait on

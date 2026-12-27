@@ -54,7 +54,6 @@ import {
   type HeadMetadataHtml,
 } from "./asset-registry.ts";
 import {
-  escapeAttribute,
   escapeText,
   formTextContent,
   hasRenderableChild,
@@ -73,7 +72,7 @@ import {
   hostNamespaceFor,
   type InsertionContext,
 } from "./insertion-context.ts";
-import { activityId, earlyEventCaptureMarkup } from "./protocol.ts";
+import { earlyEventCaptureMarkup } from "./protocol.ts";
 import {
   createPreloadHeaderEntries,
   formatPreloadHeader,
@@ -148,7 +147,6 @@ export interface Request {
   leadingNewlineStack: boolean[];
   nextBoundaryId: number;
   nextSegmentId: number;
-  nextActivityId: number;
   nextViewTransitionId: number;
   nonce?: string;
   onBrowserBailout?: ServerRenderOptions["onBrowserBailout"];
@@ -194,10 +192,6 @@ interface RenderFrame {
   fallbackTasks: Set<Task> | null;
   boundary: SuspenseBoundary | null;
   contextValues: ContextValues;
-  // The nearest enclosing hidden Activity's template id, or null when not inside
-  // one. Threaded so suspended content streamed for that boundary can be revealed
-  // into the activity template's inert content.
-  hiddenActivityId: string | null;
   // A visible Activity, which has no markup, may have started since the last
   // output. The client would take a template that comes next for that one's.
   ambiguousTemplate: boolean;
@@ -263,10 +257,6 @@ export interface Segment {
 }
 
 export interface SuspenseBoundary {
-  // Non-null when this boundary lives inside a hidden Activity: the activity
-  // template id its streamed completion must be revealed into. See `ac`/`ax` in
-  // protocol.ts.
-  activityId: string | null;
   completedSegments: Segment[];
   contentSegment: Segment;
   error: ServerErrorPayload | null;
@@ -366,7 +356,6 @@ export function createServerRenderRequest(
     leadingNewlineStack: [],
     nextBoundaryId: 0,
     nextSegmentId: 0,
-    nextActivityId: 0,
     nextViewTransitionId: 0,
     nonce: options.nonce,
     onBrowserBailout: options.onBrowserBailout,
@@ -402,7 +391,6 @@ export function createServerRenderRequest(
     contextValues: new Map(),
     dispatcher: null,
     fallbackTasks: null,
-    hiddenActivityId: null,
     ambiguousTemplate: false,
     hostAncestors: [],
     insertionContext: "html",
@@ -519,7 +507,6 @@ function forkFrame(
     contextValues: cloneContextValues(frame.contextValues),
     dispatcher: null,
     fallbackTasks,
-    hiddenActivityId: frame.hiddenActivityId,
     ambiguousTemplate: frame.ambiguousTemplate,
     hostAncestors: frame.hostAncestors,
     insertionContext: frame.insertionContext,
@@ -1021,7 +1008,6 @@ function renderSuspense(props: Props, frame: RenderFrame): void {
     frame.insertionContext,
   );
   const boundary: SuspenseBoundary = {
-    activityId: frame.hiddenActivityId,
     completedSegments: [],
     contentSegment,
     error: null,
@@ -1134,24 +1120,13 @@ function renderActivity(props: Props, frame: RenderFrame): void {
 
   // Hidden Activity content streams inside an inert template so neither
   // elements nor bare text render before hydration; the client keeps the
-  // boundary dehydrated until reveal. The template carries an id so Suspense
-  // boundaries that suspend inside it can stream their completions into this
-  // inert content (see `ac`/`ax` in protocol.ts). If another Activity could
-  // claim the template, it also names its owner by the path that useId uses.
-  const id = activityId(frame.request, frame.request.nextActivityId++);
+  // boundary dehydrated until reveal. If another Activity could claim the
+  // template, it names its owner by the path that useId uses.
   const owner = frame.ambiguousTemplate ? framePath(frame) : "";
-  frame.segment.write(
-    `<template ${ACTIVITY_TEMPLATE_ATTRIBUTE}="${owner}" id="${escapeAttribute(id)}">`,
-  );
+  frame.segment.write(`<template ${ACTIVITY_TEMPLATE_ATTRIBUTE}="${owner}">`);
   frame.ambiguousTemplate = false;
-  const previousHiddenActivityId = frame.hiddenActivityId;
-  frame.hiddenActivityId = id;
-  try {
-    renderChildren(props.children, frame);
-  } finally {
-    frame.hiddenActivityId = previousHiddenActivityId;
-    frame.ambiguousTemplate = false;
-  }
+  renderChildren(props.children, frame);
+  frame.ambiguousTemplate = false;
   frame.segment.write("</template>");
 }
 

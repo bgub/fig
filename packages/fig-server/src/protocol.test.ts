@@ -8,20 +8,6 @@ import {
 } from "./protocol.ts";
 
 interface TestRuntime {
-  ac(
-    activityId: string,
-    boundaryId: string,
-    segmentId: string,
-    metadata?: MetadataSnapshotEntry[],
-  ): void;
-  ax(
-    activityId: string,
-    boundaryId: string,
-    digest: string,
-    message: string,
-    stagedIds?: string[],
-    browser?: boolean,
-  ): void;
   c(
     boundaryId: string,
     segmentId: string,
@@ -41,7 +27,7 @@ type RetriableComment = Comment & { __figRetry?: () => void };
 
 // Evaluate the inline runtime against the real (happy-dom) document, exactly
 // as a browser would; template content is a real inert DocumentFragment, so
-// the `e.content || e` branches in the ops are exercised for real.
+// the lookup in its content is exercised for real.
 function installRuntime(): TestRuntime {
   const globalScope: { __figSSR?: TestRuntime } = {};
 
@@ -79,6 +65,13 @@ function createPendingBoundary(parent: ParentNode): {
   parent.append(start, boundaryPlaceholder, fallback, end);
 
   return { boundaryPlaceholder, calls, end, fallback, start };
+}
+
+function createActivityTemplate(parent: ParentNode): HTMLTemplateElement {
+  const activity = document.createElement("template");
+  activity.setAttribute("data-fig-activity", "");
+  parent.append(activity);
+  return activity;
 }
 
 function appendCompletedSegment(root: HTMLElement): {
@@ -246,13 +239,8 @@ describe("server streaming protocol", () => {
     (activity, browser) => {
       const root = document.createElement("div");
       document.body.append(root);
-      const target = activity ? document.createElement("template") : root;
-      if (target instanceof HTMLTemplateElement) {
-        target.id = "activity";
-        root.append(target);
-      }
       const { start, boundaryPlaceholder } = createPendingBoundary(
-        target instanceof HTMLTemplateElement ? target.content : target,
+        activity ? createActivityTemplate(root).content : root,
       );
       const staged = document.createElement("div");
       staged.id = "staged";
@@ -264,21 +252,11 @@ describe("server streaming protocol", () => {
         expect(keep.isConnected).toBe(true);
       };
       const runtime = installRuntime();
-      if (activity)
-        runtime.ax(
-          "activity",
-          "b",
-          "",
-          "",
-          ["staged", "already-moved"],
-          browser,
-        );
-      else runtime.x("b", "", "", ["staged", "already-moved"], browser);
+      runtime.x("b", "", "", ["staged", "already-moved"], browser);
       expect(staged.isConnected).toBe(false);
       boundaryPlaceholder.remove();
       root.append(staged);
-      if (activity) runtime.ax("activity", "b", "", "", ["staged"], browser);
-      else runtime.x("b", "", "", ["staged"], browser);
+      runtime.x("b", "", "", ["staged"], browser);
       expect(staged.isConnected).toBe(false);
     },
   );
@@ -574,11 +552,8 @@ describe("server streaming protocol", () => {
 
   it("completes Activity-hidden boundaries inside real template content", () => {
     // The boundary markers live inside a real <template>'s content fragment,
-    // which getElementById cannot reach — the `ac` op must resolve them
-    // through the template's inert content.
-    const activity = document.createElement("template");
-    activity.id = "a";
-    document.body.append(activity);
+    // which document.getElementById cannot reach.
+    const activity = createActivityTemplate(document.body);
     const { boundaryPlaceholder, calls, end, fallback, start } =
       createPendingBoundary(activity.content);
 
@@ -589,7 +564,7 @@ describe("server streaming protocol", () => {
     segment.append(completed);
     document.body.append(segment);
 
-    installRuntime().ac("a", "b", "s");
+    installRuntime().c("b", "s");
 
     expect(Array.from(activity.content.childNodes)).toEqual([
       start,
@@ -603,32 +578,40 @@ describe("server streaming protocol", () => {
     expect(calls).toEqual(["retry"]);
   });
 
-  it("completes Activity-hidden boundaries from light DOM after Activity reveal", () => {
-    const root = document.createElement("div");
-    document.body.append(root);
-    const { boundaryPlaceholder, calls, end, fallback, start } =
-      createPendingBoundary(root);
-    const { after, completed, segment } = appendCompletedSegment(root);
+  it("finds targets in nested hidden Activities", () => {
+    // In SVG a template is an ordinary element without content.
+    document.body.innerHTML =
+      '<svg><template data-fig-activity=""></template></svg>';
+    createActivityTemplate(document.body);
+    const outer = createActivityTemplate(document.body);
+    const inner = createActivityTemplate(outer.content);
+    const { start } = createPendingBoundary(inner.content);
+    const placeholder = document.createElement("template");
+    placeholder.id = "p";
+    inner.content.append(placeholder);
+    for (const id of ["s", "partial"]) {
+      const segment = document.createElement("div");
+      segment.id = id;
+      segment.textContent = id;
+      document.body.append(segment);
+    }
 
-    installRuntime().ac("already-revealed", "b", "s");
+    const runtime = installRuntime();
+    runtime.s("p", "partial");
+    runtime.c("b", "s");
 
-    expect(Array.from(root.childNodes)).toEqual([start, completed, end, after]);
-    expect(segment.parentNode).toBeNull();
-    expect(boundaryPlaceholder.parentNode).toBeNull();
-    expect(fallback.parentNode).toBeNull();
+    expect(inner.content.textContent).toBe("spartial");
     expect(start.data).toBe("fig:suspense:completed");
-    expect(calls).toEqual(["retry"]);
+    expect(document.querySelector("div")).toBeNull();
   });
 
   it("marks Activity-hidden client-rendered boundaries inside real template content", () => {
-    const activity = document.createElement("template");
-    activity.id = "a";
-    document.body.append(activity);
+    const activity = createActivityTemplate(document.body);
     const { boundaryPlaceholder, calls, start } = createPendingBoundary(
       activity.content,
     );
 
-    installRuntime().ax("a", "b", "digest-1", "Server failed");
+    installRuntime().x("b", "digest-1", "Server failed");
 
     expect(start.data).toBe("fig:suspense:client");
     expect(boundaryPlaceholder.dataset.dgst).toBe("digest-1");
@@ -722,12 +705,13 @@ describe("server streaming protocol", () => {
     expect(startViewTransition).not.toHaveBeenCalled();
     expect(document.title).not.toBe("Orphaned title");
 
-    // Missing boundary for `ac`
+    // Missing boundary for `c` beside a hidden Activity
+    createActivityTemplate(document.body);
     const stageB = document.createElement("div");
     stageB.innerHTML =
       '<div hidden id="s-b"><span data-fig-vt-name="x">Hi</span></div>';
     document.body.append(stageB);
-    runtime.ac("missing-a", "missing-b", "s-b");
+    runtime.c("missing-b", "s-b");
     expect(document.getElementById("s-b")).toBeNull();
     expect(startViewTransition).not.toHaveBeenCalled();
 

@@ -141,7 +141,7 @@ The shell head describes the visible fallback branch. When primary content chang
 
 Each flush pass becomes one encoded stream chunk, and every chunk ends on complete HTML markup. Frameworks may safely interleave bootstrap or Payload frames between chunks.
 
-Suspended work has its own task and render scope. A task retains provider values, id path, host ancestors, select state, component stack, and enclosing hidden Activity. When it resumes, it writes into a child segment at the original cursor. Siblings continue rendering while it waits.
+Suspended work has its own task and render scope. A task retains provider values, id path, host ancestors, select state, and component stack. When it resumes, it writes into a child segment at the original cursor. Siblings continue rendering while it waits.
 
 This guarantees that resumed output—including ids and context values—matches a render where the promise had already been settled.
 

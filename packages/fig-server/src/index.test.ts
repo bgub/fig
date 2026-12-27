@@ -336,7 +336,7 @@ describe("@bgub/fig-server", () => {
 
     // Bare text and elements alike stay invisible until hydration.
     expect(html).toBe(
-      '<main><template data-fig-activity="" id="a-0">secret <span>Hidden</span></template><span>Visible</span></main>',
+      '<main><template data-fig-activity="">secret <span>Hidden</span></template><span>Visible</span></main>',
     );
   });
 
@@ -360,7 +360,7 @@ describe("@bgub/fig-server", () => {
     }
 
     await expect(renderToHtml(createElement(App, null))).resolves.toBe(
-      '<main><template data-fig-activity="" id="a-0"><label for="fig-0-0-0-0-0">Secret<input id="fig-0-0-0-0-0"></label></template></main>',
+      '<main><template data-fig-activity=""><label for="fig-0-0-0-0-0">Secret<input id="fig-0-0-0-0-0"></label></template></main>',
     );
   });
 
@@ -385,11 +385,11 @@ describe("@bgub/fig-server", () => {
       ),
     ).resolves.toBe(
       "<main>" +
-        '<template data-fig-activity="" id="a-0"><i></i></template>' +
-        '<template data-fig-activity="0-1-0" id="a-1"><i></i></template>' +
-        '<template data-fig-activity="" id="a-2"><i></i></template>' +
-        '<template data-fig-activity="0-3" id="a-3"><i></i></template>' +
-        '<b></b><template data-fig-activity="" id="a-4"><i></i></template>' +
+        '<template data-fig-activity=""><i></i></template>' +
+        '<template data-fig-activity="0-1-0"><i></i></template>' +
+        '<template data-fig-activity=""><i></i></template>' +
+        '<template data-fig-activity="0-3"><i></i></template>' +
+        '<b></b><template data-fig-activity=""><i></i></template>' +
         "</main>",
     );
   });
@@ -2352,19 +2352,19 @@ describe("@bgub/fig-server", () => {
 
     const html = await readStream(result.stream);
 
-    // The hidden Activity template carries an id and holds the pending boundary.
-    expect(html).toContain('<template data-fig-activity="" id="test-a-0">');
+    // The hidden Activity template holds the pending boundary.
+    expect(html).toContain('<template data-fig-activity="">');
     expect(html).toContain("<!--fig:suspense:pending:0-->");
     expect(html).toContain("<em>Loading</em>");
-    // The completion is revealed into the activity template content via `ac` —
+    // The completion is revealed into the activity template content via `c` —
     // not a client render (`x`) as the old degradation did.
     expect(html).toContain("<span>Ready</span>");
-    expect(html).toMatch(/__figSSR\.ac\("test-a-0",/);
+    expect(html).toMatch(/__figSSR\.c\("test-b-0",/);
     expect(html).not.toContain("__figSSR.x(");
     expect(html).not.toContain("is client-rendered after reveal");
   });
 
-  it("marks failed Suspense inside hidden Activity with an Activity-aware client render script", async () => {
+  it("marks failed Suspense inside hidden Activity with a client render script", async () => {
     const pending = deferred<string>();
 
     function Message() {
@@ -2395,12 +2395,11 @@ describe("@bgub/fig-server", () => {
 
     const html = await readStream(result.stream);
 
-    expect(html).toContain('<template data-fig-activity="" id="test-a-0">');
+    expect(html).toContain('<template data-fig-activity="">');
     expect(html).toContain("<!--fig:suspense:pending:0-->");
     expect(html).toContain(
-      '__figSSR.ax("test-a-0","test-b-0","hidden-digest","",["test-s-0"])',
+      '__figSSR.x("test-b-0","hidden-digest","",["test-s-0"])',
     );
-    expect(html).not.toContain('__figSSR.x("test-b-0"');
   });
 
   it("renders error boundary children on the server", async () => {
