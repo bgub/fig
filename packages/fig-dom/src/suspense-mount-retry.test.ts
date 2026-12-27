@@ -6,6 +6,7 @@ import {
   createDataStore,
   dataResource,
   readData,
+  transition,
   useState,
   useMemo,
   useId,
@@ -186,3 +187,78 @@ it("retains hook identity and mounts effects only after repeated retries reveal"
   }
   expect(liveEffects).toBe(0);
 });
+
+// The outer boundary has never shown its content, so the inner one is new too,
+// even though an earlier attempt already rendered it.
+it.each([
+  ["an update", "removed"],
+  ["an update", "kept"],
+  ["a transition", "removed"],
+  ["a transition", "kept"],
+])(
+  "shows the fallback of a nested boundary that suspends as its outer one reveals in %s: content %s",
+  async (kind, content) => {
+    const never = deferred<string>();
+    const gate = deferred<string>();
+    const container = document.createElement("div");
+    const errors: unknown[] = [];
+    const root = createRoot(container, {
+      onUncaughtError: (error) => errors.push(error),
+    });
+    let liveEffects = 0;
+    function Leaf() {
+      useBeforePaint((signal) => {
+        liveEffects += 1;
+        signal.addEventListener("abort", () => (liveEffects -= 1));
+      }, []);
+      return h("b", null, "leaf");
+    }
+    function Pending({ on }: { on: Promise<string> }) {
+      return h("i", null, readPromise(on));
+    }
+    const inner = (...children: unknown[]) =>
+      h(Suspense, { fallback: "inner" }, ...(children as never[]));
+    try {
+      flushSync(() =>
+        root.render(
+          h(
+            Suspense,
+            { fallback: "outer" },
+            inner(h(Leaf)),
+            h(Pending, { on: never.promise }),
+          ),
+        ),
+      );
+      expect(container.innerHTML).toBe("outer");
+
+      const update = () =>
+        root.render(
+          h(
+            Suspense,
+            { fallback: "outer" },
+            inner(
+              content === "kept" ? h(Leaf) : null,
+              h(Pending, { on: gate.promise }),
+            ),
+          ),
+        );
+      if (kind === "a transition") transition(update);
+      else flushSync(update);
+      await waitForHostTurns();
+      expect(errors).toEqual([]);
+      expect(container.innerHTML).toBe("inner");
+      expect(liveEffects).toBe(0);
+
+      gate.resolve("ready");
+      await waitForHostTurns();
+      expect(errors).toEqual([]);
+      expect(container.innerHTML).toBe(
+        content === "kept" ? "<b>leaf</b><i>ready</i>" : "<i>ready</i>",
+      );
+      expect(liveEffects).toBe(content === "kept" ? 1 : 0);
+    } finally {
+      flushSync(() => root.unmount());
+    }
+    expect(liveEffects).toBe(0);
+  },
+);
