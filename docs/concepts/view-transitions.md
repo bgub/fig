@@ -108,7 +108,7 @@ During an eligible commit, the reconciler finds changed surfaces and classifies 
 
 A fiber without a committed counterpart is not automatically new. Fig leaves untouched permanent fibers in place, so only a fiber without a counterpart that is itself placed is new. There are two exceptions, which are new but not placed: fibers that hydrate server HTML, and the primary that Suspense creates when it first shows its content. An untouched boundary describes its old surface itself. Below a node that mounts, nothing was on screen: a fiber there may still have a counterpart that an earlier suspended attempt left, but Fig treats it as new, and removing it is not an exit. If it is in an Activity that is now hidden, it does not animate at all. Hydrated content is also not an enter because its pixels were already visible.
 
-Moved keyed boundaries count as updates, also when they are deep inside a moved element whose content did not change. A sibling reorder marks the level as layout-changing so nearby transition surfaces can be measured too.
+Moved keyed boundaries count as updates, also when they are deep inside a moved element whose content did not change. Inserting, removing, or reordering a sibling marks the level as layout-changing, so the boundaries around it are measured too and slide when they moved.
 
 The innermost boundary owns an update, allowing an inner animation even when an outer boundary has `update="none"`. The outermost boundary owns enter and exit. Hidden Activity content is skipped; content that hides in this commit may animate its old side away.
 
@@ -116,7 +116,7 @@ Two live boundaries resolving to the same unpaired name cause a development warn
 
 ## Measurement And Commit
 
-Before mutation, Fig measures old surfaces and temporarily applies transition names. Exits already outside the viewport are removed from the plan. Each side is measured in full before any name on it is written, so a commit forces one layout per side rather than one per surface.
+Before mutation, Fig measures old surfaces and temporarily applies transition names. Exits already outside the viewport are removed from the plan. So are layout-only candidates more than one screen away from it, because naming every item of a long list makes the browser's capture slow. If such an item lands in the viewport, it fades in at its new place instead of sliding. Each side is measured in full before any name on it is written, so a commit forces one layout per side rather than one per surface.
 
 The host then runs the normal mutation work inside one `document.startViewTransition` callback. Before the browser captures the new state, Fig measures again:
 
@@ -131,7 +131,7 @@ During a streamed reveal, hydration may attach while the browser is capturing an
 
 ## Root Snapshot
 
-The browser captures the whole page by default. Fig cancels that root snapshot when all layout changes are already covered by named surfaces. Untouched regions then remain live and interactive while those groups animate.
+The browser captures the whole page by default. Fig cancels that root snapshot when all layout changes are already covered by named surfaces, and when no named surface animates in the end. An insertion that moves nothing and has nothing to enter therefore looks like an ordinary update. Untouched regions then remain live and interactive while those groups animate.
 
 Changes outside a transition boundary, parent-affecting size changes, or shortened surface lists keep the root snapshot for ordinary transitions. Pure keyed moves may still cancel it because the moved surfaces animate on their own. Interruptible commits always cancel the root snapshot so live controls outside explicit surfaces remain pointer-interactive; uncovered layout changes update immediately instead of animating as part of the root.
 
@@ -180,6 +180,6 @@ The probes do not enumerate document animations and do not cover the historical 
 
 ## Known Gaps
 
-- A boundary shifted only by an inserted sibling may not be collected unless its parent also has work.
+- A boundary shifted only by a plain element that changed its size, or by a change in another container, is not collected, so it jumps to its new place.
 - A boundary whose every change belongs to a nested boundary has no change of its own, so it is not collected and its own box does not interpolate. Wrapping a resizing frame around individually named children therefore animates the children while the frame snaps; name the frame instead and let its old and new images carry the children.
 - Content updates always animate; Fig does not yet remove width/height animation when size is unchanged.

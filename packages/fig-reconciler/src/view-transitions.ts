@@ -53,6 +53,8 @@ export interface ViewTransitionSurfaceMeasurement {
   absolutelyPositioned: boolean;
   height: number;
   inViewport: boolean;
+  /** Whether the surface is more than a screen away from the viewport. */
+  far?: boolean;
   width: number;
   x: number;
   y: number;
@@ -244,10 +246,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
         !layoutChanged && cursor !== null;
         cursor = cursor.sibling
       ) {
-        layoutChanged =
-          (cursor.flags & PlacementFlag) !== 0 &&
-          !mounting &&
-          committedFiber(cursor) !== null;
+        layoutChanged = !mounting && (cursor.flags & PlacementFlag) !== 0;
       }
 
       for (let cursor = node; cursor !== null; cursor = cursor.sibling) {
@@ -570,10 +569,12 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
   ): void {
     measureSurfaces(plan.oldSurfaces);
     for (const surface of plan.oldSurfaces) {
+      const { measurement } = surface;
       if (
-        isExit(surface) &&
-        surface.measurement !== null &&
-        !surface.measurement.inViewport
+        measurement !== null &&
+        (isExit(surface)
+          ? !measurement.inViewport
+          : !surface.mustAnimate && measurement.far === true)
       ) {
         surface.skipped = true;
         continue;
@@ -616,6 +617,15 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
       }
 
       if (surface.phase === "update") {
+        if (
+          oldSurface === undefined &&
+          !surface.mustAnimate &&
+          measurement !== null &&
+          !measurement.inViewport
+        ) {
+          surface.skipped = true;
+          continue;
+        }
         const before = oldSurface?.measurement ?? null;
         if (before !== null && measurement !== null) {
           const moved =
@@ -652,7 +662,14 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
       }
     }
 
-    result.cancelRootSnapshot = plan.options.interrupt || !rootAffected;
+    // The page only fades along with a surface. When every candidate turned out
+    // not to move, the commit should look as if no transition ran.
+    const animates = (surface: ViewTransitionSurface<Instance>) =>
+      !surface.skipped;
+    result.cancelRootSnapshot =
+      plan.options.interrupt ||
+      !rootAffected ||
+      !(plan.newSurfaces.some(animates) || plan.oldSurfaces.some(animates));
     return result;
   }
 

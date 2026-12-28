@@ -376,6 +376,12 @@ function measureViewTransitionSurface(
     absolutelyPositioned,
     height: rect.height,
     inViewport,
+    far:
+      view !== null &&
+      (rect.bottom < -view.innerHeight ||
+        rect.top > 2 * view.innerHeight ||
+        rect.right < -view.innerWidth ||
+        rect.left > 2 * view.innerWidth),
     width: rect.width,
     x: rect.left,
     y: rect.top,
