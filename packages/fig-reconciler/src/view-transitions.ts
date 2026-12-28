@@ -263,12 +263,16 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
         }
         if (isStablyHiddenBoundary(cursor)) continue;
 
-        const ownPlacement = (cursor.flags & PlacementFlag) !== 0;
-        const cursorPlaced = placed || ownPlacement;
+        const cursorPlaced = placed || (cursor.flags & PlacementFlag) !== 0;
+        const hydrating =
+          ((cursor.flags | cursor.subtreeFlags) & HydrationFlag) !== 0;
         // Content this render skipped has no counterpart either, but only a new
-        // node is also placed itself.
+        // node is also placed itself, or hydrates.
         const current = committedFiber(cursor);
-        const mounts = mounting || (ownPlacement && current === null);
+        const mounts =
+          mounting ||
+          (current === null &&
+            (hydrating || (cursor.flags & PlacementFlag) !== 0));
         if (!isBoundary) {
           if (cursor.tag === PortalTag) continue;
           if (changes !== 0 && !insideBoundary) rootAffected = true;
@@ -306,9 +310,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
           continue;
         }
 
-        if (((cursor.flags | cursor.subtreeFlags) & HydrationFlag) !== 0) {
-          continue;
-        }
+        if (hydrating) continue;
         const contentChanged =
           changes !== 0 ||
           changedBoundaries.has(cursor) ||
@@ -444,8 +446,8 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
     return (node.flags & WorkFiberFlag) !== 0 ? node.alternate : null;
   }
 
-  // The one new fiber that is not placed itself: what Suspense wraps around
-  // content that it shows for the first time.
+  // Outside hydration, the one new fiber that is not placed itself: what
+  // Suspense wraps around content that it shows for the first time.
   function revealsNewPrimary(
     node: PlannerFiber,
     current: PlannerFiber,
