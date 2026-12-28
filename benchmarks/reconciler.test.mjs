@@ -5,30 +5,45 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { describe, it } from "node:test";
+import { before, describe, it } from "node:test";
 
 const execFileAsync = promisify(execFile);
 const workspaceRoot = fileURLToPath(new URL("..", import.meta.url));
 
 void describe("bench-reconciler", () => {
+  // The benchmarks need this build too, and then find it in the cache. It can
+  // take most of a minute on a busy CI machine, so no test's timeout covers it.
+  before(async () => {
+    await execFileAsync(
+      "pnpm",
+      [
+        "exec",
+        "turbo",
+        "run",
+        "build",
+        "--filter=@bgub/fig-server...",
+        "--filter=@bgub/fig-reconciler...",
+      ],
+      {
+        cwd: workspaceRoot,
+        env: { ...process.env, NODE_ENV: "production" },
+        maxBuffer: 1024 * 1024 * 10,
+      },
+    );
+  });
+
   void it(
     "releases unmounted Suspense samples in both runtimes",
     { timeout: 60_000 },
     async () => {
-      const options = {
-        cwd: workspaceRoot,
-        env: { ...process.env, NODE_ENV: "production" },
-        timeout: 60_000,
-      };
-      await execFileAsync(
-        "pnpm",
-        ["exec", "turbo", "run", "build", "--filter=@bgub/fig-reconciler..."],
-        options,
-      );
       await execFileAsync(
         process.execPath,
         ["--expose-gc", "benchmarks/fixtures/suspense-retention.mjs"],
-        options,
+        {
+          cwd: workspaceRoot,
+          env: { ...process.env, NODE_ENV: "production" },
+          timeout: 60_000,
+        },
       );
     },
   );
