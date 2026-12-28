@@ -263,13 +263,18 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
         }
         if (isStablyHiddenBoundary(cursor)) continue;
 
-        const cursorPlaced = placed || (cursor.flags & PlacementFlag) !== 0;
+        const ownPlacement = (cursor.flags & PlacementFlag) !== 0;
+        const cursorPlaced = placed || ownPlacement;
+        // Content this render skipped has no counterpart either, but only a new
+        // node is also placed itself.
+        const current = committedFiber(cursor);
+        const mounts = mounting || (ownPlacement && current === null);
         if (!isBoundary) {
           if (cursor.tag === PortalTag) continue;
           if (changes !== 0 && !insideBoundary) rootAffected = true;
           collectFinished(
             cursor.child,
-            mounting || committedFiber(cursor) === null,
+            mounts || (current !== null && revealsNewPrimary(cursor, current)),
             cursorPlaced,
             insideBoundary,
             layoutChanged || changes !== 0,
@@ -279,7 +284,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
 
         if (cursorPlaced) {
           const paired = pairWithExit(cursor);
-          if (!paired && !mounting && committedFiber(cursor) !== null) {
+          if (!paired && !mounts) {
             collectUpdate(cursor, false);
           } else {
             if (!insideBoundary) rootAffected = true;
@@ -437,6 +442,22 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
   // alternate can be left over from an abandoned render.
   function committedFiber(node: PlannerFiber): PlannerFiber | null {
     return (node.flags & WorkFiberFlag) !== 0 ? node.alternate : null;
+  }
+
+  // The one new fiber that is not placed itself: what Suspense wraps around
+  // content that it shows for the first time.
+  function revealsNewPrimary(
+    node: PlannerFiber,
+    current: PlannerFiber,
+  ): boolean {
+    const child = node.child;
+    return (
+      child !== null &&
+      child.tag === ActivityTag &&
+      child.type === null &&
+      child !== current.child &&
+      committedFiber(child) === null
+    );
   }
 
   function isStablyHiddenBoundary(node: PlannerFiber): boolean {

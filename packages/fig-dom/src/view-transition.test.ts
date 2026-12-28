@@ -2595,6 +2595,64 @@ describe("ViewTransition", () => {
     }
   });
 
+  it("moves boundaries inside unchanged content of a moved element", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const events: string[] = [];
+    const ownerDocument = document as unknown as MockViewTransitionDocument;
+    const previousStart = ownerDocument.startViewTransition;
+    ownerDocument.startViewTransition = (update) => {
+      update();
+      return { finished: Promise.resolve(), ready: Promise.resolve() };
+    };
+    const card = (id: string) =>
+      createElement(
+        "article",
+        null,
+        createElement(
+          ViewTransition,
+          {
+            name: id,
+            onTransition: (event) => void events.push(`${id} ${event.phase}`),
+          },
+          createElement("section", { id }, id),
+        ),
+      );
+    // The same elements each time, so the render skips them.
+    const cards = {
+      a: card("a"),
+      b: card("b"),
+      // Reaches the boundary through content that a Suspense shows.
+      c: createElement(Suspense, { fallback: "wait" }, card("c")),
+      d: card("d"),
+    };
+    const app = (order: (keyof typeof cards)[]) =>
+      createElement(
+        "main",
+        null,
+        order.map((id) => createElement("div", { key: id }, cards[id])),
+      );
+
+    try {
+      const root = createRoot(container);
+      await act(() => root.render(app(["a", "b", "c"])));
+      stubDomOrderRects(container, "section");
+      await act(() => transition(() => root.render(app(["c", "a", "b"]))));
+      await Promise.resolve();
+      expect(container.textContent).toBe("cab");
+      expect(events.sort()).toEqual(["a update", "b update", "c update"]);
+
+      // One that is really new still enters.
+      events.length = 0;
+      await act(() => transition(() => root.render(app(["d", "c", "a", "b"]))));
+      await Promise.resolve();
+      expect(events).toContain("d enter");
+    } finally {
+      ownerDocument.startViewTransition = previousStart;
+      container.remove();
+    }
+  });
+
   it("keeps unrelated explicit names that share a prefix", async () => {
     const container = document.createElement("div");
     document.body.append(container);

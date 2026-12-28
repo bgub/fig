@@ -106,9 +106,9 @@ During an eligible commit, the reconciler finds changed surfaces and classifies 
 - **Update:** the innermost boundary whose content or surrounding layout changed.
 - **Share:** an exiting explicit name paired with an entering boundary of the same name.
 
-A fiber without a committed counterpart is not automatically new. Fig leaves untouched permanent fibers in place, so placement flags are the reliable enter signal. An untouched boundary describes its old surface itself. Below a node that mounts, nothing was on screen: a fiber there may still have a counterpart that an earlier suspended attempt left, but Fig treats it as new, and removing it is not an exit. If it is in an Activity that is now hidden, it does not animate at all. Hydrated content is also not an enter because its pixels were already visible.
+A fiber without a committed counterpart is not automatically new. Fig leaves untouched permanent fibers in place, so only a fiber without a counterpart that is itself placed is new. The exception is the primary that Suspense creates when it first shows its content: it is new, but not placed. An untouched boundary describes its old surface itself. Below a node that mounts, nothing was on screen: a fiber there may still have a counterpart that an earlier suspended attempt left, but Fig treats it as new, and removing it is not an exit. If it is in an Activity that is now hidden, it does not animate at all. Hydrated content is also not an enter because its pixels were already visible.
 
-Moved keyed boundaries count as updates. A sibling reorder marks the level as layout-changing so nearby transition surfaces can be measured too.
+Moved keyed boundaries count as updates, also when they are deep inside a moved element whose content did not change. A sibling reorder marks the level as layout-changing so nearby transition surfaces can be measured too.
 
 The innermost boundary owns an update, allowing an inner animation even when an outer boundary has `update="none"`. The outermost boundary owns enter and exit. Hidden Activity content is skipped; content that hides in this commit may animate its old side away.
 
