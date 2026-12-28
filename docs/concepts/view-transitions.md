@@ -108,7 +108,7 @@ During an eligible commit, the reconciler finds changed surfaces and classifies 
 
 A fiber without a committed counterpart is not automatically new. Fig leaves untouched permanent fibers in place, so only a fiber without a counterpart that is itself placed is new. There are two exceptions, which are new but not placed: fibers that hydrate server HTML, and the primary that Suspense creates when it first shows its content. An untouched boundary describes its old surface itself. Below a node that mounts, nothing was on screen: a fiber there may still have a counterpart that an earlier suspended attempt left, but Fig treats it as new, and removing it is not an exit. If it is in an Activity that is now hidden, it does not animate at all. Hydrated content is also not an enter because its pixels were already visible.
 
-Moved keyed boundaries count as updates, also when they are deep inside a moved element whose content did not change. Inserting, removing, or reordering a sibling marks the level as layout-changing, so the boundaries around it are measured too and slide when they moved.
+Moved keyed boundaries count as updates, also when they are deep inside a moved element whose content did not change. Inserting, removing, or reordering a sibling other than a portal marks the level as layout-changing, so the boundaries around it are measured too and slide when they moved.
 
 The innermost boundary owns an update, allowing an inner animation even when an outer boundary has `update="none"`. The outermost boundary owns enter and exit. Hidden Activity content is skipped; content that hides in this commit may animate its old side away.
 
@@ -116,7 +116,7 @@ Two live boundaries resolving to the same unpaired name cause a development warn
 
 ## Measurement And Commit
 
-Before mutation, Fig measures old surfaces and temporarily applies transition names. Exits already outside the viewport are removed from the plan. So are layout-only candidates more than one screen away from it, because naming every item of a long list makes the browser's capture slow. If such an item lands in the viewport, it fades in at its new place instead of sliding. Each side is measured in full before any name on it is written, so a commit forces one layout per side rather than one per surface.
+Before mutation, Fig measures old surfaces and temporarily applies transition names. Exits already outside the viewport are removed from the plan. So are layout-only candidates (moved or pushed, not updated in place) more than one screen away from it, because naming every item of a long list makes the browser's capture slow. If such an item lands in the viewport, it fades in at its new place instead of sliding. Each side is measured in full before any name on it is written, so a commit forces one layout per side rather than one per surface.
 
 The host then runs the normal mutation work inside one `document.startViewTransition` callback. Before the browser captures the new state, Fig measures again:
 
@@ -125,13 +125,13 @@ The host then runs the normal mutation work inside one `document.startViewTransi
 - layout-only candidates animate only when their geometry changed; and
 - a resize that affects parent layout keeps the root snapshot active.
 
-If a layout candidate did not move, Fig removes its live name and hides the already-captured old pseudo-group with a zero-duration animation. Author styles are restored when the transition becomes ready. They come from the props last committed to each host element, so a stale capture restores the previous styles and a published one keeps the new styles. Hosts without measurement support keep every candidate.
+If the plan held only layout candidates and none of them moved, Fig skips the native transition, so the commit looks like an ordinary update and later transitions do not wait for it. Otherwise, if a layout candidate did not move, Fig removes its live name and hides the already-captured old pseudo-group with a zero-duration animation. Author styles are restored when the transition becomes ready. They come from the props last committed to each host element, so a stale capture restores the previous styles and a published one keeps the new styles. Hosts without measurement support keep every candidate.
 
 During a streamed reveal, hydration may attach while the browser is capturing annotated surfaces. Hydration diagnostics ignore inline `view-transition-name` and `view-transition-class` declarations that match the element's `data-fig-vt-*` annotations; when every inline declaration matches, the `style` attribute itself is also omitted from the diagnostic. Unrelated server-only styles on the same element are still reported.
 
 ## Root Snapshot
 
-The browser captures the whole page by default. Fig cancels that root snapshot when all layout changes are already covered by named surfaces, and when no named surface animates in the end. An insertion that moves nothing and has nothing to enter therefore looks like an ordinary update. Untouched regions then remain live and interactive while those groups animate.
+The browser captures the whole page by default. Fig cancels that root snapshot when all layout changes are already covered by named surfaces. Untouched regions then remain live and interactive while those groups animate.
 
 Changes outside a transition boundary, parent-affecting size changes, or shortened surface lists keep the root snapshot for ordinary transitions. Pure keyed moves may still cancel it because the moved surfaces animate on their own. Interruptible commits always cancel the root snapshot so live controls outside explicit surfaces remain pointer-interactive; uncovered layout changes update immediately instead of animating as part of the root.
 
