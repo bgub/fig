@@ -1034,10 +1034,10 @@ interface FiberRoot<Container, Instance, TextInstance>
   results: ComponentResults[] | null;
   // How many fibers this attempt has begun. If the last one got no further than
   // those before it, the first rebuildSteps are for catching up with them, and
-  // newWork has the ones among them that did not come from a kept result.
+  // kept has the components among them that took an earlier result.
   steps: number;
   rebuildSteps: number;
-  newWork: Set<Fiber<Container, Instance, TextInstance>> | null;
+  kept: Set<Fiber<Container, Instance, TextInstance>> | null;
   // Updates dispatched during that attempt. Marking their fibers waits for its
   // outcome: the attempt must neither re-render them nor owe their lanes, and a
   // committed reveal changes the lane of updates in a hidden Activity.
@@ -1179,6 +1179,9 @@ export function createRenderer<Container, Instance, TextInstance>(
   let hookIndex = 0;
   let localIdCounter = 0;
   let renderingData: DataRead[] | null = null;
+  // How long this turn has rebuilt the tree, and when that was last counted.
+  let rebuildTime = 0;
+  let lastTime = 0;
 
   function installCommitCoordinator(
     coordinator: ReconcilerCommitCoordinator<Container, Instance>,
@@ -1388,7 +1391,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       results: null,
       steps: 0,
       rebuildSteps: 0,
-      newWork: null,
+      kept: null,
       interleaved: [],
       hydrationScope: null,
       hydrationParent: null,
@@ -1935,7 +1938,8 @@ export function createRenderer<Container, Instance, TextInstance>(
       nextLanes !== NoLanes &&
       nextLanes !== root.renderLanes
     ) {
-      const saved = root.savedResults.get(root.renderLanes);
+      // Revealing an Activity can have added the offscreen lane.
+      const saved = root.savedResults.get(root.renderLanes & ~OffscreenLane);
       if (saved !== undefined) {
         // Trying again right away is no use if catching up did not help.
         saved.stalled = root.rebuildSteps === 0 && root.steps <= saved.furthest;
@@ -1953,7 +1957,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       if (saved?.stalled) {
         saved.stalled = false;
         root.rebuildSteps = saved.furthest;
-        root.newWork = new Set();
+        root.kept = new Set();
       }
       root.changedContextMask = 0;
       root.fullChildren =
@@ -1978,34 +1982,32 @@ export function createRenderer<Container, Instance, TextInstance>(
     // Rebuilding the tree from kept results can take longer than the time until
     // the next interruption, and then no attempt ever finishes. So the time that
     // it takes to catch up doesn't count, and as much again may go to new work.
-    let rebuildTime = 0;
+    rebuildTime = 0;
     while (wip !== null) {
       if (canYield && shouldYieldToHost(2 * rebuildTime)) break;
       steps += 1;
-      if (steps > root.rebuildSteps) root.newWork = null;
-      const { newWork } = root;
-      const start = newWork === null ? 0 : now();
-      const node = wip;
+      if (root.kept !== null) {
+        if (steps > root.rebuildSteps) root.kept = null;
+        else lastTime = now();
+      }
       try {
         begin(root, wip);
       } catch (error) {
         wip = handleThrownValue(root, wip, error);
         continue;
       }
+      countRebuildTime(root, wip);
       // Completion can climb past boundaries that belong to the leaf.
       wip =
         (wip.flags & AdoptedFlag) === 0 && wip.child !== null
           ? wip.child
           : completeUnit(root, wip);
-      if (newWork !== null) {
-        if (node.tag !== FunctionTag && newWork.has(node.return!))
-          newWork.add(node);
-        if (!newWork.has(node)) rebuildTime += now() - start;
-      }
     }
     root.wip = wip;
 
-    if (wip !== null) {
+    if (wip === null) {
+      root.kept = null;
+    } else {
       root.steps = steps;
       clearRootCallback(root);
       scheduleRoot(root);
@@ -2020,6 +2022,24 @@ export function createRenderer<Container, Instance, TextInstance>(
       return;
 
     finishAndCommit(root, !interruptedCapture);
+  }
+
+  // Only what a kept result leads to is rebuilding. The rest could take any
+  // amount of time again in each attempt.
+  function countRebuildTime(root: R, node: F): void {
+    const { kept } = root;
+    if (kept === null) return;
+    const time = now();
+    let owner: F | null = node;
+    while (
+      owner !== null &&
+      owner.tag !== FunctionTag &&
+      // The fallback of an error is made again.
+      (owner.tag !== ErrorBoundaryTag || owner.boundaryState === null)
+    )
+      owner = owner.return;
+    if (owner !== null && kept.has(owner)) rebuildTime += time - lastTime;
+    lastTime = time;
   }
 
   function finishAndCommit(root: R, coordinate: boolean): void {
@@ -2098,7 +2118,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   function resetRootWork(root: R): Lanes {
     root.wip = null;
     root.finishedWork = null;
-    root.newWork = null;
+    root.kept = null;
     root.results = null;
     root.renderLanes = NoLanes;
     root.coalescedReadyLanes = NoLanes;
@@ -2182,6 +2202,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     let next: F | null = node;
     while (next !== null) {
       complete(root, next);
+      countRebuildTime(root, next);
       if (next.sibling !== null) return next.sibling;
       next = next.return;
     }
@@ -2865,10 +2886,10 @@ export function createRenderer<Container, Instance, TextInstance>(
       node.type = resolveLatestType(node.type) as F["type"];
     const result = reuseResult(node, root);
     if (result !== null) {
+      root.kept?.add(node);
       reconcileCurrentChildren(node, result.children, root);
       return;
     }
-    root.newWork?.add(node);
     if (__DEV__)
       renderingRefreshedFiber =
         node.alternate !== null && node.type !== node.alternate.type;
