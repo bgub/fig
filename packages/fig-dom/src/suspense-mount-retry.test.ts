@@ -324,7 +324,10 @@ it("does not reuse the fallback of a nested boundary that was never shown", asyn
   const container = document.createElement("div");
   const root = createRoot(container);
   let mounts = 0;
+  let renders = 0;
+  const setters: StateSetter<number>[] = [];
   function Fallback() {
+    setters.push(useState(0)[1]);
     useBeforePaint((signal) => {
       mounts += 1;
       signal.addEventListener("abort", () => (mounts -= 1));
@@ -332,6 +335,7 @@ it("does not reuse the fallback of a nested boundary that was never shown", asyn
     return h("em", null, "inner");
   }
   function Pending() {
+    renders += 1;
     return h("i", null, readPromise(never.promise));
   }
   const render = (outerWaits: boolean) =>
@@ -350,6 +354,10 @@ it("does not reuse the fallback of a nested boundary that was never shown", asyn
     flushSync(() => render(false));
     expect(container.innerHTML).toBe("<em>inner</em>");
     expect(mounts).toBe(1);
+    // The discarded fallback is detached, so its setter schedules nothing.
+    const before = renders;
+    flushSync(() => setters[0](1));
+    expect(renders).toBe(before);
   } finally {
     flushSync(() => root.unmount());
   }

@@ -5932,7 +5932,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       const reads = dataReads(root.attempt, boundary);
       for (const key of suspendedReads) root.dataStore.holdDataRead(reads, key);
     }
-    if (hasDataReads) record(root.attempt, boundary, DataDependencyFlag);
+    record(root.attempt, boundary, hasDataReads ? DataDependencyFlag : NoFlags);
     retries.push({ boundary, thenable, lanes });
 
     if (hydratingScope !== null) {
@@ -5950,9 +5950,12 @@ export function createRenderer<Container, Instance, TextInstance>(
       return completeUnit(root, boundary);
     }
 
-    // The attempt began by deleting the fallback on screen. Keep it instead.
-    boundary.deletions = null;
-    boundary.flags &= ~DeletionFlag;
+    // The attempt began by deleting the previous fallback. Keep it if it is on
+    // screen; one that was never shown is replaced, so deletion retires it.
+    if (current !== null) {
+      boundary.deletions = null;
+      boundary.flags &= ~DeletionFlag;
+    }
 
     if (currentPrimary !== null) {
       let revealed: Set<F> | undefined;
