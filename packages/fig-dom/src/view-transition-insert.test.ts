@@ -39,6 +39,7 @@ beforeEach(() => {
   named = [];
   pageFades = false;
   skipped = false;
+  finish = () => {};
   const names = () =>
     [...container.querySelectorAll<HTMLElement>("section")]
       .filter((element) => element.style.viewTransitionName)
