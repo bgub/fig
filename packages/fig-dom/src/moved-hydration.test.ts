@@ -99,6 +99,80 @@ describe("a Suspense boundary that waits to hydrate", () => {
         });
 });
 
+describe("a Suspense boundary that moves in the commit that hydrates it", () => {
+  for (const tag of ["u", "i"])
+    it(tag === "u" ? "keeps its server nodes" : "client-renders", async () => {
+      const errors: unknown[] = [];
+      const container = document.createElement("div");
+      container.innerHTML =
+        "<main><!--fig:suspense:pending:0--><template></template><u>slow</u><!--/fig:suspense--><b>a</b><b>z</b></main>";
+      const main = container.querySelector("main")!;
+      const marker = main.firstChild as Comment & { __figRetry(): void };
+      const server = main.querySelector("u");
+      const slow = h(
+        Suspense,
+        { key: "S", fallback: "wait" },
+        h(tag, null, "slow"),
+      );
+      let root!: FigRoot;
+      await act(() => {
+        root = hydrateRoot(container, page(slow, item("a"), item("z")), {
+          onRecoverableError: (error) => errors.push(error),
+        });
+      });
+      roots.push(root);
+
+      marker.data = "fig:suspense:completed";
+      main.querySelector("template")!.remove();
+      await act(() => {
+        marker.__figRetry();
+        root.render(page(item("a"), slow, item("z")));
+      });
+
+      expect(container.innerHTML).toBe(
+        `<main><b>a</b><${tag}>slow</${tag}><b>z</b></main>`,
+      );
+      expect(container.querySelector("u")).toBe(tag === "u" ? server : null);
+      expect(errors).toHaveLength(tag === "u" ? 0 : 1);
+    });
+});
+
+it("moves waiting content with moveBefore, and each node once", async () => {
+  let waiting = false;
+  const promise = new Promise<void>(() => {});
+  function Slow() {
+    if (waiting) readPromise(promise);
+    return [h("u", null, "one"), h("u", null, "two")];
+  }
+  const slow = h(Suspense, { key: "S", fallback: "wait" }, h(Slow, null));
+  const group = (...children: FigNode[]) =>
+    h(Fragment, { key: "group" }, ...children);
+  const { container, root } = await hydrate(
+    page(group(slow, item("a"), item("b")), item("z")),
+    () => {
+      waiting = true;
+    },
+  );
+  const main = container.querySelector("main")!;
+  const range = [...main.childNodes].slice(0, 4);
+  const moved: Node[] = [];
+  Object.defineProperty(main, "moveBefore", {
+    value(node: Node, before: Node | null) {
+      moved.push(node);
+      main.insertBefore(node, before);
+    },
+  });
+
+  await act(() =>
+    root.render(page(item("z"), group(item("a"), slow, item("b")))),
+  );
+
+  expect(visibleText(container)).toBe("z a one two b");
+  expect(moved.filter((node) => range.includes(node as ChildNode))).toEqual(
+    range.toReversed(),
+  );
+});
+
 describe("a hidden Activity that shows and moves in one update", () => {
   const panel = (mode: "hidden" | "visible", text = "panel") =>
     h(
@@ -117,6 +191,7 @@ describe("a hidden Activity that shows and moves in one update", () => {
         .content.querySelector("u");
 
       update(() => root.render(page(item("a"), panel("visible"))));
+      // Another update before the Suspense inside hydrates.
       if (update === flushSync)
         flushSync(() => root.render(page(item("a"), panel("visible"))));
       await act(() => {});
@@ -145,5 +220,18 @@ describe("a hidden Activity that shows and moves in one update", () => {
     expect(container.innerHTML).toBe(
       "<main><b>a</b><u>panel</u><b>z</b></main>",
     );
+  });
+
+  it("client-renders at the new place in the same commit", async () => {
+    const direct = (mode: "hidden" | "visible", text: string) =>
+      h(Activity, { key: "panel", mode }, h("u", null, text));
+    const { container, errors, root } = await hydrate(
+      page(direct("hidden", "old"), item("a"), item("z")),
+    );
+    await act(() =>
+      root.render(page(item("a"), direct("visible", "new"), item("z"))),
+    );
+    expect(container.innerHTML).toBe("<main><b>a</b><u>new</u><b>z</b></main>");
+    expect(errors).toHaveLength(1);
   });
 });
