@@ -5874,7 +5874,16 @@ export function createRenderer<Container, Instance, TextInstance>(
     // at commit, to the fiber identity the commit blessed.
     attachPing(root, thenable, lanes);
 
-    if (shouldPreserveSuspenseBoundary(root, boundary)) {
+    // An alternate alone does not mean committed: inside a suspended boundary it
+    // can be what an earlier attempt left. Then an ancestor is still mounting.
+    let mounting: F | null = boundary;
+    while (mounting !== null && mounting.alternate !== null)
+      mounting = mounting.return;
+    if (
+      mounting === null &&
+      boundary.alternate!.boundaryState === null &&
+      (includesOnlyTransitions(lanes) || lanes === DeferredLane)
+    ) {
       // The attempt is about to be discarded, but the transition still waits
       // for this data. Transfer boundary-owned reads to the boundary (so
       // deleting it releases them independently) and any reads from earlier
@@ -5904,7 +5913,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         ? root.hydrationScope
         : null;
     const currentPrimary =
-      hydratingScope === null ? suspensePrimaryFiber(boundary.alternate) : null;
+      mounting === null ? suspensePrimaryFiber(boundary.alternate) : null;
     // An outer fallback owns wakeups from any discarded inner boundaries.
     const retries = root.attempt.retries;
     for (let i = checkpoint.retries; i < retries.length; i++)
@@ -6110,15 +6119,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       }
       root.dataStore.holdDataRead(held.reads, key);
     }
-  }
-
-  function shouldPreserveSuspenseBoundary(root: R, boundary: F): boolean {
-    return (
-      boundary.alternate !== null &&
-      fiberSuspenseState(boundary.alternate) === null &&
-      (includesOnlyTransitions(root.renderLanes) ||
-        root.renderLanes === DeferredLane)
-    );
   }
 
   // Boundary retries attach here, after the tree flipped: the recorded fiber
