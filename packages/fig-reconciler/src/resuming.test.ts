@@ -2615,6 +2615,184 @@ describe("paused-render resuming", () => {
     expect(Math.max(...turns)).toBeLessThanOrEqual(12);
   });
 
+  describe("after an attempt that got no further", () => {
+    const Theme = createContext("");
+    // How long creating an element and running a row take.
+    let elementTime = 1;
+    let rowTime = (_id: string) => 4;
+    let pauseSoon = false;
+    let ran: string[] = [];
+    let time = 0;
+    function Row({ id }: { id: string }) {
+      ran.push(id);
+      time += rowTime(id);
+      return createElement("li", null, id);
+    }
+    const rows = (name: string, length: number) =>
+      Array.from({ length }, (_, index) =>
+        createElement(Row, { key: name + index, id: name + index }),
+      );
+
+    // Interrupts a page after so many turns, and again after one, which only
+    // gets to what the first attempt had. Returns the turns of the next.
+    async function catchUp(
+      content: FigNode | ((shown: boolean) => FigNode),
+      turns: number,
+      lastly = () => {},
+    ) {
+      time = 0;
+      ran = [];
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => time);
+      const host = createTestHost();
+      const errors: unknown[] = [];
+      const renderer = createRenderer({
+        ...host,
+        createInstance(type, props, parent) {
+          time += elementTime;
+          if (pauseSoon) requestPaint();
+          pauseSoon = false;
+          return host.createInstance(type, props, parent);
+        },
+      });
+      const container = new TestElement("root");
+      const root = renderer.createRoot(container, {
+        onUncaughtError: (error) => void errors.push(error),
+      });
+      let show: StateSetter<boolean> = () => undefined;
+      let interrupt: StateSetter<string> = () => undefined;
+      function Page() {
+        const [shown, set] = useState(false);
+        show = set;
+        return typeof content === "function"
+          ? content(shown)
+          : shown && createElement("ul", null, content);
+      }
+      const page = createElement(Page, { key: "page" });
+      function App() {
+        const [theme, set] = useState("a");
+        interrupt = set;
+        return createElement(Theme, { value: theme }, [
+          createElement("u", { key: "u" }, theme),
+          page,
+        ]);
+      }
+      const turn = async () => {
+        const start = time;
+        await waitForHostTurns(1);
+        return time - start;
+      };
+      try {
+        renderer.flushSync(() => root.render(createElement(App, null)));
+        transition(() => show(true));
+        for (let index = 0; index < turns; index += 1) await turn();
+        renderer.flushSync(() => interrupt("b"));
+        await turn();
+        lastly();
+        renderer.flushSync(() => interrupt("c"));
+        ran = [];
+        return { turn, container, errors };
+      } finally {
+        cleanup = () => {
+          root.unmount();
+          clock.mockRestore();
+          elementTime = 1;
+          rowTime = () => 4;
+        };
+      }
+    }
+    let cleanup = () => {};
+    afterEach(() => cleanup());
+
+    it("reveals an Activity with hidden work", async () => {
+      let setHidden: StateSetter<string> = () => undefined;
+      function Hidden() {
+        const [value, set] = useState("old");
+        setHidden = set;
+        return value;
+      }
+      const hidden = createElement(Hidden, null);
+      const kept = rows("a", 12);
+      const page = (shown: boolean) => {
+        return [
+          shown && createElement("ul", { key: "ul" }, kept),
+          createElement(
+            Activity,
+            { key: "activity", mode: shown ? "visible" : "hidden" },
+            hidden,
+          ),
+        ];
+      };
+      const { turn, container, errors } = await catchUp(page, 12, () =>
+        setHidden("new"),
+      );
+      for (let index = 0; index < 20; index += 1) await turn();
+      expect(errors).toEqual([]);
+      expect(container.textContent).toMatch(/^ca0.*a11new$/);
+    });
+
+    it("does not count the time between its turns", async () => {
+      const { turn } = await catchUp(rows("a", 400), 12);
+      pauseSoon = true;
+      // A requested paint comes first.
+      expect(await turn()).toBeLessThan(5);
+      time += 500;
+      expect(await turn()).toBeLessThan(50);
+    });
+
+    it("yields after a slow component that is new", async () => {
+      const { turn } = await catchUp(rows("a", 400), 12);
+      elementTime = 0;
+      rowTime = () => 100;
+      await turn();
+      expect(new Set(ran).size).toBe(1);
+    });
+
+    it("yields again once it has suspended", async () => {
+      let open: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => void (open = resolve));
+      function Gate() {
+        readPromise(gate);
+        return null;
+      }
+      const { turn, container } = await catchUp(
+        [
+          ...rows("a", 12),
+          createElement(Gate, { key: "gate" }),
+          ...rows("b", 40),
+        ],
+        12,
+      );
+      for (let index = 0; index < 20; index += 1) await turn();
+      expect(container.textContent).toBe("c");
+      open();
+      await Promise.resolve();
+      let longest = 0;
+      while (container.textContent === "c")
+        longest = Math.max(longest, await turn());
+      expect(longest).toBeLessThan(20);
+    });
+
+    it("yields between slow components that have to run again", async () => {
+      function Themed() {
+        time += readContext(Theme) === "a" ? 0 : 50;
+        return null;
+      }
+      elementTime = 0;
+      rowTime = (id) => (id[0] === "a" ? 0 : 4);
+      const { turn } = await catchUp(
+        [
+          ...rows("a", 60),
+          ...Array.from({ length: 20 }, (_, key) =>
+            createElement(Themed, { key }),
+          ),
+          ...rows("b", 20),
+        ],
+        1,
+      );
+      expect(await turn()).toBeLessThanOrEqual(100);
+    });
+  });
+
   it("releases the data that the last component read", async () => {
     setFlagsFromString("--expose-gc");
     const collectGarbage = runInNewContext("gc") as () => void;

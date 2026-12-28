@@ -1033,13 +1033,14 @@ interface FiberRoot<Container, Instance, TextInstance>
   // attempt can reuse. It adds to the first.
   savedResults: Map<Lanes, SavedResults>;
   results: ComponentResults[] | null;
-  // How many fibers this attempt has begun, and how many more components it
-  // reused than ran.
+  // How many fibers this attempt has begun, and with how many it is past every
+  // earlier one, or 0 if the last one did not stall.
   steps: number;
-  reuseBalance: number;
-  // Only for an attempt that has to catch up with an interrupted one: when it
-  // started, and when it may yield again.
-  startTime: number;
+  catchUpSteps: number;
+  // For catching up: when this turn started and how long components ran in it,
+  // and when it may yield once the attempt is past the earlier ones.
+  turnStart: number;
+  runTime: number;
   yieldTime: number;
   // Updates dispatched during that attempt. Marking their fibers waits for its
   // outcome: the attempt must neither re-render them nor owe their lanes, and a
@@ -1385,8 +1386,9 @@ export function createRenderer<Container, Instance, TextInstance>(
       savedResults: new Map(),
       results: null,
       steps: 0,
-      reuseBalance: 0,
-      startTime: 0,
+      catchUpSteps: 0,
+      turnStart: 0,
+      runTime: 0,
       yieldTime: 0,
       interleaved: [],
       hydrationScope: null,
@@ -1946,10 +1948,11 @@ export function createRenderer<Container, Instance, TextInstance>(
       root.renderLanes = nextLanes;
       root.attemptId += 1;
       root.results = resultsFor(root, nextLanes);
-      root.steps = root.reuseBalance = root.yieldTime = 0;
-      if (root.savedResults.get(nextLanes)?.stalled) {
-        root.startTime = now();
-        root.yieldTime = Infinity;
+      root.steps = root.catchUpSteps = root.yieldTime = 0;
+      const saved = root.savedResults.get(nextLanes);
+      if (saved?.stalled) {
+        saved.stalled = false;
+        root.catchUpSteps = saved.furthest + 1;
       }
       root.changedContextMask = 0;
       root.fullChildren =
@@ -1971,6 +1974,8 @@ export function createRenderer<Container, Instance, TextInstance>(
       !isSyncLane(getHighestPriorityLane(root.renderLanes));
     let wip: F | null = root.wip;
     let steps = root.steps;
+    root.turnStart = now();
+    root.runTime = 0;
     while (wip !== null) {
       if (
         canYield &&
@@ -1979,6 +1984,10 @@ export function createRenderer<Container, Instance, TextInstance>(
       )
         break;
       steps += 1;
+      if (steps === root.catchUpSteps) {
+        const time = now();
+        root.yieldTime = 2 * (time - root.runTime) - root.turnStart;
+      }
       try {
         begin(root, wip);
       } catch (error) {
@@ -2013,15 +2022,12 @@ export function createRenderer<Container, Instance, TextInstance>(
   // Rebuilding the tree from kept results can take longer than the time until
   // the next interruption, and then no attempt ever finishes. After one that
   // got no further than an earlier one, the next doesn't yield until it's past
-  // that point and has gone on for as long as it took to get there.
+  // that point and has spent as much time on new work as on rebuilding.
   function isCatchingUp(root: R, steps: number): boolean {
-    // Components that have to run again can take any amount of time.
-    if (root.yieldTime === 0 || root.reuseBalance < 0) return false;
-    const { furthest } = root.savedResults.get(root.renderLanes)!;
-    if (steps <= furthest) return true;
     const time = now();
-    root.yieldTime = Math.min(root.yieldTime, 2 * time - root.startTime);
-    return time < root.yieldTime;
+    return steps < root.catchUpSteps
+      ? time - root.turnStart >= 2 * root.runTime
+      : time < root.yieldTime;
   }
 
   function finishAndCommit(root: R, coordinate: boolean): void {
@@ -2866,11 +2872,10 @@ export function createRenderer<Container, Instance, TextInstance>(
       node.type = resolveLatestType(node.type) as F["type"];
     const result = reuseResult(node, root);
     if (result !== null) {
-      root.reuseBalance += 1;
       reconcileCurrentChildren(node, result.children, root);
       return;
     }
-    root.reuseBalance -= 1;
+    const start = root.catchUpSteps === 0 ? 0 : now();
     if (__DEV__)
       renderingRefreshedFiber =
         node.alternate !== null && node.type !== node.alternate.type;
@@ -2912,6 +2917,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         saveResult(root.results[0], node, root, rendered);
       reconcileCurrentChildren(node, rendered, root);
     } finally {
+      if (root.catchUpSteps !== 0) root.runTime += now() - start;
       if (__DEV__) renderingRefreshedFiber = false;
       node.memoizedState = wipHooks ?? (hookIndex > 0 ? currentHooks : NoHooks);
       setCurrentDataStore(previousDataStore);
