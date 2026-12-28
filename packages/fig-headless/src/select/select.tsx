@@ -35,6 +35,7 @@ import {
 } from "../internal/listbox.ts";
 import {
   bindPart,
+  isPlainKey,
   sameValue,
   setIdReference,
   triggerProps,
@@ -155,16 +156,7 @@ const selectTriggerBehavior = /* @__PURE__ */ createMixin(
       disabled: disabled || undefined,
       bind: bindPart(context, state.registry, state.bindTrigger),
       mix: on("keydown", (event) => {
-        if (
-          event.defaultPrevented ||
-          disabled ||
-          event.isComposing ||
-          event.altKey ||
-          event.ctrlKey ||
-          event.metaKey ||
-          event.shiftKey
-        )
-          return;
+        if (disabled || !isPlainKey(event)) return;
         const open = state.popover.requested();
         const moved = state.registry.move(state.registry.cursor, event.key);
         if (moved) {

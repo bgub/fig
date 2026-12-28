@@ -31,15 +31,7 @@ export const dialogTriggerMixin = /* @__PURE__ */ createMixin(
       ...triggerProps(context, { disabled: false }),
       "aria-haspopup": "dialog",
       "data-open": state.open ? "" : undefined,
-      mix: on("click", (event) => {
-        if (event.defaultPrevented) return;
-        const trigger = event.currentTarget;
-        state.requestOpen(
-          true,
-          event,
-          trigger instanceof Element ? trigger : undefined,
-        );
-      }),
+      mix: requestOnClick(state, true),
     };
   },
 );
@@ -126,18 +118,22 @@ export const dialogDismissMixin = /* @__PURE__ */ createMixin(
     if (__DEV__) expectHost(context, "dialog dismiss control", "button");
     return {
       ...triggerProps(context, { disabled: false }),
-      mix: on("click", (event) => {
-        if (event.defaultPrevented) return;
-        const trigger = event.currentTarget;
-        state.requestOpen(
-          false,
-          event,
-          trigger instanceof Element ? trigger : undefined,
-        );
-      }),
+      mix: requestOnClick(state, false),
     };
   },
 );
+
+function requestOnClick(state: DialogPartState, open: boolean) {
+  return on("click", (event) => {
+    if (event.defaultPrevented) return;
+    const trigger = event.currentTarget;
+    state.requestOpen(
+      open,
+      event,
+      trigger instanceof Element ? trigger : undefined,
+    );
+  });
+}
 
 /**
  * A click on the backdrop targets the dialog itself, and so does a click on

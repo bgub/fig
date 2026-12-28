@@ -61,6 +61,23 @@ export function triggerProps(
   };
 }
 
+/** Whether another handler or an input method already used a key press. */
+export function isKeyTaken(event: KeyboardEvent): boolean {
+  return event.defaultPrevented || event.isComposing || event.keyCode === 229;
+}
+
+/** Whether a key press is free for a widget shortcut that takes no modifier. */
+export function isPlainKey(event: KeyboardEvent): boolean {
+  return !(
+    event.defaultPrevented ||
+    event.isComposing ||
+    event.altKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.shiftKey
+  );
+}
+
 /** Points an ARIA relationship at an id, or removes it when there is none. */
 export function setIdReference(
   node: HTMLElement,

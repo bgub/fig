@@ -9,10 +9,8 @@ import {
   getEntangledLanes,
   getHighestPriorityLane,
   getHighestPriorityLanes,
-  getLanePriority,
   getLaneSchedulerPriority,
   getNextLanes,
-  IdleHydrationLane,
   IdleLane,
   InputContinuousLane,
   includesSomeLane,
@@ -22,11 +20,8 @@ import {
   markRootSuspended,
   markRootPinged,
   markRootUpdated,
-  mergeLanes,
   NoLanes,
-  NonIdleLanes,
   NoTimestamp,
-  OffscreenLane,
   RetryLane1,
   RetryLane2,
   RetryLanes,
@@ -69,16 +64,9 @@ describe("lanes", () => {
     expect(getHighestPriorityLane(DefaultLane | InputContinuousLane)).toBe(
       InputContinuousLane,
     );
-    expect(getLanePriority(DefaultLane)).toBe("default");
-    expect(NonIdleLanes & DefaultLane).toBe(DefaultLane);
-    expect(NonIdleLanes & (IdleHydrationLane | IdleLane | OffscreenLane)).toBe(
-      NoLanes,
-    );
   });
 
   it("schedules selective hydration as non-idle default-priority work", () => {
-    expect(NonIdleLanes & SelectiveHydrationLane).toBe(SelectiveHydrationLane);
-    expect(getLanePriority(SelectiveHydrationLane)).toBe("default");
     expect(getLaneSchedulerPriority(SelectiveHydrationLane)).toBe(
       NormalPriority,
     );
@@ -156,7 +144,6 @@ describe("lanes", () => {
     expect(getHighestPriorityLanes(RetryLane1 | RetryLane2 | IdleLane)).toBe(
       RetryLane1 | RetryLane2,
     );
-    expect(getLanePriority(DeferredLane)).toBe("deferred");
     expect(DeferredLane).toBe(1 << 30);
   });
 
@@ -253,10 +240,7 @@ describe("lanes", () => {
 
     expect(interruptingLane).not.toBe(typedLane);
     expect(
-      getRootTransitionOptions(
-        laneRoot,
-        mergeLanes(typedLane, interruptingLane),
-      ),
+      getRootTransitionOptions(laneRoot, typedLane | interruptingLane),
     ).toEqual({
       interrupt: true,
       types: ["navigation", "forward"],
@@ -273,7 +257,7 @@ describe("lanes", () => {
 
     expect(getNextLanes(laneRoot)).toBe(TransitionLane2);
 
-    markRootEntangled(laneRoot, mergeLanes(TransitionLane1, TransitionLane2));
+    markRootEntangled(laneRoot, TransitionLane1 | TransitionLane2);
     laneRoot.suspendedLanes = NoLanes;
 
     expect(getNextLanes(laneRoot)).toBe(TransitionLane1 | TransitionLane2);
@@ -292,8 +276,8 @@ describe("lanes", () => {
   it("includes transitive entangled lanes", () => {
     const laneRoot = root();
 
-    markRootEntangled(laneRoot, mergeLanes(TransitionLane1, TransitionLane2));
-    markRootEntangled(laneRoot, mergeLanes(TransitionLane2, TransitionLane3));
+    markRootEntangled(laneRoot, TransitionLane1 | TransitionLane2);
+    markRootEntangled(laneRoot, TransitionLane2 | TransitionLane3);
 
     expect(getEntangledLanes(laneRoot, TransitionLane1)).toBe(
       TransitionLane1 | TransitionLane2 | TransitionLane3,

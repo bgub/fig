@@ -61,17 +61,6 @@ export const TransitionLanes =
   TransitionLane9 |
   TransitionLane10;
 export const RetryLanes = RetryLane1 | RetryLane2 | RetryLane3 | RetryLane4;
-export const NonIdleLanes = (1 << 27) - 1;
-
-export type LanePriority =
-  | "sync"
-  | "input"
-  | "default"
-  | "transition"
-  | "retry"
-  | "idle"
-  | "offscreen"
-  | "deferred";
 
 export interface LaneRoot {
   pendingLanes: Lanes;
@@ -118,10 +107,6 @@ export const transitionOptionsHooks: TransitionOptionsHooks = {};
 
 export function createLaneMap<T extends number>(initial: T): LaneMap<T> {
   return Array.from({ length: TotalLanes }, () => initial);
-}
-
-export function mergeLanes(a: Lanes, b: Lanes): Lanes {
-  return a | b;
 }
 
 export function includesSomeLane(set: Lanes, subset: Lanes): boolean {
@@ -324,32 +309,8 @@ export function includesOnlyTransitions(lanes: Lanes): boolean {
   return (lanes & TransitionLanes) === lanes;
 }
 
-export function getLanePriority(lane: Lane): LanePriority {
-  if (includesSomeLane(SyncHydrationLane | SyncLane, lane)) return "sync";
-  if (
-    includesSomeLane(InputContinuousHydrationLane | InputContinuousLane, lane)
-  ) {
-    return "input";
-  }
-  if (
-    includesSomeLane(
-      DefaultHydrationLane | DefaultLane | SelectiveHydrationLane,
-      lane,
-    )
-  ) {
-    return "default";
-  }
-  if (includesSomeLane(TransitionLanes, lane)) return "transition";
-  if (includesSomeLane(RetryLanes, lane)) return "retry";
-  if (includesSomeLane(DeferredLane, lane)) return "deferred";
-  if (includesSomeLane(OffscreenLane, lane)) return "offscreen";
-  return "idle";
-}
-
-// Mask checks directly instead of via getLanePriority's string names, so the
-// name table stays out of production bundles (getLanePriority survives for
-// tests and diagnostics only). `lane` is a single bit (highest-priority
-// lane), so merging the groups is exact.
+// `lane` is a single bit (highest-priority lane), so merging the groups is
+// exact.
 export function getLaneSchedulerPriority(lane: Lane): PriorityLevel {
   if (includesSomeLane(SyncHydrationLane | SyncLane, lane)) {
     return ImmediatePriority;

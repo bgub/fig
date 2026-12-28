@@ -14,7 +14,7 @@ import {
 import { useValueOwner } from "../internal/controllable-value.ts";
 import { assertControlLabel, expectHost } from "../internal/diagnostics.ts";
 import { createFormReset } from "../internal/form-reset.ts";
-import { bindPart } from "../internal/parts.ts";
+import { bindPart, isPlainKey } from "../internal/parts.ts";
 import { useRegistrationReconcile } from "../internal/reconcile.ts";
 import { createPartSlot } from "../internal/registration.ts";
 
@@ -300,16 +300,7 @@ export function useNumberField(
   };
   const keydown = (event: KeyboardEvent) => {
     const node = event.currentTarget as HTMLInputElement;
-    if (
-      event.defaultPrevented ||
-      event.isComposing ||
-      event.altKey ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.shiftKey ||
-      locked(node)
-    )
-      return;
+    if (!isPlainKey(event) || locked(node)) return;
     const { key } = event;
     const large = options.largeStep ?? Number(node.step) * 10;
     const next =

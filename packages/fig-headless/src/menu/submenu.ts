@@ -11,7 +11,7 @@ import { on } from "@bgub/fig-dom";
 import { createHoverIntent } from "../internal/hover.ts";
 import { trackHoverTransit } from "../internal/hover-transit.ts";
 import { createPartSlot } from "../internal/registration.ts";
-import { bindPart, onAbort } from "../internal/parts.ts";
+import { bindPart, isKeyTaken, onAbort } from "../internal/parts.ts";
 import { type MenuOptions, type MenuParts, useMenu } from "./menu.tsx";
 import {
   type MenuFocusTarget,
@@ -72,13 +72,7 @@ const submenuTriggerBehavior = /* @__PURE__ */ createMixin(
       }),
       on("keydown", (event) => {
         state.hover();
-        if (
-          event.defaultPrevented ||
-          event.isComposing ||
-          event.keyCode === 229 ||
-          state.disabled
-        )
-          return;
+        if (isKeyTaken(event) || state.disabled) return;
         if (event.key !== submenuOpenKey(event.currentTarget)) return;
         event.preventDefault();
         state.setOpen(true, "first");
@@ -99,12 +93,7 @@ const submenuMenuBehavior = /* @__PURE__ */ createMixin(
     mix: [
       on("keydown", (event) => {
         state.hover();
-        if (
-          event.defaultPrevented ||
-          event.isComposing ||
-          event.keyCode === 229
-        )
-          return;
+        if (isKeyTaken(event)) return;
         if (event.key === "Tab") {
           state.closeTree();
           return;
@@ -144,13 +133,7 @@ const submenuTriggerMixin = /* @__PURE__ */ createMixin(
         state.activate(event);
       }),
       on("keydown", (event) => {
-        if (
-          event.defaultPrevented ||
-          event.isComposing ||
-          event.keyCode === 229 ||
-          event.key !== "Enter"
-        )
-          return;
+        if (isKeyTaken(event) || event.key !== "Enter") return;
         event.preventDefault();
         if (!disabled) state.activate();
       }),
