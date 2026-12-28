@@ -79,6 +79,8 @@ Nothing invalidates a result from outside, so features that change the tree, suc
 
 Some components always render again: those that skipped an update or scheduled more work, that suspended or threw, that showed an optimistic update, or that hydrate. Urgent and offscreen renders keep no results. Within one attempt a result is used once, because an element that appears twice needs separate state. Results belong to the lanes of their attempt; another attempt can use them if it renders the same lanes or adds transitions to them, and a commit of any of the lanes drops them. Keeping results is an optimization: starting without them must produce the same tree, state, and effects.
 
+Rebuilding the tree from kept results still takes time. If something interrupts Fig more often than that, no attempt would finish. So after an attempt that began no more fibers than an earlier one for the same lanes, the next one does not yield until it is past that point and has gone on for as long as it took to get there. This stops applying while more components had to run again than were reused, because those can take any amount of time. A requested paint always comes first.
+
 ## Strict Development Rendering
 
 Development is always strict; there is no `StrictMode` component or opt-out.

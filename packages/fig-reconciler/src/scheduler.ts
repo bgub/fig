@@ -70,6 +70,10 @@ export function shouldYieldToHost(): boolean {
   return needsPaint || now() - startTime >= frameInterval;
 }
 
+export function isPaintRequested(): boolean {
+  return needsPaint;
+}
+
 // Renderers call this after committing host mutations: the next
 // shouldYieldToHost() returns true, so the work loop hands the thread back
 // and the host can paint before further scheduled work runs.

@@ -223,6 +223,7 @@ import {
   requestPaint,
   type ScheduledTask,
   scheduleCallback,
+  isPaintRequested,
   shouldYieldToHost,
 } from "./scheduler.ts";
 
@@ -672,6 +673,14 @@ interface ComponentResult {
 // again makes new objects, and the results of the old ones can be collected.
 type ComponentResults = WeakMap<object, ComponentResult>;
 
+interface SavedResults {
+  results: ComponentResults;
+  // The most fibers that an interrupted attempt began, and whether the last one
+  // got no further than those before it.
+  furthest: number;
+  stalled: boolean;
+}
+
 interface EffectInstance extends RunInstance {
   pending: Effect | null;
   // Gates the dev-only strict re-run to once per hook lifetime so renders
@@ -1022,8 +1031,16 @@ interface FiberRoot<Container, Instance, TextInstance>
   fullChildren: boolean;
   // Results of unfinished attempts by their lanes, and the ones that this
   // attempt can reuse. It adds to the first.
-  savedResults: Map<Lanes, ComponentResults>;
+  savedResults: Map<Lanes, SavedResults>;
   results: ComponentResults[] | null;
+  // How many fibers this attempt has begun, and how many more components it
+  // reused than ran.
+  steps: number;
+  reuseBalance: number;
+  // Only for an attempt that has to catch up with an interrupted one: when it
+  // started, and when it may yield again.
+  startTime: number;
+  yieldTime: number;
   // Updates dispatched during that attempt. Marking their fibers waits for its
   // outcome: the attempt must neither re-render them nor owe their lanes, and a
   // committed reveal changes the lane of updates in a hidden Activity.
@@ -1367,6 +1384,10 @@ export function createRenderer<Container, Instance, TextInstance>(
       fullChildren: false,
       savedResults: new Map(),
       results: null,
+      steps: 0,
+      reuseBalance: 0,
+      startTime: 0,
+      yieldTime: 0,
       interleaved: [],
       hydrationScope: null,
       hydrationParent: null,
@@ -1913,6 +1934,11 @@ export function createRenderer<Container, Instance, TextInstance>(
       nextLanes !== NoLanes &&
       nextLanes !== root.renderLanes
     ) {
+      const saved = root.savedResults.get(root.renderLanes);
+      if (saved !== undefined) {
+        saved.stalled = root.steps <= saved.furthest;
+        saved.furthest = Math.max(saved.furthest, root.steps);
+      }
       resetRootWork(root);
     }
 
@@ -1920,6 +1946,11 @@ export function createRenderer<Container, Instance, TextInstance>(
       root.renderLanes = nextLanes;
       root.attemptId += 1;
       root.results = resultsFor(root, nextLanes);
+      root.steps = root.reuseBalance = root.yieldTime = 0;
+      if (root.savedResults.get(nextLanes)?.stalled) {
+        root.startTime = now();
+        root.yieldTime = Infinity;
+      }
       root.changedContextMask = 0;
       root.fullChildren =
         commitCoordinator?.viewTransitions === true &&
@@ -1939,8 +1970,15 @@ export function createRenderer<Container, Instance, TextInstance>(
       mode === "concurrent" &&
       !isSyncLane(getHighestPriorityLane(root.renderLanes));
     let wip: F | null = root.wip;
+    let steps = root.steps;
     while (wip !== null) {
-      if (canYield && shouldYieldToHost()) break;
+      if (
+        canYield &&
+        shouldYieldToHost() &&
+        (isPaintRequested() || !isCatchingUp(root, steps))
+      )
+        break;
+      steps += 1;
       try {
         begin(root, wip);
       } catch (error) {
@@ -1956,6 +1994,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     root.wip = wip;
 
     if (wip !== null) {
+      root.steps = steps;
       clearRootCallback(root);
       scheduleRoot(root);
       return;
@@ -1969,6 +2008,20 @@ export function createRenderer<Container, Instance, TextInstance>(
       return;
 
     finishAndCommit(root, !interruptedCapture);
+  }
+
+  // Rebuilding the tree from kept results can take longer than the time until
+  // the next interruption, and then no attempt ever finishes. After one that
+  // got no further than an earlier one, the next doesn't yield until it's past
+  // that point and has gone on for as long as it took to get there.
+  function isCatchingUp(root: R, steps: number): boolean {
+    // Components that have to run again can take any amount of time.
+    if (root.yieldTime === 0 || root.reuseBalance < 0) return false;
+    const { furthest } = root.savedResults.get(root.renderLanes)!;
+    if (steps <= furthest) return true;
+    const time = now();
+    root.yieldTime = Math.min(root.yieldTime, 2 * time - root.startTime);
+    return time < root.yieldTime;
   }
 
   function finishAndCommit(root: R, coordinate: boolean): void {
@@ -2813,9 +2866,11 @@ export function createRenderer<Container, Instance, TextInstance>(
       node.type = resolveLatestType(node.type) as F["type"];
     const result = reuseResult(node, root);
     if (result !== null) {
+      root.reuseBalance += 1;
       reconcileCurrentChildren(node, result.children, root);
       return;
     }
+    root.reuseBalance -= 1;
     if (__DEV__)
       renderingRefreshedFiber =
         node.alternate !== null && node.type !== node.alternate.type;
@@ -2883,12 +2938,16 @@ export function createRenderer<Container, Instance, TextInstance>(
       return null;
     const { savedResults } = root;
     let own = savedResults.get(lanes);
-    if (own === undefined) savedResults.set(lanes, (own = new WeakMap()));
-    const results = [own];
+    if (own === undefined)
+      savedResults.set(
+        lanes,
+        (own = { results: new WeakMap(), furthest: 0, stalled: false }),
+      );
+    const results = [own.results];
     if (savedResults.size > 1 && includesOnlyTransitions(lanes)) {
       for (const [savedLanes, saved] of savedResults) {
         if (saved !== own && (savedLanes & ~lanes) === NoLanes)
-          results.push(saved);
+          results.push(saved.results);
       }
     }
     return results;

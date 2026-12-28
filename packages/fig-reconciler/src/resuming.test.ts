@@ -2528,6 +2528,93 @@ describe("paused-render resuming", () => {
     root.unmount();
   });
 
+  // Creating an element takes 1 ms and running a row takes 4, and a render may
+  // take 5 before it yields. Something urgent interrupts it every few turns.
+  async function renderWhileInterrupted({
+    length = 100,
+    turnsPerAttempt = 1,
+    reusable = true,
+  }) {
+    let time = 0;
+    const turns: number[] = [];
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => time);
+    const host = createTestHost();
+    const renderer = createRenderer({
+      ...host,
+      createInstance(type, props, parent) {
+        time += 1;
+        return host.createInstance(type, props, parent);
+      },
+    });
+    function Row({ id }: { id: number }) {
+      time += 4;
+      return createElement("li", null, createElement("b", null, id));
+    }
+    const rows = () =>
+      Array.from({ length }, (_, id) => createElement(Row, { key: id, id }));
+    const kept = rows();
+    let show: StateSetter<boolean> = () => undefined;
+    let interrupt: StateSetter<number> = () => undefined;
+    function Page({ urgent }: { urgent?: number }) {
+      const [shown, set] = useState(false);
+      show = set;
+      return [
+        urgent,
+        shown
+          ? createElement("ul", { key: "ul" }, reusable ? kept : rows())
+          : null,
+      ];
+    }
+    const page = createElement(Page, { key: "page" });
+    function App() {
+      const [count, set] = useState(0);
+      interrupt = set;
+      return [
+        createElement("u", { key: "u" }, count),
+        reusable ? page : createElement(Page, { key: "page", urgent: count }),
+      ];
+    }
+    const container = new TestElement("root");
+    const root = renderer.createRoot(container);
+    const finished = () => container.serialize().includes("<ul>");
+    try {
+      renderer.flushSync(() => root.render(createElement(App, null)));
+      transition(() => show(true));
+      while (!finished() && turns.length < 60) {
+        const start = time;
+        await waitForHostTurns(1);
+        turns.push(time - start);
+        if (!finished() && turns.length % turnsPerAttempt === 0)
+          renderer.flushSync(() => interrupt((count) => count + 1));
+      }
+      return { finished: finished(), turns };
+    } finally {
+      root.unmount();
+      clock.mockRestore();
+    }
+  }
+
+  it("finishes when rebuilding takes longer than the next interruption", async () => {
+    const { finished, turns } = await renderWhileInterrupted({});
+    expect(finished).toBe(true);
+    // It catches up and goes on for as long again, instead of finishing
+    // everything in one go.
+    let longest = 10;
+    for (const turn of turns) {
+      expect(turn).toBeLessThanOrEqual(longest * 2 + 12);
+      longest = Math.max(longest, turn);
+    }
+  });
+
+  it.each([
+    ["interrupted renders get further", { length: 10, turnsPerAttempt: 6 }],
+    ["components have to run again", { reusable: false }],
+  ])("keeps yielding when %s", async (_name, options) => {
+    const { finished, turns } = await renderWhileInterrupted(options);
+    expect(finished).toBe(!("reusable" in options));
+    expect(Math.max(...turns)).toBeLessThanOrEqual(12);
+  });
+
   it("releases the data that the last component read", async () => {
     setFlagsFromString("--expose-gc");
     const collectGarbage = runInNewContext("gc") as () => void;
