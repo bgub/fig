@@ -1,3 +1,92 @@
+## @bgub/fig-reconciler@2.4.0
+
+### Suspended updates with a deferred value
+
+- Fix rendering forever when an urgent and a normal update both suspended without a `Suspense` boundary and a component used `useDeferredValue`.
+
+### Empty Suspense boundaries
+
+- Fix the hydration mismatch when a `Suspense` boundary rendered nothing on the server.
+
+### Hidden Activity next to suspended content
+
+- Fix a hidden `Activity` that behaved as if it were visible after its `Suspense` boundary waited on first load. Its components subscribed to external stores, and their stable events received a live signal.
+- Fix the development crash that emptied the page the next time such an `Activity` rendered.
+- Fix an element that lost its children when it was first shown, if an earlier attempt that suspended had rendered it with `unsafeHTML`.
+- Fix urgent updates that arrived late in an `Activity` that became visible while another one around it was still hidden.
+
+### Keep content that replaces hydrated text
+
+- Fix elements that were hydrated with only text and lost their content on a later update, after that text was replaced with elements or removed.
+
+### Suspense fallbacks stay mounted while waiting
+
+- Fix a `Suspense` that rebuilt its fallback whenever its first content suspended again, such as when the first of two slow components was ready or the parent re-rendered. Spinners restarted, and inputs in the fallback lost their text and focus.
+
+### Reordering content that has not hydrated
+
+- Fix a new item landing after a `Suspense` boundary that was still waiting to hydrate, when it was inserted before it.
+- Fix a `Suspense` boundary that kept its old place when it was moved while waiting to hydrate.
+- Fix server-rendered content of a hidden `Activity` that got lost, repeated or left in its `<template>` when the `Activity` was shown and moved in the same update.
+- Custom renderers that hydrate `Suspense` can add `insertDehydratedSuspenseBoundary` to support these moves.
+
+### ViewTransition inside a moved element
+
+- Fix a `ViewTransition` that played its enter animation instead of moving, when an element around it was reordered and the content between them did not change.
+
+### Hidden Activity inside a visible one
+
+- Fix the hydration mismatch when a hidden `Activity` came first inside a visible one, or right after a visible one that rendered nothing. The visible `Activity` took the hidden one's server HTML.
+
+### Nested Suspense in content that was never shown
+
+- Fix a development crash that emptied the page when a nested `Suspense` suspended in the update that first revealed its outer boundary.
+- Fix a transition that kept the outer fallback on screen in that case. The content now appears, with the nested boundary's fallback.
+
+### Ids in styled server payloads
+
+- Fix `useId` returning different ids on the server and in the browser when a payload part or a client component declares a stylesheet or another delivery asset.
+- Keep content mounted when a payload refresh adds or drops a stylesheet.
+- Keep the state of a client component with assets when its payload refreshes and `resolveClientReference` is a plain function that returns the component directly.
+- `decodePayloadStream` now always resolves to an element that holds the payload's assets, with the rendered content as its children. Render the result instead of reading its `type` or `props`.
+- The same applies to a promise in a prop that resolves to an element. Other promised data keeps its shape. Before, server rendering replaced it with an assets element if an element inside it was styled.
+
+Deploy the server and browser packages together and invalidate cached Payload responses. The internal wire encoding has changed. Fig DOM now expects `codec=json3` and rejects responses labeled `codec=json2` before decoding.
+
+### Permanent fibers and partial children
+
+- Keep one permanent fiber per mounted node and use temporary fibers only for the nodes a render visits, instead of keeping two fiber trees.
+- Leave out children without work when a parent bails out or re-renders the same list.
+- Fix view transitions that captured an untouched boundary under the name, class, and surfaces of an older render.
+
+### Portals during hydration
+
+- Fix portals that render while the page hydrates. Their content tried to match the page's server HTML, so Fig threw that HTML away and rendered on the client. A hidden `Activity` in a portal could also take the server HTML of one in the page.
+- Fix a blank page or leftover server HTML when a component in a hidden `Activity` threw or suspended as the `Activity` was first revealed, and a boundary inside it caught that.
+- Fix leftover server HTML when a component threw or suspended during hydration after its boundary's content had matched part of the page.
+
+### Resumable renders
+
+- When a render is interrupted, suspends, or read a value that changed, keep the components that already finished and only run the others again.
+- Fix hot refresh bringing back the old version of a new component whose render or view transition was not finished.
+
+### Hydration that waits
+
+- Fix the server HTML disappearing while the root waited to hydrate, or to recover from a mismatch, and other work arrived: a streamed `Suspense` boundary completed, an `Activity` that the server hid was visible on the client, a component called its state setter early, or `root.render` received another element.
+- Fix rendering forever when such an `Activity` hydrated while an update without a `Suspense` boundary was suspended.
+
+### Items slide away from an inserted item
+
+- `ViewTransition` items now slide to their new place when a sibling is inserted next to them, as they already did for removals and reorders. Before, they jumped.
+- Fix the whole page fading, and the next transition waiting for it, when a sibling was removed and no `ViewTransition` moved.
+- Start transitions in long lists much sooner. Items that move from more than a screen away no longer slide; if they land in view, they fade in there.
+
+### ViewTransition next to suspended content
+
+- Fix a crash that emptied the page when a `ViewTransition` came after a component or promise that suspended in the same `Suspense` boundary.
+- A `ViewTransition` that was waiting with the rest of its boundary now enters when the content is revealed. It was treated as an update, or as an exit if the same render removed it.
+- A `ViewTransition` in an `Activity` that became hidden before the content was revealed no longer animates, or takes the name of one that leaves.
+
 ## @bgub/fig-reconciler@2.3.2
 
 ### Bound runaway synchronous work in `act()`

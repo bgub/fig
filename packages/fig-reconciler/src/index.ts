@@ -1171,6 +1171,11 @@ export function createRenderer<Container, Instance, TextInstance>(
   >;
   let commitMutationSource: F | null = null;
   let commitHasHidden = false;
+  // The host node after each fiber that hostSibling went past in this commit.
+  let hostAnchors: Map<
+    F,
+    { host: HostNode<Instance, TextInstance> | null }
+  > | null = null;
   let publishingRoot: R | null = null;
   let hasDataReads = false;
   let renderingFiber: F | null = null;
@@ -4778,6 +4783,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         throw error;
       } finally {
         commitMutationSource = null;
+        hostAnchors = null;
       }
     };
     const previousHasHidden = commitHasHidden;
@@ -5828,19 +5834,29 @@ export function createRenderer<Container, Instance, TextInstance>(
       const parent = cursor.return;
       if (parent === null) return null;
       const partial = (parent.flags & PartialChildrenFlag) !== 0;
-      const found = firstHostNode(
-        partial ? permanentOf(cursor).sibling : cursor.sibling,
-        partial ? cursor.sibling : null,
-      );
+      const known = hostAnchors?.get(cursor);
+      const found =
+        known !== undefined
+          ? known.host
+          : firstHostNode(
+              partial ? permanentOf(cursor).sibling : cursor.sibling,
+              partial ? cursor.sibling : null,
+              cursor,
+            );
       if (found !== null || isHostParent(parent)) return found;
     }
   }
 
-  // Walks a partial list like summarizeChildren, from any child onward.
+  // Walks a partial list like summarizeChildren, from any child onward. Placing
+  // goes forward, so whatever is searched from a child that this passes gives
+  // the same result. Without remembering it, many placements in a row would
+  // each go past all the others.
   function firstHostNode(
     first: F | null,
     visited: F | null,
+    from: F | null = null,
   ): HostNode<Instance, TextInstance> | null {
+    let anchor: { host: HostNode<Instance, TextInstance> | null } | null = null;
     for (let child = first; child !== null;) {
       const next: F | null = child.sibling;
       if (visited?.alternate === child) {
@@ -5849,7 +5865,10 @@ export function createRenderer<Container, Instance, TextInstance>(
       }
       const placed = (child.flags & PlacementFlag) !== 0;
       if (isHost(child)) {
-        if (!placed && !isHoistedFiber(child)) return hostNode(child);
+        if (!placed && !isHoistedFiber(child)) {
+          if (anchor !== null) anchor.host = hostNode(child);
+          return hostNode(child);
+        }
       } else {
         if (!placed && child.tag !== PortalTag) {
           const found =
@@ -5860,9 +5879,20 @@ export function createRenderer<Container, Instance, TextInstance>(
               : child.child !== null
                 ? firstHostNode(child.child, null)
                 : null);
-          if (found !== null) return found;
+          if (found !== null) {
+            if (anchor !== null) anchor.host = found;
+            else if (from !== null)
+              (hostAnchors ??= new Map()).set(from, { host: found });
+            return found;
+          }
         }
       }
+      if (anchor === null) {
+        anchor = { host: null };
+        hostAnchors ??= new Map();
+        if (from !== null) hostAnchors.set(from, anchor);
+      }
+      hostAnchors!.set(child, anchor);
       child = next;
     }
     return null;

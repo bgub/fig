@@ -1,3 +1,31 @@
+## @bgub/fig-server@2.4.0
+
+### Embedded content loading twice
+
+- Fix `iframe`, `object`, `embed`, `img` and `video` elements in server HTML loading a second time when they hydrated. Hydration no longer writes attributes that already have the right value.
+
+### Windows line breaks in server-rendered text
+
+- Fix a hydration mismatch, and a full client render, when text contained a carriage return (`\r\n`), as text submitted from a `<textarea>` does. Browsers turn a raw carriage return in HTML into a line feed, so the server now escapes it.
+
+### Late content in a hidden Activity
+
+- Fix streamed content that never reached its place in a hidden `Activity`. A nested hidden `Activity` stayed on its fallback after a reveal, and content that suspended without its own `Suspense` boundary went missing.
+
+### Hidden Activity inside a visible one
+
+- Fix the hydration mismatch when a hidden `Activity` came first inside a visible one, or right after a visible one that rendered nothing. The visible `Activity` took the hidden one's server HTML.
+
+### Ids in styled server payloads
+
+- Fix `useId` returning different ids on the server and in the browser when a payload part or a client component declares a stylesheet or another delivery asset.
+- Keep content mounted when a payload refresh adds or drops a stylesheet.
+- Keep the state of a client component with assets when its payload refreshes and `resolveClientReference` is a plain function that returns the component directly.
+- `decodePayloadStream` now always resolves to an element that holds the payload's assets, with the rendered content as its children. Render the result instead of reading its `type` or `props`.
+- The same applies to a promise in a prop that resolves to an element. Other promised data keeps its shape. Before, server rendering replaced it with an assets element if an element inside it was styled.
+
+Deploy the server and browser packages together and invalidate cached Payload responses. The internal wire encoding has changed. Fig DOM now expects `codec=json3` and rejects responses labeled `codec=json2` before decoding.
+
 ## @bgub/fig-server@2.3.2
 
 ### Block JavaScript URLs in host attributes
