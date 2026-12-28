@@ -5197,4 +5197,64 @@ describe("reconciler", () => {
       text(58, { ...y, 34: "w", 41: "x", 50: "x", 55: "z" }),
     );
   });
+
+  it("places content that appears in neighboring empty components", () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const container = new TestElement("root");
+    const root = createRoot(container);
+    // Letters in a group share a parent component. A dot is an empty one.
+    function Letter({ value }: { value: string }) {
+      if (value === ".") return null;
+      return [
+        createElement("b", { key: "b" }, value),
+        createElement("i", { key: "i" }, value),
+      ];
+    }
+    function Group({ letters }: { letters: string }) {
+      return [...letters].map((value, key) =>
+        createElement(Letter, { key, value }),
+      );
+    }
+    const render = (...groups: string[]) => {
+      flushSync(() =>
+        root.render(
+          groups.map((letters, key) => createElement(Group, { key, letters })),
+        ),
+      );
+      return container.textContent;
+    };
+
+    expect(render("....", "..", "", ".x.", "...")).toBe("xx");
+    expect(render("ab.c", "d.", "", "exf", ".g.")).toBe("aabbccddeexxffgg");
+    expect(render("....", "..", "", "..f", "...")).toBe("ff");
+    expect(render("abcd", "ef", "", "ghf", "ijk")).toBe(
+      "aabbccddeeffgghhffiijjkk",
+    );
+  });
+
+  it("places content in many empty components in linear time", () => {
+    const { createRoot, flushSync } = createRenderer(host);
+    const Item = ({ shown }: { shown: boolean }) =>
+      shown ? createElement("i", null) : null;
+    const fill = (length: number) => {
+      const render = (shown: boolean) =>
+        flushSync(() =>
+          root.render(
+            Array.from({ length }, (_, key) =>
+              createElement(Item, { key, shown }),
+            ),
+          ),
+        );
+      const root = createRoot(new TestElement("root"));
+      render(false);
+      const start = performance.now();
+      render(true);
+      return performance.now() - start;
+    };
+    const fastest = (length: number) =>
+      Math.min(...Array.from({ length: 3 }, () => fill(length)));
+    fill(1_000);
+    // 16 times as many took more than 100 times as long.
+    expect(fastest(16_000) / fastest(1_000)).toBeLessThan(50);
+  });
 });
