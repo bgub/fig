@@ -5912,8 +5912,8 @@ export function createRenderer<Container, Instance, TextInstance>(
       root.hydrationScope.boundary === boundary
         ? root.hydrationScope
         : null;
-    const currentPrimary =
-      mounting === null ? suspensePrimaryFiber(boundary.alternate) : null;
+    const current = mounting === null ? boundary.alternate : null;
+    const currentPrimary = suspensePrimaryFiber(current);
     // An outer fallback owns wakeups from any discarded inner boundaries.
     const retries = root.attempt.retries;
     for (let i = checkpoint.retries; i < retries.length; i++)
@@ -5932,8 +5932,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       const reads = dataReads(root.attempt, boundary);
       for (const key of suspendedReads) root.dataStore.holdDataRead(reads, key);
     }
-    if (hasDataReads) record(root.attempt, boundary, DataDependencyFlag);
-    else if (boundary.deletions !== null) record(root.attempt, boundary);
+    record(root.attempt, boundary, hasDataReads ? DataDependencyFlag : NoFlags);
     retries.push({ boundary, thenable, lanes });
 
     if (hydratingScope !== null) {
@@ -5949,6 +5948,13 @@ export function createRenderer<Container, Instance, TextInstance>(
       boundary.flags &= ~HydrationFlag;
       boundary.child = null;
       return completeUnit(root, boundary);
+    }
+
+    // The attempt began by deleting the previous fallback. Keep it if it is on
+    // screen; one that was never shown is replaced, so deletion retires it.
+    if (current !== null) {
+      boundary.deletions = null;
+      boundary.flags &= ~DeletionFlag;
     }
 
     if (currentPrimary !== null) {
@@ -5970,8 +5976,6 @@ export function createRenderer<Container, Instance, TextInstance>(
         primaryChild: null,
         revealed,
       };
-      boundary.deletions = null;
-      boundary.flags &= ~DeletionFlag;
       const primary = suspensePrimaryWorkInProgress(
         boundary,
         currentPrimary,
@@ -6019,7 +6023,11 @@ export function createRenderer<Container, Instance, TextInstance>(
           ? boundary.child.child
           : boundary.child,
     };
-    const fallback = suspenseFallbackWorkInProgress(boundary, null, 0);
+    const fallback = suspenseFallbackWorkInProgress(
+      boundary,
+      suspenseFallbackFiber(current),
+      0,
+    );
     boundary.child = fallback;
     return fallback;
   }
