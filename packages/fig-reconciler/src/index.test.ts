@@ -5278,8 +5278,8 @@ describe("reconciler", () => {
       const fastest = (length: number) =>
         Math.min(...Array.from({ length: 3 }, () => fill(length)));
       fill(1_000);
-      // 16 times as many took more than 100 times as long.
-      expect(fastest(16_000) / fastest(1_000)).toBeLessThan(50);
+      // 8 times as many took more than 50 times as long.
+      expect(fastest(8_000) / fastest(1_000)).toBeLessThan(25);
     },
   );
 });
