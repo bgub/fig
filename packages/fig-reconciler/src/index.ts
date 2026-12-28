@@ -2294,7 +2294,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         const hidden = activityHidden(node.props);
         const state = ensureFiberActivityState(node);
         if (node.type !== null) beginActivity(root, node, hidden, state);
-        else beginHiddenBoundary(root, node, hidden);
+        else beginHiddenBoundary(root, node, hidden, state);
         return;
       }
       case PortalTag:
@@ -2380,15 +2380,20 @@ export function createRenderer<Container, Instance, TextInstance>(
       return;
     }
 
-    beginHiddenBoundary(root, node, hidden);
+    beginHiddenBoundary(root, node, hidden, state);
   }
 
-  function beginHiddenBoundary(root: R, node: F, hidden: boolean): void {
+  function beginHiddenBoundary(
+    root: R,
+    node: F,
+    hidden: boolean,
+    state: ActivityState<Instance>,
+  ): void {
     const hiddenPrimaryChild = node.hiddenPrimaryChild;
+    // Only a commit sets the state, so an Activity that a suspended attempt left
+    // hidden still has to be hidden for the first time.
     const previousHidden =
-      node.alternate === null
-        ? false
-        : activityHidden(node.alternate.memoizedProps ?? {});
+      state.hidden && activityHidden(node.alternate!.props);
 
     if (hidden !== previousHidden || (!hidden && hiddenPrimaryChild !== null)) {
       node.flags |= VisibilityFlag;
@@ -2399,10 +2404,9 @@ export function createRenderer<Container, Instance, TextInstance>(
     // revealed subtree commits already up to date. Offscreen work skipped by
     // earlier bailouts is re-marked pending after commit.
     if (!hidden && previousHidden) {
-      const state = fiberActivityState(node);
       if (
         (includesSomeLane(node.childLanes, OffscreenLane) ||
-          state?.parkedOffscreen === true) &&
+          state.parkedOffscreen) &&
         !includesSomeLane(root.renderLanes, OffscreenLane)
       ) {
         root.renderLanes |= OffscreenLane;

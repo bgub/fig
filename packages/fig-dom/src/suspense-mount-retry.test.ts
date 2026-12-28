@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import {
+  Activity,
   createElement as h,
   Suspense,
   readPromise,
@@ -11,6 +12,8 @@ import {
   useMemo,
   useId,
   useBeforePaint,
+  useStableEvent,
+  useSyncExternalStore,
   type StateSetter,
 } from "@bgub/fig";
 import { it, expect } from "vitest";
@@ -363,3 +366,93 @@ it("does not reuse the fallback of a nested boundary that was never shown", asyn
   }
   expect(mounts).toBe(0);
 });
+
+// What a suspended attempt leaves was never committed, so the reveal has to
+// hide the Activity for the first time, whatever mode that attempt rendered.
+it.each([
+  ["hidden", "hidden"],
+  ["visible", "hidden"],
+  ["hidden", "visible"],
+] as const)(
+  "commits an Activity as new after its boundary waited: %s, then %s",
+  async (before, after) => {
+    const gate = deferred<string>();
+    const container = document.createElement("div");
+    const errors: unknown[] = [];
+    const root = createRoot(container, {
+      onUncaughtError: (error) => errors.push(error),
+    });
+    let subscriptions = 0;
+    let effects = 0;
+    let send: () => void = () => undefined;
+    const sent: boolean[] = [];
+    function subscribe() {
+      subscriptions += 1;
+      return () => (subscriptions -= 1);
+    }
+    function Panel() {
+      useSyncExternalStore(
+        subscribe,
+        () => 0,
+        () => 0,
+      );
+      useBeforePaint((signal) => {
+        effects += 1;
+        signal.addEventListener("abort", () => (effects -= 1));
+      }, []);
+      send = useStableEvent((signal: AbortSignal) => {
+        sent.push(!signal.aborted);
+      });
+      return h("b", null, "panel");
+    }
+    function Pending() {
+      return h("i", null, readPromise(gate.promise));
+    }
+    const render = (mode: "hidden" | "visible") =>
+      flushSync(() =>
+        root.render(
+          h(
+            Suspense,
+            { fallback: "waiting" },
+            h(Activity, { mode }, h(Panel)),
+            h(Pending),
+          ),
+        ),
+      );
+    const expectLive = (live: boolean) => {
+      send();
+      expect({ errors, effects, subscriptions, live: sent.pop() }).toEqual({
+        errors: [],
+        effects: live ? 1 : 0,
+        subscriptions: live ? 1 : 0,
+        live,
+      });
+      const panel = container.querySelector("b");
+      expect(panel?.style.display).toBe(live ? "" : "none");
+    };
+    try {
+      render(before);
+      expect(container.innerHTML).toBe("waiting");
+      if (after !== before) render(after);
+      gate.resolve("ready");
+      await waitForHostTurns();
+      expectLive(after === "visible");
+      // A later commit must still know about it.
+      render(after);
+      await waitForHostTurns();
+      expectLive(after === "visible");
+      render("visible");
+      await waitForHostTurns();
+      expectLive(true);
+      render("hidden");
+      await waitForHostTurns();
+      expectLive(false);
+    } finally {
+      flushSync(() => root.unmount());
+    }
+    expect({ effects, subscriptions }).toEqual({
+      effects: 0,
+      subscriptions: 0,
+    });
+  },
+);
