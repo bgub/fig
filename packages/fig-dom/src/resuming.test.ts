@@ -1,16 +1,19 @@
 // @vitest-environment happy-dom
 import {
+  Activity,
   createDataStore,
   createElement,
   dataResource,
   type FigNode,
   readData,
+  readPromise,
   type StateSetter,
   Suspense,
   transition,
   useState,
   ViewTransition,
 } from "@bgub/fig";
+import { renderToHtml } from "@bgub/fig-server";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { requestPaint } from "../../fig-reconciler/src/scheduler.ts";
 import {
@@ -489,3 +492,90 @@ it.each([false, true])(
     expect(clicks).toEqual(["b"]);
   },
 );
+
+it.each([
+  ["a revealed Activity", 12],
+  ["a component that suspends", 48],
+])("gives no extra time to hydrating %s", async (content, longest) => {
+  let time = 100;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => time);
+  const suspended = new Promise<void>(() => {});
+  let setTab: StateSetter<number> = () => undefined;
+  let setUrgent: StateSetter<number> = () => undefined;
+  let ready = false;
+  function Late() {
+    if (ready) {
+      time += 40;
+      readPromise(suspended);
+    }
+    return createElement("p", null);
+  }
+  function Row() {
+    time += 4;
+    return null;
+  }
+  const many = (type: string | typeof Row) =>
+    Array.from({ length: 100 }, (_, key) => createElement(type, { key }));
+  const items = many("i");
+  const boundary = createElement(
+    Suspense,
+    { key: "boundary", fallback: null },
+    createElement(Late, null),
+  );
+  const rows = many(Row);
+  function Page() {
+    const [tab, set] = useState(0);
+    setTab = set;
+    const mode = tab > 0 ? "visible" : "hidden";
+    return createElement(
+      "div",
+      null,
+      content === "a revealed Activity"
+        ? createElement(Activity, { key: "boundary", mode }, items)
+        : boundary,
+      tab > 0 && rows,
+    );
+  }
+  const page = createElement(Page, null);
+  function App() {
+    const [urgent, set] = useState(0);
+    setUrgent = set;
+    return [createElement("u", { key: "u" }, urgent), page];
+  }
+  const container = document.createElement("div");
+  document.body.append(container);
+  container.innerHTML = await renderToHtml(createElement(App, null));
+  const start = container.querySelector("div")!.firstChild as Comment & {
+    __figRetry?: () => void;
+  };
+  if (content !== "a revealed Activity") start.data = "fig:suspense:pending:0";
+  // Hydrating one of these takes 1 ms.
+  const template = container.querySelector("template");
+  for (const element of (template?.content ?? container).querySelectorAll("i"))
+    Object.defineProperty(element, "localName", {
+      get: () => ((time += 1), "i"),
+    });
+  let root!: FigRoot;
+  flushSync(() => {
+    root = hydrateRoot(container, createElement(App, null));
+  });
+  roots.push(root);
+  if (content !== "a revealed Activity") {
+    start.data = "fig:suspense:completed";
+    ready = true;
+    start.__figRetry!();
+  }
+  setTab(1);
+  const turns: number[] = [];
+  try {
+    for (let turn = 0; turn < 24; turn += 1) {
+      const before = time;
+      await waitForHostTurns(1);
+      turns.push(time - before);
+      if (turn >= 5) flushSync(() => setUrgent(turn));
+    }
+  } finally {
+    clock.mockReturnValue(100);
+  }
+  expect(turns.filter((turn) => turn > longest)).toEqual([]);
+});
