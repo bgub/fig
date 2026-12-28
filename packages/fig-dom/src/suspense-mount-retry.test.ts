@@ -456,3 +456,74 @@ it.each([
     });
   },
 );
+
+it("applies updates that waited behind a hidden Activity when it is first shown", async () => {
+  const gate = deferred<string>();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  let setCount: StateSetter<number> = () => undefined;
+  const seen = new Set<number>();
+  function Panel() {
+    const [count, set] = useState(0);
+    setCount = set;
+    useBeforePaint(() => {
+      seen.add(count);
+    }, []);
+    return h("b", null, String(count));
+  }
+  function Pending() {
+    return h("i", null, readPromise(gate.promise));
+  }
+  type Mode = "hidden" | "visible";
+  const render = (outer: Mode, inner: Mode) =>
+    root.render(
+      h(
+        Activity,
+        { mode: outer },
+        h(
+          Suspense,
+          { fallback: "waiting" },
+          h(Activity, { mode: inner }, h(Panel)),
+          h(Pending),
+        ),
+      ),
+    );
+  try {
+    flushSync(() => render("hidden", "hidden"));
+    await waitForHostTurns();
+    flushSync(() => {
+      setCount(1);
+      render("visible", "hidden");
+    });
+    gate.resolve("ready");
+    flushSync(() => render("visible", "visible"));
+    await waitForHostTurns();
+    expect(container.innerHTML).toBe("<b>1</b><i>ready</i>");
+    expect([...seen]).toEqual([1]);
+  } finally {
+    flushSync(() => root.unmount());
+  }
+});
+
+it("does not update an element from the props of an attempt that suspended", () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  const never = deferred<string>();
+  function Pending() {
+    return h("i", null, readPromise(never.promise));
+  }
+  const render = (content: ReturnType<typeof h>, waits: boolean) =>
+    flushSync(() =>
+      root.render(
+        h(Suspense, { fallback: "waiting" }, content, waits && h(Pending)),
+      ),
+    );
+  try {
+    render(h("div", { unsafeHTML: "<i>old</i>" }), true);
+    expect(container.innerHTML).toBe("waiting");
+    render(h("div", { class: "new" }, h("b", null, "new")), false);
+    expect(container.innerHTML).toBe('<div class="new"><b>new</b></div>');
+  } finally {
+    flushSync(() => root.unmount());
+  }
+});

@@ -2136,13 +2136,15 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     // Before bailouts and descendants: stable props may still need host work,
     // updates must commit parent-first, and host predicate errors must unwind.
-    if (alternate !== null) {
+    // A host that a suspended attempt left was never committed. It mounts with
+    // all of its props, so there is nothing to update.
+    if (alternate !== null && alternate.committedProps !== null) {
       if (tag === HostTag) {
         const flags = hostUpdateFlags(alternate, node.props);
         if (flags !== NoFlags) record(root.attempt, node, flags);
       } else if (
         tag === TextTag &&
-        alternate.committedProps?.nodeValue !== node.props.nodeValue
+        alternate.committedProps.nodeValue !== node.props.nodeValue
       ) {
         record(root.attempt, node, UpdateFlag);
       }
@@ -2390,12 +2392,13 @@ export function createRenderer<Container, Instance, TextInstance>(
     state: ActivityState<Instance>,
   ): void {
     const hiddenPrimaryChild = node.hiddenPrimaryChild;
+    const previousHidden = activityHidden(node.alternate?.props ?? {});
+
     // Only a commit sets the state, so an Activity that a suspended attempt left
     // hidden still has to be hidden for the first time.
-    const previousHidden =
-      state.hidden && activityHidden(node.alternate!.props);
-
-    if (hidden !== previousHidden || (!hidden && hiddenPrimaryChild !== null)) {
+    if (
+      hidden ? !state.hidden : previousHidden || hiddenPrimaryChild !== null
+    ) {
       node.flags |= VisibilityFlag;
       root.fullChildren = true;
     }
@@ -4414,7 +4417,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function hostUpdateFlags(current: F, nextProps: Props): Flag {
-    const previousProps = current.committedProps ?? {};
+    const previousProps = current.committedProps!;
     let flags = NoFlags;
 
     if (hostPropsChanged(previousProps, nextProps)) {
@@ -4443,7 +4446,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     // Compare with the last rendered children, not committedProps: replacing a
     // hydration-adopted text needs no host update, so committedProps can still
     // hold text that is long gone.
-    const previous = current.committedProps === null ? {} : current.props;
+    const previous = current.props;
     if (previous === next && current.child === null) return false;
     if (hasUnsafeHTML(next)) return false;
     // Hydration-adopted single-text children keep their fiber shape: the
@@ -5310,7 +5313,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function previousCommittedProps(node: F): Props {
-    return node.committedProps ?? node.alternate?.memoizedProps ?? {};
+    return node.committedProps ?? {};
   }
 
   function markHostCommitted(node: F): void {
@@ -6751,13 +6754,12 @@ export function createRenderer<Container, Instance, TextInstance>(
       if (!prepare && changed) {
         const effectiveHidden = hidden || boundaryHidden;
         const state = cursor.boundaryState as ActivityState<Instance>;
-        state.hidden = effectiveHidden;
-        if (effectiveHidden) {
-          root.hiddenStates.add(state);
-        } else {
-          root.hiddenStates.delete(state);
-          state.parkedOffscreen = false;
-        }
+        // Its own mode only: when an Activity around it reveals, this one does
+        // not change, and no commit would correct the state.
+        state.hidden = boundaryHidden;
+        if (boundaryHidden) root.hiddenStates.add(state);
+        else root.hiddenStates.delete(state);
+        if (!effectiveHidden) state.parkedOffscreen = false;
         setSubtreeVisibility(cursor.child, effectiveHidden);
         if (effectiveHidden && cursor.child !== null)
           abortFiberEffects(cursor.child, true);
