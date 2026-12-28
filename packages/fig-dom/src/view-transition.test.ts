@@ -744,9 +744,10 @@ describe("ViewTransition", () => {
       await act(() => root.render(createElement(App, null)));
 
       await act(() => transition(() => setStep?.("solo")));
-      // Only the solo mount happened; enter="none" left the plan empty, so
-      // no transition ran at all.
-      expect(starts).toEqual([]);
+      // Only the solo mount happened, and enter="none" contributes nothing.
+      // The mount may shift its sibling, which turns out not to move.
+      expect(starts).toEqual([["hero-old:hero:"], []]);
+      starts.length = 0;
 
       // enter="none" must not opt out of share pairing: a mount matching an
       // exiting explicit name goes through the share phase on both sides.

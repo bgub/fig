@@ -53,6 +53,8 @@ export interface ViewTransitionSurfaceMeasurement {
   absolutelyPositioned: boolean;
   height: number;
   inViewport: boolean;
+  /** Whether the surface is more than a screen away from the viewport. */
+  far?: boolean;
   width: number;
   x: number;
   y: number;
@@ -62,8 +64,9 @@ export interface ViewTransitionSurfaceMeasurement {
 export interface ViewTransitionMutationResult {
   canceledNames: string[];
   cancelRootSnapshot: boolean;
-  // No candidate was published. Release the whole capture, not just its
-  // snapshots, so retries do not wait for an abandoned native animation.
+  // No candidate was published, or nothing moved. Release the whole capture,
+  // not just its snapshots, so later work does not wait for an animation that
+  // shows nothing.
   cancelTransition?: boolean;
 }
 
@@ -244,10 +247,11 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
         !layoutChanged && cursor !== null;
         cursor = cursor.sibling
       ) {
+        // A portal's content is elsewhere, so it cannot push its siblings.
         layoutChanged =
-          (cursor.flags & PlacementFlag) !== 0 &&
           !mounting &&
-          committedFiber(cursor) !== null;
+          (cursor.flags & PlacementFlag) !== 0 &&
+          cursor.tag !== PortalTag;
       }
 
       for (let cursor = node; cursor !== null; cursor = cursor.sibling) {
@@ -570,10 +574,12 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
   ): void {
     measureSurfaces(plan.oldSurfaces);
     for (const surface of plan.oldSurfaces) {
+      const { measurement } = surface;
       if (
-        isExit(surface) &&
-        surface.measurement !== null &&
-        !surface.measurement.inViewport
+        measurement !== null &&
+        (isExit(surface)
+          ? !measurement.inViewport
+          : !surface.mustAnimate && measurement.far === true)
       ) {
         surface.skipped = true;
         continue;
@@ -593,14 +599,16 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
 
     const oldByName = new Map<string, ViewTransitionSurface<Instance>>();
     for (const surface of plan.oldSurfaces) {
-      if (!surface.skipped) oldByName.set(surface.name, surface);
+      // A far candidate has no old snapshot, but its measurement still counts.
+      if (!surface.skipped || !isExit(surface))
+        oldByName.set(surface.name, surface);
     }
 
     let rootAffected = plan.rootAffected;
 
     for (const surface of plan.newSurfaces) {
       const oldSurface = oldByName.get(surface.name);
-      if (oldSurface !== undefined) {
+      if (oldSurface !== undefined && !oldSurface.skipped) {
         surface.peer = oldSurface;
         oldSurface.peer = surface;
       }
@@ -623,10 +631,15 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
             before.y !== measurement.y ||
             before.width !== measurement.width ||
             before.height !== measurement.height;
-          const offscreen = !before.inViewport && !measurement.inViewport;
+          // Content that hid measures as an empty box at the origin.
+          const offscreen =
+            !before.inViewport &&
+            (!measurement.inViewport ||
+              (measurement.width === 0 && measurement.height === 0));
 
           if (offscreen || (!surface.mustAnimate && !moved)) {
             surface.skipped = true;
+            if (oldSurface!.skipped) continue;
             // This runs after the mutation, so the host has committed.
             host.restore(surface.instance, surface.fiber.committedProps!);
             oldSurface!.skipped = true;
@@ -647,12 +660,22 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
     }
 
     for (const surface of oldByName.values()) {
-      if (surface.phase === "update" && surface.peer === null) {
+      if (
+        surface.phase === "update" &&
+        !surface.skipped &&
+        surface.peer === null
+      ) {
         rootAffected = true;
       }
     }
 
     result.cancelRootSnapshot = plan.options.interrupt || !rootAffected;
+    // The transition only ran to find out whether these moved.
+    const unmoved = (surface: ViewTransitionSurface<Instance>) =>
+      surface.skipped && surface.phase === "update" && !surface.mustAnimate;
+    if (plan.newSurfaces.every(unmoved) && plan.oldSurfaces.every(unmoved)) {
+      result.cancelTransition = true;
+    }
     return result;
   }
 
