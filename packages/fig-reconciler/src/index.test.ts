@@ -5202,7 +5202,8 @@ describe("reconciler", () => {
     const { createRoot, flushSync } = createRenderer(host);
     const container = new TestElement("root");
     const root = createRoot(container);
-    // Letters in a group share a parent component. A dot is an empty one.
+    // Letters in a group share a parent component. A dot is an empty one, and
+    // a dash is an element without a component.
     function Letter({ value }: { value: string }) {
       if (value === ".") return null;
       return [
@@ -5212,7 +5213,9 @@ describe("reconciler", () => {
     }
     function Group({ letters }: { letters: string }) {
       return [...letters].map((value, key) =>
-        createElement(Letter, { key, value }),
+        value === "-"
+          ? createElement("u", { key }, value)
+          : createElement(Letter, { key, value }),
       );
     }
     const render = (...groups: string[]) => {
@@ -5230,31 +5233,53 @@ describe("reconciler", () => {
     expect(render("abcd", "ef", "", "ghf", "ijk")).toBe(
       "aabbccddeeffgghhffiijjkk",
     );
+    expect(render("...-", "..", "-..", ".")).toBe("--");
+    expect(render("abc-", "de", "-fg", "h")).toBe("aabbcc-ddee-ffgghh");
   });
 
-  it("places content in many empty components in linear time", () => {
-    const { createRoot, flushSync } = createRenderer(host);
-    const Item = ({ shown }: { shown: boolean }) =>
-      shown ? createElement("i", null) : null;
-    const fill = (length: number) => {
-      const render = (shown: boolean) =>
-        flushSync(() =>
-          root.render(
-            Array.from({ length }, (_, key) =>
-              createElement(Item, { key, shown }),
+  // Elements of the first group appear, and those of the second stay empty.
+  it.each([
+    ["in one list", false],
+    ["before another group", true],
+  ])(
+    "places content in many empty components in linear time (%s)",
+    (_name, grouped) => {
+      const { createRoot, flushSync } = createRenderer(host);
+      const Item = ({ shown }: { shown: boolean }) =>
+        shown ? createElement("i", null) : null;
+      const Group = ({ children }: { children?: FigNode }) => children;
+      const fill = (length: number) => {
+        const items = (shown: boolean) =>
+          Array.from({ length }, (_, key) =>
+            createElement(Item, { key, shown }),
+          );
+        const render = (shown: boolean) =>
+          flushSync(() =>
+            root.render(
+              grouped
+                ? [
+                    createElement(Group, { key: "a" }, items(shown)),
+                    createElement(
+                      Group,
+                      { key: "b" },
+                      items(false),
+                      createElement("b", null),
+                    ),
+                  ]
+                : items(shown),
             ),
-          ),
-        );
-      const root = createRoot(new TestElement("root"));
-      render(false);
-      const start = performance.now();
-      render(true);
-      return performance.now() - start;
-    };
-    const fastest = (length: number) =>
-      Math.min(...Array.from({ length: 3 }, () => fill(length)));
-    fill(1_000);
-    // 16 times as many took more than 100 times as long.
-    expect(fastest(16_000) / fastest(1_000)).toBeLessThan(50);
-  });
+          );
+        const root = createRoot(new TestElement("root"));
+        render(false);
+        const start = performance.now();
+        render(true);
+        return performance.now() - start;
+      };
+      const fastest = (length: number) =>
+        Math.min(...Array.from({ length: 3 }, () => fill(length)));
+      fill(1_000);
+      // 16 times as many took more than 100 times as long.
+      expect(fastest(16_000) / fastest(1_000)).toBeLessThan(50);
+    },
+  );
 });

@@ -5736,6 +5736,8 @@ export function createRenderer<Container, Instance, TextInstance>(
                 : null);
           if (found !== null) {
             if (anchor !== null) anchor.host = found;
+            else if (from !== null)
+              (hostAnchors ??= new Map()).set(from, { host: found });
             return found;
           }
         }
