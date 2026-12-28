@@ -28,6 +28,8 @@ When an `ErrorBoundary` catches an error while hydrating, the content it discard
 
 Dehydrated Suspense and Activity boundaries capture their canonical `useId` path when they claim a server marker. Later hydration restores that path instead of using a live fiber index that intervening updates may have shifted. Suspense's private Activity fiber is transparent because it has no server counterpart, and purely client-mounted components use the separate `fig-C-*` namespace.
 
+Server HTML that has not hydrated moves as a unit. When an update moves a dehydrated boundary, the commit moves everything from the Suspense start marker through its end marker, or the Activity `<template>`. If the same commit also hydrates the boundary, it does that after the move, in the new place. A dehydrated boundary that stays is an insertion point: new siblings before it go before its first marker or its `<template>`.
+
 Single-text host children hydrate as text fibers and keep that shape. Fig does not collapse them into a `textContent` shortcut on the next update, because doing so would replace identical DOM and create a fake mutation for view transitions. Whether a host's text changed is decided against its last rendered children, not its last committed props: replacing the hydrated text fiber needs no host update, so the committed props may still hold that text.
 
 ## Event Replay

@@ -6,6 +6,7 @@ import {
   SUSPENSE_PENDING_PREFIX,
 } from "@bgub/fig/internal";
 import type { DehydratedSuspenseBoundary } from "@bgub/fig-reconciler";
+import { insertDomNode } from "./placement.ts";
 
 // Parsing of the server's Suspense streaming markers (see
 // @bgub/fig/internal suspense-protocol) into dehydrated boundaries, plus the
@@ -193,6 +194,22 @@ export function removeSuspenseBoundaryRange(
     removeNode(node);
     if (node === boundary.end) return;
     node = next;
+  }
+}
+
+// Moves the last node first, so that each node goes right before the one that
+// follows it and a range that is already in place stays untouched.
+export function insertSuspenseBoundaryRange(
+  parent: Document | DocumentFragment | Element,
+  boundary: DehydratedSuspenseBoundary<Element, TextLike>,
+  before: Node | null,
+): void {
+  for (let node: Node | null = boundary.end; node !== null;) {
+    const previous: Node | null = node.previousSibling;
+    insertDomNode(parent, node, before);
+    if (node === boundary.start) return;
+    before = node;
+    node = previous;
   }
 }
 

@@ -34,6 +34,7 @@ import {
   refreshSuspenseVisibility,
   removeNode,
   rangeContains,
+  insertSuspenseBoundaryRange,
   removeSuspenseBoundaryRange,
   restoreServerDisplay,
   serverText,
@@ -166,6 +167,7 @@ export function attachHydration(): void {
         boundary.status === "completed" && !boundary.forceClientRender,
       ),
     removeDehydratedSuspenseBoundary: retireBoundary,
+    insertDehydratedSuspenseBoundary: insertSuspenseBoundaryRange,
     completeRootHydration: (container: Container) => {
       toggleHydrationListeners(container, false);
       // Non-discrete early events blocked on the pre-commit shell have no

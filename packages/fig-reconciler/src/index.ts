@@ -468,6 +468,12 @@ export interface HostConfig<Container, Instance, TextInstance> {
   removeDehydratedSuspenseBoundary?(
     boundary: DehydratedSuspenseBoundary<Instance, TextInstance>,
   ): void;
+  /** Moves everything from the boundary's start through its end. */
+  insertDehydratedSuspenseBoundary?(
+    parent: Parent<Container, Instance>,
+    boundary: DehydratedSuspenseBoundary<Instance, TextInstance>,
+    before: HostNode<Instance, TextInstance> | null,
+  ): void;
   preparePortalContainer?(
     container: Parent<Container, Instance>,
     root: Container,
@@ -4991,10 +4997,6 @@ export function createRenderer<Container, Instance, TextInstance>(
         commitPortal(root, cursor);
       }
 
-      if (cursor.tag === ActivityTag && (cursor.flags & HydrationFlag) !== 0) {
-        commitHydratedActivityBoundary(cursor);
-      }
-
       // Hydration commits are position-sensitive (Activity templates unpack
       // above, Suspense boundaries commit below), so they stay in the walk
       // rather than the host-update queue pass.
@@ -5007,23 +5009,23 @@ export function createRenderer<Container, Instance, TextInstance>(
         if (hidden) setHostVisibility(cursor, true);
       }
 
-      if (
-        (cursor.flags & AdoptedFlag) === 0 &&
-        (cursor.subtreeFlags & MutationMask) !== 0
-      ) {
-        commitMutationEffects(
-          root,
-          cursor.child,
-          hidden || isHiddenBoundary(cursor),
-        );
-      }
-
-      if (cursor.tag === SuspenseTag && (cursor.flags & HydrationFlag) !== 0) {
-        commitHydratedSuspenseBoundary(cursor);
-      }
-
+      commitChildMutations(root, cursor, hidden || isHiddenBoundary(cursor));
       cursor = cursor.sibling;
     }
+  }
+
+  function commitChildMutations(root: R, node: F, hidden: boolean): void {
+    const hydrating = (node.flags & HydrationFlag) !== 0;
+    if (hydrating && node.tag === ActivityTag)
+      commitHydratedActivityBoundary(node);
+    if (
+      (node.flags & AdoptedFlag) === 0 &&
+      (node.subtreeFlags & MutationMask) !== 0
+    ) {
+      commitMutationEffects(root, node.child, hidden);
+    }
+    if (hydrating && node.tag === SuspenseTag)
+      commitHydratedSuspenseBoundary(node);
   }
 
   function commitPlacementRun(
@@ -5061,9 +5063,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       commitMutationSource = null;
       if (placedHidden) hidePlacedNode(current);
       if (!hostOwnsChildren) {
-        if ((current.subtreeFlags & MutationMask) !== 0) {
-          commitMutationEffects(root, current.child, placedHidden);
-        }
+        commitChildMutations(root, current, placedHidden);
       } else if ((current.subtreeFlags & PortalStaticFlag) !== 0) {
         commitPortalsInPreassembledSubtree(root, current.child, placedHidden);
       }
@@ -5217,6 +5217,25 @@ export function createRenderer<Container, Instance, TextInstance>(
     parent: F,
     before: HostNode<Instance, TextInstance> | null,
   ): void {
+    // Server HTML moves as a unit, and then hydrates in its new place.
+    const template = dehydratedActivityBoundary(parent);
+    if (template !== null) {
+      host.insertBefore(hostParent(parent), template, before);
+      return;
+    }
+    const boundary = committedDehydratedSuspense(parent);
+    if (
+      boundary !== null &&
+      host.insertDehydratedSuspenseBoundary !== undefined
+    ) {
+      host.insertDehydratedSuspenseBoundary(
+        hostParent(parent),
+        boundary,
+        before,
+      );
+      return;
+    }
+
     const partial = (parent.flags & PartialChildrenFlag) !== 0;
     let visited = partial ? parent.child : null;
     for (
@@ -5718,15 +5737,15 @@ export function createRenderer<Container, Instance, TextInstance>(
       if (isHost(child)) {
         if (!placed && !isHoistedFiber(child)) return hostNode(child);
       } else {
-        const dehydratedActivity = dehydratedActivityBoundary(child);
-        if (dehydratedActivity !== null) return dehydratedActivity;
         if (!placed && child.tag !== PortalTag) {
           const found =
-            (child.flags & PartialChildrenFlag) !== 0
+            dehydratedActivityBoundary(child) ??
+            committedDehydratedSuspense(child)?.start ??
+            ((child.flags & PartialChildrenFlag) !== 0
               ? firstHostNode(child.alternate!.child, child.child)
               : child.child !== null
                 ? firstHostNode(child.child, null)
-                : null;
+                : null);
           if (found !== null) return found;
         }
       }
@@ -5765,6 +5784,15 @@ export function createRenderer<Container, Instance, TextInstance>(
     if (node.tag === RootTag) return (node.stateNode as R).container;
     if (node.tag === HostTag) return node.stateNode as Instance;
     return portalTarget(node);
+  }
+
+  // The server HTML that this commit finds on the page, also if it hydrates it.
+  function committedDehydratedSuspense(
+    node: F,
+  ): DehydratedSuspenseBoundary<Instance, TextInstance> | null {
+    return dehydratedSuspenseBoundary(
+      (node.flags & WorkFiberFlag) !== 0 ? node.alternate : node,
+    );
   }
 
   function dehydratedSuspenseBoundary(
