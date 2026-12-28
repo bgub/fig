@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options { "settings": { "disableCSSFileLoading": true } }
 import {
+  Activity,
   createElement,
   readPromise,
   Suspense,
@@ -10,8 +11,10 @@ import {
   useSyncExternalStore,
   useState,
   ViewTransition,
+  type FigNode,
   type StateSetter,
   type StartTransition,
+  type ViewTransitionCallback,
   type ViewTransitionEvent,
 } from "@bgub/fig";
 import {
@@ -482,6 +485,202 @@ describe("ViewTransition", () => {
       ownerDocument.startViewTransition = previousStart;
       container.remove();
     }
+  });
+
+  describe("content next to a component that suspended", () => {
+    // Renders `children` in a boundary, then `later` while it still waits, then
+    // lets the slow component finish and renders `last`.
+    async function reveal(
+      children: (slow: FigNode) => FigNode,
+      later = children,
+      last = later,
+      fallback: FigNode = "wait",
+    ) {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const errors: unknown[] = [];
+      events = [];
+      let resolve: (value: string) => void = () => undefined;
+      const promise = new Promise<string>((done) => {
+        resolve = done;
+      });
+      const ownerDocument = document as unknown as MockViewTransitionDocument;
+      const previousStart = ownerDocument.startViewTransition;
+      ownerDocument.startViewTransition = (update) => {
+        update();
+        return { finished: Promise.resolve(), ready: Promise.resolve() };
+      };
+      const Slow = () => createElement("i", null, readPromise(promise));
+      const app = (content: typeof children) =>
+        createElement(
+          "main",
+          null,
+          createElement(
+            Suspense,
+            { fallback },
+            content(createElement(Slow, { key: "slow" })),
+          ),
+          "end",
+        );
+
+      try {
+        const root = createRoot(container, {
+          onUncaughtError: (error) => errors.push(error),
+        });
+        await act(() => root.render(app(children)));
+        expect(container.textContent).toBe("waitend");
+        if (later !== children) {
+          await act(() => transition(() => root.render(app(later))));
+          expect(container.textContent).toBe("waitend");
+        }
+        await act(async () => {
+          resolve("slow");
+          await promise;
+          if (last !== later) transition(() => root.render(app(last)));
+        });
+        await Promise.resolve();
+        expect(errors).toEqual([]);
+        const html = container.innerHTML;
+        await act(() => root.unmount());
+        return { events, html };
+      } finally {
+        ownerDocument.startViewTransition = previousStart;
+        container.remove();
+      }
+    }
+
+    let events: string[] = [];
+    const onTransition: ViewTransitionCallback = (event) => {
+      for (const surface of event.surfaces) {
+        const { new: shown, old } = getViewTransitionPseudoElements(surface);
+        events.push(
+          `${event.phase}${old === null ? "" : " old"}${shown === null ? "" : " new"}`,
+        );
+      }
+    };
+    const card = (content: FigNode = createElement("b", null, "card")) =>
+      createElement(ViewTransition, { key: "card", onTransition }, content);
+
+    it("enters when it comes after", async () => {
+      const { events, html } = await reveal((slow) => [slow, card()]);
+      expect(html).toBe("<main><i>slow</i><b>card</b>end</main>");
+      expect(events).toEqual(["enter new"]);
+    });
+
+    it("enters when it comes before", async () => {
+      const { events, html } = await reveal((slow) => [card(), slow]);
+      expect(html).toBe("<main><b>card</b><i>slow</i>end</main>");
+      expect(events).toEqual(["enter new"]);
+    });
+
+    it("enters when it is around it", async () => {
+      const { events, html } = await reveal((slow) => card(slow));
+      expect(html).toBe("<main><i>slow</i>end</main>");
+      expect(events).toEqual(["enter new"]);
+    });
+
+    it("enters when it is inside a component", async () => {
+      const Wrap = () => card();
+      const wrap = createElement(Wrap, { key: "wrap" });
+      for (const children of [
+        (slow: FigNode) => [slow, wrap],
+        (slow: FigNode) => [wrap, slow],
+      ]) {
+        expect((await reveal(children)).events).toEqual(["enter new"]);
+      }
+    });
+
+    it("enters when it is nested in other content", async () => {
+      const nested = createElement("p", { key: "p" }, card());
+      for (const children of [
+        (slow: FigNode) => createElement("div", null, slow, nested),
+        (slow: FigNode) => createElement("div", null, nested, slow),
+      ]) {
+        expect((await reveal(children)).events).toEqual(["enter new"]);
+      }
+    });
+
+    it.each(["before", "after"])(
+      "does not enter in an Activity %s it that was hidden before the reveal",
+      async (place) => {
+        const at =
+          (mode: "hidden" | "visible") =>
+          (slow: FigNode): FigNode => {
+            const activity = createElement(
+              Activity,
+              { key: "activity", mode },
+              card(),
+            );
+            return place === "before" ? [activity, slow] : [slow, activity];
+          };
+        // Hidden while waiting, then in the render that reveals the content.
+        for (const later of [at("hidden"), at("visible")]) {
+          const { events, html } = await reveal(
+            at("visible"),
+            later,
+            at("hidden"),
+          );
+          expect(html).toContain('<b style="display: none !important;">card');
+          expect(events).toEqual([]);
+        }
+      },
+    );
+
+    it("does not share its name from an Activity hidden before the reveal", async () => {
+      const hero = (id: string) =>
+        createElement(
+          ViewTransition,
+          {
+            name: "hero",
+            onTransition: (event) => {
+              events.push(`${id} ${event.phase}`);
+            },
+          },
+          createElement("b", null, id),
+        );
+      const at = (mode: "hidden" | "visible") => (slow: FigNode) =>
+        createElement(
+          ViewTransition,
+          { name: "outer" },
+          createElement(
+            "div",
+            null,
+            createElement(Activity, { mode }, hero("hidden")),
+            slow,
+          ),
+        );
+      const { events: seen } = await reveal(
+        at("visible"),
+        undefined,
+        at("hidden"),
+        hero("wait"),
+      );
+      expect(seen).toEqual(["wait exit"]);
+    });
+
+    it("enters after it changed or moved while waiting", async () => {
+      const { events, html } = await reveal(
+        (slow) => [slow, card("old")],
+        (slow) => [card(createElement("b", null, "new")), slow],
+      );
+      expect(html).toBe("<main><b>new</b><i>slow</i>end</main>");
+      expect(events).toEqual(["enter new"]);
+    });
+
+    it.each(["before", "after"])(
+      "does not exit when it came %s and was removed",
+      async (place) => {
+        const first = (slow: FigNode) =>
+          place === "before" ? [card(), slow] : [slow, card()];
+        const last = (slow: FigNode) => [slow];
+        // Removed while waiting, then in the render that reveals the content.
+        for (const later of [last, first]) {
+          const { events, html } = await reveal(first, later, last);
+          expect(html).toBe("<main><i>slow</i>end</main>");
+          expect(events).toEqual([]);
+        }
+      },
+    );
   });
 
   it("suppresses unpaired mounts with enter=none but keeps share pairing", async () => {
