@@ -49,8 +49,9 @@ Suspense hydration adds a complete group for:
 - finding enclosing boundaries;
 - installing retries;
 - committing hydration;
-- finishing and resuming root hydration (`completeRootHydration`, and optional `resumeRootHydration` when revealing a dehydrated Activity exposes new dehydrated Suspense boundaries); and
-- removing dehydrated boundaries.
+- finishing and resuming root hydration (`completeRootHydration`, and optional `resumeRootHydration` when revealing a dehydrated Activity exposes new dehydrated Suspense boundaries);
+- removing dehydrated boundaries; and
+- moving dehydrated boundaries (optional `insertDehydratedSuspenseBoundary`, which moves everything from the boundary's start through its end). Without it, a boundary that has not hydrated keeps its old place when its siblings are reordered.
 
 A host may also say that a mismatch must recover at the root. Fig DOM uses this when a boundary contains the document element.
 

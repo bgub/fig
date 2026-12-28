@@ -196,6 +196,19 @@ export function removeSuspenseBoundaryRange(
   }
 }
 
+export function insertSuspenseBoundaryRange(
+  parent: Node,
+  boundary: DehydratedSuspenseBoundary<Element, TextLike>,
+  before: Node | null,
+): void {
+  for (let node: Node | null = boundary.start; node !== null;) {
+    const next: Node | null = node.nextSibling;
+    parent.insertBefore(node, before);
+    if (node === boundary.end) return;
+    node = next;
+  }
+}
+
 export function removeNode(node: Node): void {
   node.parentNode?.removeChild(node);
 }
