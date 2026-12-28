@@ -75,7 +75,9 @@ it("blocks disguised javascript: URLs in SVG xlink:href on both renderers", asyn
   expect(link.getAttribute("data-url")).toBe(disguisedUrl);
   const html = await renderToHtml(svg);
   expect(html).toContain('xlink:href="' + blockedUrl + '"');
-  expect(html).toContain('data-url="' + disguisedUrl + '"');
+  expect(html).toContain(
+    'data-url="' + disguisedUrl.replace("\r", "&#13;") + '"',
+  );
 });
 
 it("blocks javascript: URLs in client and server asset resources", async () => {

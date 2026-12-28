@@ -86,11 +86,13 @@ describe("HTML serialization", () => {
       "plain attribute value",
     );
     expect(escapeAttribute('a&b"c<d>e')).toBe("a&amp;b&quot;c&lt;d&gt;e");
+    expect(escapeAttribute("a\r\nb\rc")).toBe("a&#13;\nb&#13;c");
   });
 
   it("escapes special text characters after the safe-value fast path", () => {
     expect(escapeText("plain text value")).toBe("plain text value");
     expect(escapeText("a&b<c>d")).toBe("a&amp;b&lt;c&gt;d");
+    expect(escapeText("a\r\nb\rc")).toBe("a&#13;\nb&#13;c");
   });
 
   it("escapes raw script text without changing payload bytes", () => {
