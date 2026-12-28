@@ -66,8 +66,8 @@ export function now(): number {
   return globalThis.performance?.now?.() ?? Date.now();
 }
 
-export function shouldYieldToHost(): boolean {
-  return needsPaint || now() - startTime >= frameInterval;
+export function shouldYieldToHost(extraTime = 0): boolean {
+  return needsPaint || now() - startTime >= frameInterval + extraTime;
 }
 
 // Renderers call this after committing host mutations: the next

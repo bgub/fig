@@ -8,6 +8,7 @@ import {
   dataResource,
   ErrorBoundary,
   type FigNode,
+  Fragment,
   type Props,
   readContext,
   readData,
@@ -2526,6 +2527,469 @@ describe("paused-render resuming", () => {
     await waitForHostTurns(5);
     expect(container.textContent).toBe("new-");
     root.unmount();
+  });
+
+  // Creating an element takes 1 ms and running a row takes 4, and a render may
+  // take 5 before it yields. Something urgent interrupts it every few turns.
+  async function renderWhileInterrupted({
+    length = 100,
+    turnsPerAttempt = 1,
+    reusable = true,
+    rowTime = 4,
+  }) {
+    let time = 0;
+    const turns: number[] = [];
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => time);
+    const host = createTestHost();
+    const renderer = createRenderer({
+      ...host,
+      createInstance(type, props, parent) {
+        time += 1;
+        return host.createInstance(type, props, parent);
+      },
+    });
+    function Row({ id }: { id: number }) {
+      time += rowTime;
+      return createElement("li", null, createElement("b", null, id));
+    }
+    const rows = () =>
+      Array.from({ length }, (_, id) => createElement(Row, { key: id, id }));
+    const kept = rows();
+    let show: StateSetter<boolean> = () => undefined;
+    let interrupt: StateSetter<number> = () => undefined;
+    function Page({ urgent }: { urgent?: number }) {
+      const [shown, set] = useState(false);
+      show = set;
+      return [
+        urgent,
+        shown
+          ? createElement("ul", { key: "ul" }, reusable ? kept : rows())
+          : null,
+      ];
+    }
+    const page = createElement(Page, { key: "page" });
+    function App() {
+      const [count, set] = useState(0);
+      interrupt = set;
+      return [
+        createElement("u", { key: "u" }, count),
+        reusable ? page : createElement(Page, { key: "page", urgent: count }),
+      ];
+    }
+    const container = new TestElement("root");
+    const root = renderer.createRoot(container);
+    const finished = () => container.serialize().includes("<ul>");
+    try {
+      renderer.flushSync(() => root.render(createElement(App, null)));
+      transition(() => show(true));
+      while (!finished() && turns.length < 60) {
+        const start = time;
+        await waitForHostTurns(1);
+        turns.push(time - start);
+        if (!finished() && turns.length % turnsPerAttempt === 0)
+          renderer.flushSync(() => interrupt((count) => count + 1));
+      }
+      return { finished: finished(), turns };
+    } finally {
+      root.unmount();
+      clock.mockRestore();
+    }
+  }
+
+  it("finishes when rebuilding takes longer than the next interruption", async () => {
+    const { finished, turns } = await renderWhileInterrupted({});
+    expect(finished).toBe(true);
+    // It catches up and goes on for as long again, instead of finishing
+    // everything in one go.
+    let longest = 10;
+    for (const turn of turns) {
+      expect(turn).toBeLessThanOrEqual(longest * 2 + 12);
+      longest = Math.max(longest, turn);
+    }
+  });
+
+  it.each([
+    ["interrupted renders get further", { length: 10, turnsPerAttempt: 6 }],
+    ["components have to run again", { reusable: false }],
+    [
+      "elements of components that have to run again take long",
+      { length: 400, reusable: false, rowTime: 0.1 },
+    ],
+  ])("keeps yielding when %s", async (_name, options) => {
+    const { finished, turns } = await renderWhileInterrupted(options);
+    expect(finished).toBe(!("reusable" in options));
+    expect(Math.max(...turns)).toBeLessThanOrEqual(12);
+  });
+
+  describe("after an attempt that got no further", () => {
+    const Theme = createContext("");
+    // How long creating an element and running a row take.
+    let elementTime = 1;
+    let rowTime = (_id: string) => 4;
+    let pauseSoon = false;
+    let ran: string[] = [];
+    let time = 0;
+    function Row({ id }: { id: string }) {
+      ran.push(id);
+      time += rowTime(id);
+      return createElement("li", null, id);
+    }
+    const rows = (name: string, length: number) =>
+      Array.from({ length }, (_, index) =>
+        createElement(Row, { key: name + index, id: name + index }),
+      );
+
+    // Interrupts a page after so many turns, and again after one, which only
+    // gets to what the first attempt had. Returns the turns of the next.
+    async function catchUp(
+      content: FigNode | ((shown: boolean) => FigNode),
+      turns: number,
+      lastly = () => {},
+    ) {
+      time = 0;
+      ran = [];
+      const clock = vi.spyOn(performance, "now").mockImplementation(() => time);
+      const host = createTestHost();
+      const errors: unknown[] = [];
+      const renderer = createRenderer({
+        ...host,
+        createInstance(type, props, parent) {
+          time += elementTime;
+          if (pauseSoon) requestPaint();
+          pauseSoon = false;
+          return host.createInstance(type, props, parent);
+        },
+        finalizeInitialInstance(instance, props) {
+          time += Number(props.finishTime ?? 0);
+          host.finalizeInitialInstance?.(instance, props);
+        },
+      });
+      const container = new TestElement("root");
+      const root = renderer.createRoot(container, {
+        onUncaughtError: (error) => void errors.push(error),
+      });
+      let show: StateSetter<boolean> = () => undefined;
+      let interrupt: StateSetter<string> = () => undefined;
+      function Page() {
+        const [shown, set] = useState(false);
+        show = set;
+        return typeof content === "function"
+          ? content(shown)
+          : shown && createElement("ul", null, content);
+      }
+      const page = createElement(Page, { key: "page" });
+      function App() {
+        const [theme, set] = useState("a");
+        interrupt = set;
+        return createElement(Theme, { value: theme }, [
+          createElement("u", { key: "u" }, theme),
+          page,
+        ]);
+      }
+      const turn = async () => {
+        const start = time;
+        await waitForHostTurns(1);
+        return time - start;
+      };
+      try {
+        renderer.flushSync(() => root.render(createElement(App, null)));
+        transition(() => show(true));
+        for (let index = 0; index < turns; index += 1) await turn();
+        renderer.flushSync(() => interrupt("b"));
+        await turn();
+        lastly();
+        renderer.flushSync(() => interrupt("c"));
+        ran = [];
+        return {
+          turn,
+          container,
+          errors,
+          interrupt: (theme: string) =>
+            renderer.flushSync(() => interrupt(theme)),
+        };
+      } finally {
+        cleanup = () => {
+          root.unmount();
+          clock.mockRestore();
+          elementTime = 1;
+          rowTime = () => 4;
+        };
+      }
+    }
+    let cleanup = () => {};
+    afterEach(() => cleanup());
+
+    it("reveals an Activity with hidden work", async () => {
+      let setHidden: StateSetter<string> = () => undefined;
+      function Hidden() {
+        const [value, set] = useState("old");
+        setHidden = set;
+        return value;
+      }
+      const hidden = createElement(Hidden, null);
+      const kept = rows("a", 12);
+      const page = (shown: boolean) => {
+        return [
+          shown && createElement("ul", { key: "ul" }, kept),
+          createElement(
+            Activity,
+            { key: "activity", mode: shown ? "visible" : "hidden" },
+            hidden,
+          ),
+        ];
+      };
+      const { turn, container, errors } = await catchUp(page, 12, () =>
+        setHidden("new"),
+      );
+      for (let index = 0; index < 20; index += 1) await turn();
+      expect(errors).toEqual([]);
+      expect(container.textContent).toMatch(/^ca0.*a11new$/);
+    });
+
+    // Reads the theme, so it has to run again after each interruption.
+    const Themed = ({ view }: { view: (theme: string) => FigNode }) =>
+      view(readContext(Theme));
+    const many = (length: number, view: (key: number) => FigNode) =>
+      Array.from({ length }, (_, key) => view(key));
+
+    it.each<[string, (shown?: boolean) => FigNode]>([
+      [
+        "elements",
+        () =>
+          createElement(Themed, {
+            view: (theme) =>
+              many(400, (key) => createElement("i", { key }, theme)),
+          }),
+      ],
+      [
+        "elements around kept components",
+        () =>
+          many(200, (key) => {
+            const [kept] = rows("b", 1);
+            const view = (title: string) =>
+              createElement("div", { title, finishTime: 4 }, kept);
+            return createElement(Themed, { key, view });
+          }),
+      ],
+      [
+        "the fallback of an error",
+        () =>
+          createElement(
+            ErrorBoundary,
+            {
+              fallback: () => many(400, (key) => createElement("i", { key })),
+            },
+            createElement(Themed, {
+              view: (theme) => {
+                throw new Error(theme);
+              },
+            }),
+          ),
+      ],
+      [
+        "the fallback of an earlier error",
+        (shown) =>
+          createElement(
+            ErrorBoundary,
+            {
+              fallback: () =>
+                many(shown ? 400 : 1, (key) => createElement("i", { key })),
+            },
+            createElement(Themed, {
+              view: () => {
+                throw new Error("earlier");
+              },
+            }),
+          ),
+      ],
+    ])("does not keep catching up in vain: %s", async (name, content) => {
+      const kept = rows("a", 12);
+      const { turn, interrupt } = await catchUp(
+        (shown) => [
+          shown && createElement("ul", { key: "rows" }, kept),
+          (shown || name.includes("earlier")) &&
+            createElement(Fragment, { key: "content" }, content(shown)),
+        ],
+        12,
+      );
+      let previous = 0;
+      for (let index = 0; index < 20; index += 1) {
+        const time = await turn();
+        // Rebuilding the rows takes 13 ms, and up to 5 for kept ones in the
+        // content. One step takes at most 10.
+        expect(time).toBeLessThanOrEqual(2 * 18 + 5 + 10);
+        expect(Math.min(time, previous)).toBeLessThanOrEqual(5 + 10);
+        previous = time;
+        interrupt(String(index));
+      }
+    });
+
+    it("catches up when a revealed Activity gets interrupted", async () => {
+      let setHidden: StateSetter<number> = () => undefined;
+      function Hidden() {
+        const [length, set] = useState(1);
+        setHidden = set;
+        return many(length, (key) => createElement("i", { key }));
+      }
+      const hidden = createElement(Hidden, null);
+      const kept = rows("a", 12);
+      const { turn, interrupt, container } = await catchUp(
+        (shown) => [
+          shown && createElement("ul", { key: "ul" }, kept),
+          createElement(
+            Activity,
+            { key: "activity", mode: shown ? "visible" : "hidden" },
+            hidden,
+          ),
+        ],
+        12,
+        () => setHidden(22),
+      );
+      await turn();
+      interrupt("d");
+      for (let index = 0; index < 20; index += 1) {
+        // Always gets to the Activity, but not to the end of it.
+        for (let count = 0; count < 3; count += 1) await turn();
+        interrupt(String(index));
+      }
+      expect(container.serialize()).toContain("a11</li></ul><i>");
+    });
+
+    it("gets past a component that has to run again", async () => {
+      function Themed() {
+        readContext(Theme);
+        time += 1.5;
+        return null;
+      }
+      const { turn } = await catchUp(
+        [createElement(Themed, { key: "themed" }), ...rows("a", 40)],
+        12,
+      );
+      await turn();
+      expect(ran).not.toEqual([]);
+    });
+
+    it("counts kept rows below a component that has to run again", async () => {
+      const kept = rows("a", 40);
+      function Themed() {
+        readContext(Theme);
+        return createElement("ul", null, kept);
+      }
+      const { turn } = await catchUp(
+        createElement(Themed, { key: "themed" }),
+        12,
+      );
+      await turn();
+      expect(ran).not.toEqual([]);
+    });
+
+    it("yields in the fallback of a component that suspends", async () => {
+      elementTime = 0;
+      const never = new Promise<void>(() => undefined);
+      const view = (theme: string) => {
+        if (theme !== "a") readPromise(never);
+        return many(400, (key) => createElement("span", { key }));
+      };
+      const fallback = many(400, (key) =>
+        createElement("i", { key, finishTime: 1 }),
+      );
+      const { turn } = await catchUp(
+        [
+          createElement(
+            Suspense,
+            { key: "suspense", fallback },
+            createElement(Themed, { view }),
+          ),
+          ...rows("a", 12),
+        ],
+        1,
+      );
+      for (let index = 0; index < 20; index += 1)
+        expect(await turn()).toBeLessThanOrEqual(5 + 5);
+    });
+
+    it("yields among the elements of one large component", async () => {
+      elementTime = 0;
+      const Large = () =>
+        many(1000, (key) => createElement("i", { key, finishTime: 1 }));
+      const { turn } = await catchUp(createElement(Large, { key: "l" }), 12);
+      const longest = await turn();
+      expect(longest).toBeGreaterThan(60);
+      expect(longest).toBeLessThanOrEqual(2 * 60 + 6);
+    });
+
+    it("yields normally in the turn after a paint", async () => {
+      const { turn } = await catchUp(rows("a", 400), 60);
+      rowTime = () => {
+        requestPaint();
+        return 4;
+      };
+      expect(await turn()).toBeGreaterThan(50);
+      rowTime = () => 4;
+      expect(await turn()).toBeLessThanOrEqual(12);
+    });
+
+    it("does not count the time between its turns", async () => {
+      const { turn } = await catchUp(rows("a", 400), 12);
+      pauseSoon = true;
+      // A requested paint comes first.
+      expect(await turn()).toBeLessThan(5);
+      time += 500;
+      expect(await turn()).toBeLessThan(50);
+    });
+
+    it("yields after a slow component that is new", async () => {
+      const { turn } = await catchUp(rows("a", 400), 12);
+      elementTime = 0;
+      rowTime = () => 100;
+      await turn();
+      expect(new Set(ran).size).toBe(1);
+    });
+
+    it("yields again once it has suspended", async () => {
+      let open: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => void (open = resolve));
+      function Gate() {
+        readPromise(gate);
+        return null;
+      }
+      const { turn, container } = await catchUp(
+        [
+          ...rows("a", 12),
+          createElement(Gate, { key: "gate" }),
+          ...rows("b", 40),
+        ],
+        12,
+      );
+      for (let index = 0; index < 20; index += 1) await turn();
+      expect(container.textContent).toBe("c");
+      open();
+      await Promise.resolve();
+      let longest = 0;
+      while (container.textContent === "c")
+        longest = Math.max(longest, await turn());
+      expect(longest).toBeLessThan(20);
+    });
+
+    it("yields between slow components that have to run again", async () => {
+      function Themed() {
+        time += readContext(Theme) === "a" ? 0 : 50;
+        return null;
+      }
+      elementTime = 0;
+      rowTime = (id) => (id[0] === "a" ? 0 : 4);
+      const { turn } = await catchUp(
+        [
+          ...rows("a", 60),
+          ...Array.from({ length: 20 }, (_, key) =>
+            createElement(Themed, { key }),
+          ),
+          ...rows("b", 20),
+        ],
+        1,
+      );
+      expect(await turn()).toBeLessThanOrEqual(100);
+    });
   });
 
   it("releases the data that the last component read", async () => {
