@@ -22,6 +22,7 @@ import {
   useBeforePaint,
   useDeferredValue,
   useOptimistic,
+  useMemo,
   useState,
   useSyncExternalStore,
   useTransition,
@@ -2792,6 +2793,162 @@ describe("paused-render resuming", () => {
       expect(ran).toEqual([]);
     });
 
+    it.each(["mounts", "updates"])(
+      "only runs what another transition changed (%s)",
+      async (phase) => {
+        const point = pausePoint();
+        let update: StateSetter<{ tab: number; text: string }> = () =>
+          undefined;
+        function Cell({ id }: { id: string }) {
+          ran.push(id);
+          return id;
+        }
+        function App() {
+          const [{ tab, text }, set] = useState({ tab: 0, text: "a" });
+          update = set;
+          return [
+            (phase === "updates" || tab === 1) && [
+              createElement(Cell, { key: "tab", id: `tab ${tab} ` }),
+              createElement(Cell, { key: "text", id: `text ${text} ` }),
+            ],
+            createElement(point.Slow, { key: "slow", tab }),
+          ];
+        }
+        const { container, root } = mountApp(
+          createElement(App, { key: "app" }),
+        );
+        point.arm();
+        transition(() => update({ tab: 1, text: "a" }));
+        await waitForHostTurns(1);
+        expect(point.paused()).toBe(true);
+        ran = [];
+        // Shares a queue with the first transition, so they render together.
+        transition(() => update({ tab: 1, text: "b" }));
+        await waitForHostTurns(5);
+        expect(container.textContent).toBe("0tab 1 text b -");
+        expect([...new Set(ran)]).toEqual(["text b "]);
+        root.unmount();
+      },
+    );
+
+    it("does not take a result for props that it was not made with", async () => {
+      const first = pausePoint();
+      const last = pausePoint();
+      let setText: StateSetter<string> = () => undefined;
+      let open: StateSetter<boolean> = () => undefined;
+      function App() {
+        const [text, set] = useState("a");
+        const [shown, show] = useState(false);
+        setText = set;
+        open = show;
+        return [
+          createElement(first.Slow, { key: "first", tab: Number(shown) }),
+          shown &&
+            createElement(List, { key: "l", ids: text === "a" ? "x" : "y" }),
+          createElement(last.Slow, { key: "last", tab: Number(shown) }),
+          text,
+        ];
+      }
+      const { renderer, container, root } = mountApp(
+        createElement(App, { key: "app" }),
+      );
+      last.arm();
+      transition(() => open(true));
+      await waitForHostTurns(1);
+      expect(last.paused()).toBe(true);
+      renderer.flushSync(() => setText("b"));
+      // This attempt makes the element for "y", but does not get to it.
+      first.arm();
+      await waitForHostTurns(1);
+      expect(first.paused()).toBe(true);
+      renderer.flushSync(() => setText("c"));
+      await waitForHostTurns(5);
+      expect(container.textContent).toBe("0-y-c");
+      root.unmount();
+    });
+
+    it("keeps memoized elements working after an interruption", async () => {
+      let update: StateSetter<number> = () => undefined;
+      const seen = new Set<Props>();
+      let element: ReturnType<typeof createElement> | undefined;
+      function Heavy(props: Props) {
+        ran.push("heavy");
+        seen.add(props);
+        return createElement(Row, { id: "row" });
+      }
+      function Page({ text }: { text: string }) {
+        const [count, set] = useState(0);
+        update = set;
+        element = useMemo(() => createElement(Heavy, { id: 1 }), []);
+        return [element, text, count];
+      }
+      const point = pausePoint();
+      let setText: StateSetter<string> = () => undefined;
+      let open: StateSetter<boolean> = () => undefined;
+      function App() {
+        const [text, set] = useState("a");
+        const [shown, show] = useState(false);
+        setText = set;
+        open = show;
+        return [
+          shown && createElement(Page, { key: "page", text }),
+          createElement(point.Slow, { key: "slow" }),
+        ];
+      }
+      const { renderer, container, root } = mountApp(
+        createElement(App, { key: "app" }),
+      );
+      point.arm();
+      transition(() => open(true));
+      await waitForHostTurns(1);
+      expect(point.paused()).toBe(true);
+      renderer.flushSync(() => setText("b"));
+      ran = [];
+      await waitForHostTurns(5);
+      expect(ran).toEqual([]);
+      for (const count of [1, 2]) {
+        transition(() => update(count));
+        await waitForHostTurns(5);
+      }
+      expect(container.textContent).toBe("0rowb2-");
+      expect(ran).toEqual([]);
+
+      // Another root gets the props of its own element.
+      const other = renderer.createRoot(new TestElement("root"));
+      seen.clear();
+      transition(() => other.render(element!));
+      await waitForHostTurns(5);
+      expect([...seen]).toEqual([element!.props]);
+      expect(seen.has(element!.props)).toBe(true);
+      other.unmount();
+      root.unmount();
+    });
+
+    it("gives equal elements in one render their own props", async () => {
+      const seen = new Set<Props>();
+      function Inner(props: Props) {
+        seen.add(props);
+        return null;
+      }
+      let reads = 0;
+      const Card = () =>
+        jsx(Inner, {
+          get label() {
+            reads += 1;
+            return "ok";
+          },
+        });
+      const card = createElement(Card, null);
+      const renderer = createRenderer(createTestHost());
+      const root = renderer.createRoot(new TestElement("root"));
+      transition(() => root.render(createElement("div", null, card, card)));
+      await waitForHostTurns(5);
+      expect(seen.size).toBe(2);
+      // They come from the same attempt, so there is nothing to compare.
+      expect(reads).toBe(0);
+      root.unmount();
+    });
+
     it("compares very deep elements", async () => {
       const text = await interruptTwice((text) => {
         let node: FigNode = text;
@@ -2818,6 +2975,22 @@ describe("paused-render resuming", () => {
         return node;
       });
       expect(reads).toBeLessThan(20);
+    });
+
+    it("stops comparing the children of a component once they differ", async () => {
+      let reads = 0;
+      const Item = () => "x";
+      await interruptTwice((text) => {
+        const item = {
+          get id() {
+            reads += 1;
+            return "x";
+          },
+        };
+        return jsx(Frame, { children: [text, jsx(Item, item)] });
+      });
+      // Two attempts compare what the component returned, reading both sides.
+      expect(reads).toBeLessThanOrEqual(4);
     });
 
     it("finds a result again after an attempt that did not get to it", async () => {

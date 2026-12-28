@@ -669,8 +669,8 @@ interface ComponentResult {
   children: FigNode;
 }
 
-// Keyed by the permanent fiber, or by the props of a component that mounts. If
-// its parent renders again and passes others, compareElements also stores the
+// Keyed by the props of a component and, if it has mounted, its permanent fiber.
+// If its parent renders again and passes others, compareElements also stores the
 // result under those.
 type ComponentResults = WeakMap<object, ComponentResult>;
 
@@ -2887,8 +2887,6 @@ export function createRenderer<Container, Instance, TextInstance>(
     // invalidate once. In production the whole block strips out.
     if (__DEV__ && hasRefreshHandler())
       node.type = resolveLatestType(node.type) as F["type"];
-    if (root.results !== null)
-      node.props = equalProps.get(node.props) ?? node.props;
     const result = reuseResult(node, root);
     if (result !== null) {
       root.kept?.add(node);
@@ -2934,7 +2932,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       node.memoizedState = wipHooks ?? (hookIndex > 0 ? currentHooks : NoHooks);
       if (root.results !== null) {
         const earlier = findResult(root.results, node.alternate ?? node.props);
-        if (earlier !== undefined)
+        if (earlier !== undefined && earlier.attemptId !== root.attemptId)
           compareElements(root.results, earlier.children, rendered);
         saveResult(root.results[0], node, root, rendered);
       }
@@ -2997,7 +2995,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       node.memoizedState.some(hasOptimisticUpdate)
     )
       return;
-    results.set(alternate ?? node.props, {
+    const result: ComponentResult = {
       attemptId: root.attemptId,
       type: node.type,
       props: node.props,
@@ -3009,12 +3007,10 @@ export function createRenderer<Container, Instance, TextInstance>(
       flags: node.flags & HookFlags,
       effects: node.effects,
       children,
-    });
+    };
+    results.set(node.props, result);
+    if (alternate !== null) results.set(alternate, result);
   }
-
-  // The props of a component that an interrupted attempt rendered, by equal ones
-  // that its parent made later.
-  const equalProps = new WeakMap<Props, Props>();
 
   function findResult(
     saved: ComponentResults[],
@@ -3028,10 +3024,11 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   // A component that runs again makes new elements. This lets the components
-  // among them find their earlier results: with equal props they get the earlier
-  // ones, and otherwise their own elements are compared once they have run.
+  // among them find their earlier results: one with equal props takes it, and
+  // otherwise its own elements are compared once it has run. Without results it
+  // only tells whether they are equal.
   function compareElements(
-    saved: ComponentResults[],
+    saved: ComponentResults[] | null,
     previous: FigNode,
     next: FigNode,
     depth = 0,
@@ -3055,6 +3052,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         }
         if (!compareElements(saved, earlier, next[index], depth + 1))
           equal = false;
+        if (saved === null && !equal) return false;
       }
       return equal;
     }
@@ -3067,7 +3065,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       return false;
 
     const { props } = next;
-    const previousProps = equalProps.get(previous.props) ?? previous.props;
+    const previousProps = previous.props;
     if (previousProps === props) return true;
     const names = Reflect.ownKeys(props) as string[];
     const isComponent = tagFor(next) === FunctionTag;
@@ -3080,20 +3078,22 @@ export function createRenderer<Container, Instance, TextInstance>(
       ) &&
       // Another decode of a payload brings its own assets.
       elementDelivery.get(previousProps) === elementDelivery.get(props);
-    // A component that has to run anyway compares what it returns instead.
-    if (equal || !isComponent)
+    // What a component does with its children shows once it has run. If it keeps
+    // its result, that still has the previous ones.
+    if (equal || (!isComponent && saved !== null))
       equal =
         compareElements(
-          saved,
+          isComponent ? null : saved,
           previousProps.children,
           props.children,
           depth + 1,
         ) && equal;
-    if (isComponent) {
-      if (equal) equalProps.set(props, previousProps);
-      else {
-        const earlier = findResult(saved, previousProps);
-        if (earlier !== undefined) saved[0].set(props, earlier);
+    if (isComponent && saved !== null) {
+      const earlier = findResult(saved, previousProps);
+      if (earlier !== undefined) {
+        // It may still be from before other props that did not get rendered.
+        if (equal && earlier.props === previousProps) earlier.props = props;
+        saved[0].set(props, earlier);
       }
     }
     return equal;
