@@ -23,6 +23,7 @@ import {
 } from "@bgub/fig/internal";
 import { describe, expect, it, vi } from "vitest";
 import { act } from "./act.ts";
+import { renderToHtml } from "@bgub/fig-server";
 import { createRoot, hydrateRoot } from "./index.ts";
 import { hydrateElement } from "./props.ts";
 import { viewTransitionHostConfig } from "./view-transition.ts";
@@ -2589,6 +2590,123 @@ describe("ViewTransition", () => {
       expect(before.length).toBeGreaterThan(0);
       expect(after).toEqual(before);
       expect(container.textContent).toBe("BA");
+    } finally {
+      ownerDocument.startViewTransition = previousStart;
+      container.remove();
+    }
+  });
+
+  it("moves boundaries inside unchanged content of a moved element", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const events: string[] = [];
+    const ownerDocument = document as unknown as MockViewTransitionDocument;
+    const previousStart = ownerDocument.startViewTransition;
+    ownerDocument.startViewTransition = (update) => {
+      update();
+      return { finished: Promise.resolve(), ready: Promise.resolve() };
+    };
+    const card = (id: string) =>
+      createElement(
+        "article",
+        null,
+        createElement(
+          ViewTransition,
+          {
+            name: id,
+            onTransition: (event) => void events.push(`${id} ${event.phase}`),
+          },
+          createElement("section", { id }, id),
+        ),
+      );
+    // The same elements each time, so the render skips them.
+    const cards = {
+      a: card("a"),
+      b: card("b"),
+      // Reaches the boundary through content that a Suspense shows.
+      c: createElement(Suspense, { fallback: "wait" }, card("c")),
+      d: card("d"),
+    };
+    const app = (order: (keyof typeof cards)[]) =>
+      createElement(
+        "main",
+        null,
+        order.map((id) => createElement("div", { key: id }, cards[id])),
+      );
+
+    try {
+      const root = createRoot(container);
+      await act(() => root.render(app(["a", "c", "b"])));
+      stubDomOrderRects(container, "section");
+      await act(() => transition(() => root.render(app(["b", "a", "c"]))));
+      await Promise.resolve();
+      expect(container.textContent).toBe("bac");
+      expect(events.sort()).toEqual(["a update", "b update", "c update"]);
+
+      // One that is really new still enters.
+      events.length = 0;
+      await act(() => transition(() => root.render(app(["d", "b", "a", "c"]))));
+      await Promise.resolve();
+      expect(events).toContain("d enter");
+    } finally {
+      ownerDocument.startViewTransition = previousStart;
+      container.remove();
+    }
+  });
+
+  it("enters from an Activity that hydrates while it moves", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const events: string[] = [];
+    const ownerDocument = document as unknown as MockViewTransitionDocument;
+    const previousStart = ownerDocument.startViewTransition;
+    ownerDocument.startViewTransition = (update) => {
+      update();
+      return { finished: Promise.resolve(), ready: Promise.resolve() };
+    };
+    const app = (order: ("a" | "b")[], mode: "hidden" | "visible") =>
+      createElement(
+        "main",
+        null,
+        order.map((id) =>
+          createElement(
+            "div",
+            { key: id },
+            id === "b"
+              ? "b"
+              : createElement(
+                  Activity,
+                  { mode },
+                  createElement(
+                    "article",
+                    null,
+                    createElement(
+                      ViewTransition,
+                      {
+                        name: "card",
+                        onTransition: (event) => void events.push(event.phase),
+                      },
+                      createElement("section", null, "a"),
+                    ),
+                  ),
+                ),
+          ),
+        ),
+      );
+
+    try {
+      container.innerHTML = await renderToHtml(app(["a", "b"], "hidden"));
+      let root!: ReturnType<typeof hydrateRoot>;
+      await act(() => {
+        root = hydrateRoot(container, app(["a", "b"], "hidden"));
+      });
+      await act(() =>
+        transition(() => root.render(app(["b", "a"], "visible"))),
+      );
+      await Promise.resolve();
+      expect(container.textContent).toBe("ba");
+      // The server sent it hidden, so it has no old side to move from.
+      expect(events).toEqual(["enter"]);
     } finally {
       ownerDocument.startViewTransition = previousStart;
       container.remove();

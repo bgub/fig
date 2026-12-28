@@ -8,6 +8,7 @@ import type { Lanes } from "./lanes.ts";
 // identity casts cannot silently drift from the real reconciler shapes.
 export interface ViewTransitionPlannerFiber {
   tag: Tag;
+  type: unknown;
   props: Props;
   memoizedProps: Props | null;
   committedProps: Props | null;
