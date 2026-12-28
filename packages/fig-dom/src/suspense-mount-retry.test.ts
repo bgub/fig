@@ -262,3 +262,96 @@ it.each([
     expect(liveEffects).toBe(0);
   },
 );
+
+it.each(["a retry", "an update", "a transition"])(
+  "keeps the fallback on screen when the first content suspends again in %s",
+  async (kind) => {
+    const first = deferred<string>();
+    const second = deferred<string>();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const log: string[] = [];
+    let setCount: StateSetter<number> = () => undefined;
+    function Fallback({ step }: { step: number }) {
+      const [count, set] = useState(0);
+      setCount = set;
+      useBeforePaint((signal) => {
+        log.push("mount");
+        signal.addEventListener("abort", () => log.push("unmount"));
+      }, []);
+      return h("label", null, `${step}:${count}`, h("input", null));
+    }
+    function Pending({ on }: { on: Promise<string> }) {
+      return h("i", null, readPromise(on));
+    }
+    const render = (step: number) =>
+      root.render(
+        h(
+          Suspense,
+          { fallback: h(Fallback, { step }) },
+          h(Pending, { on: first.promise }),
+          h(Pending, { on: second.promise }),
+        ),
+      );
+    try {
+      flushSync(() => render(1));
+      flushSync(() => setCount(5));
+      expect(container.textContent).toBe("1:5");
+      const input = container.querySelector("input");
+      log.length = 0;
+
+      if (kind === "a retry") first.resolve("first");
+      else if (kind === "a transition") transition(() => render(2));
+      else flushSync(() => render(2));
+      await waitForHostTurns();
+      expect(container.textContent).toBe(kind === "a retry" ? "1:5" : "2:5");
+      expect(container.querySelector("input")).toBe(input);
+      expect(log).toEqual([]);
+
+      first.resolve("first");
+      second.resolve("second");
+      await waitForHostTurns();
+      expect(container.innerHTML).toBe("<i>first</i><i>second</i>");
+      expect(log).toEqual(["unmount"]);
+    } finally {
+      flushSync(() => root.unmount());
+    }
+  },
+);
+
+it("does not reuse the fallback of a nested boundary that was never shown", async () => {
+  const never = deferred<string>();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  let mounts = 0;
+  function Fallback() {
+    useBeforePaint((signal) => {
+      mounts += 1;
+      signal.addEventListener("abort", () => (mounts -= 1));
+    }, []);
+    return h("em", null, "inner");
+  }
+  function Pending() {
+    return h("i", null, readPromise(never.promise));
+  }
+  const render = (outerWaits: boolean) =>
+    root.render(
+      h(
+        Suspense,
+        { fallback: "outer" },
+        h(Suspense, { fallback: h(Fallback) }, h(Pending)),
+        outerWaits ? h(Pending) : null,
+      ),
+    );
+  try {
+    flushSync(() => render(true));
+    expect(container.innerHTML).toBe("outer");
+    expect(mounts).toBe(0);
+    flushSync(() => render(false));
+    expect(container.innerHTML).toBe("<em>inner</em>");
+    expect(mounts).toBe(1);
+  } finally {
+    flushSync(() => root.unmount());
+  }
+  expect(mounts).toBe(0);
+});
