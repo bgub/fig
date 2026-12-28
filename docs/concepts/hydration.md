@@ -48,6 +48,7 @@ Renderers without this host lookup can fall back to searching the fiber tree.
 
 Fig handles mismatch types differently:
 
+- An attribute whose server value equals the client value is left alone. Writing even the same value would load an `iframe`, `object`, `embed`, image or video again, and call `attributeChangedCallback` on custom elements. A different value is replaced with the client's.
 - Extra server attributes and styles remain in place, with a development warning. Browser extensions and edge middleware may have added them.
 - Server-synthesized form attributes count as expected when they agree with client form state. In particular, `selected` on an `<option>` encodes its parent `<select>`'s `value` or `defaultValue`; uncontrolled hydration still preserves a live selection changed by the user before hydration.
 - Text mismatches recover by client-rendering the root and report through `onRecoverableError`. Without a root handler, Fig reports the error to the console.

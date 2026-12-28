@@ -197,7 +197,13 @@ function applyProp(
 
   if (previous === next) return;
   if (name === "style") updateStyle(element, previous, next);
-  else setAttribute(element, hostAttributeName(name, html), next);
+  else
+    setAttribute(
+      element,
+      hostAttributeName(name, html),
+      next,
+      options.hydrating,
+    );
 }
 
 // Dev-only, deduped by key: silently dropping a prop the author clearly
@@ -428,6 +434,7 @@ export function setAttribute(
   element: Element,
   attribute: string,
   value: unknown,
+  hydrating?: boolean,
 ): void {
   const xlink = attribute === "xlink:href";
   if (isEmptyPropValue(value)) {
@@ -435,6 +442,8 @@ export function setAttribute(
     else element.removeAttribute(attribute);
   } else {
     const text = sanitizeUrlAttribute(attribute, String(value));
+    // Writing even the same value reloads an iframe, object, embed or video.
+    if (hydrating && element.getAttribute(attribute) === text) return;
     if (xlink) element.setAttributeNS(xlinkNamespace, attribute, text);
     else element.setAttribute(attribute, text);
   }
