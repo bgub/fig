@@ -1,13 +1,13 @@
 ---
 packages:
   "@bgub/fig":
-    type: patch
+    type: minor
   "@bgub/fig-server":
-    type: patch
+    type: minor
   "@bgub/fig-reconciler":
-    type: patch
+    type: minor
   "@bgub/fig-dom":
-    type: patch
+    type: minor
 ---
 
 ## Ids in styled server payloads
