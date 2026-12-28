@@ -36,6 +36,7 @@ import {
   collectChildren,
   attachDataStore,
   dataResourceKeysForError,
+  elementDelivery,
   type FigDataStore,
   type FigDataReads,
   isPortal,
@@ -659,6 +660,7 @@ interface ComponentResult {
   attemptId: number;
   type: unknown;
   props: Props;
+  previousProps: Props | null;
   previousHooks: readonly Hook[] | null;
   hooks: readonly Hook[];
   contexts: ContextDependency[] | null;
@@ -668,9 +670,9 @@ interface ComponentResult {
   children: FigNode;
 }
 
-// Keyed by the permanent fiber, or by the props of a component that mounts:
-// a parent that keeps its result passes the same object again. One that renders
-// again makes new objects, and the results of the old ones can be collected.
+// Keyed by the permanent fiber, or by the props of a component that mounts. A
+// parent that renders again passes the same object if the props are equal, and
+// otherwise shareElements also stores the result under the new object.
 type ComponentResults = WeakMap<object, ComponentResult>;
 
 interface SavedResults {
@@ -2908,13 +2910,17 @@ export function createRenderer<Container, Instance, TextInstance>(
         prepareHookRender(node, root);
         node.effects = null;
       }
-      const rendered = (node.type as Component)(node.props);
+      let rendered = (node.type as Component)(node.props);
       if (hookIndex < currentHooks.length) {
         throw hookOrderError("fewer");
       }
       node.memoizedState = wipHooks ?? (hookIndex > 0 ? currentHooks : NoHooks);
-      if (root.results !== null)
+      if (root.results !== null) {
+        const earlier = findResult(root.results, node.alternate ?? node.props);
+        if (earlier !== undefined)
+          rendered = shareElements(root.results, earlier.children, rendered);
         saveResult(root.results[0], node, root, rendered);
+      }
       reconcileCurrentChildren(node, rendered, root);
     } finally {
       if (root.catchUpSteps !== 0) root.runTime += now() - start;
@@ -2979,6 +2985,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       attemptId: root.attemptId,
       type: node.type,
       props: node.props,
+      previousProps: alternate && alternate.props,
       previousHooks: alternate && alternate.memoizedState,
       hooks: node.memoizedState,
       contexts: node.contextDependencies,
@@ -2989,26 +2996,99 @@ export function createRenderer<Container, Instance, TextInstance>(
     });
   }
 
+  function findResult(
+    saved: ComponentResults[],
+    key: object,
+  ): ComponentResult | undefined {
+    for (const results of saved) {
+      const result = results.get(key);
+      if (result !== undefined) return result;
+    }
+    return undefined;
+  }
+
+  // A component that runs again makes new elements. Taking the earlier ones
+  // where nothing changed lets the components below them find their results.
+  function shareElements(
+    saved: ComponentResults[],
+    previous: FigNode,
+    next: FigNode,
+  ): FigNode {
+    if (previous === next) return next;
+    if (Array.isArray(previous) && Array.isArray(next)) {
+      let same = previous.length === next.length;
+      let keyed: Map<Key | null, FigNode> | undefined;
+      const shared = next.map((child, index) => {
+        let earlier = previous[index];
+        const key = elementKey(child);
+        if (key !== null && key !== elementKey(earlier)) {
+          keyed ??= new Map(previous.map((item) => [elementKey(item), item]));
+          earlier = keyed.get(key);
+        }
+        const result = shareElements(saved, earlier, child);
+        same &&= result === previous[index];
+        return result;
+      });
+      return same ? previous : shared;
+    }
+    if (
+      !isValidElement(previous) ||
+      !isValidElement(next) ||
+      previous.type !== next.type ||
+      previous.key !== next.key
+    )
+      return next;
+
+    const { props } = next;
+    const names = Reflect.ownKeys(props) as string[];
+    const children = shareElements(
+      saved,
+      previous.props.children,
+      props.children,
+    );
+    if (
+      names.length === Reflect.ownKeys(previous.props).length &&
+      names.every(
+        (name) =>
+          Object.hasOwn(previous.props, name) &&
+          Object.is(
+            previous.props[name],
+            name === "children" ? children : props[name],
+          ),
+      ) &&
+      // Another decode of a payload brings its own assets.
+      elementDelivery.get(previous.props) === elementDelivery.get(props)
+    )
+      return previous;
+    if (tagFor(next) !== FunctionTag)
+      return children === props.children
+        ? next
+        : { ...next, props: { ...props, children } };
+    // It has to run again, but its own elements may be the same.
+    const earlier = findResult(saved, previous.props);
+    if (earlier !== undefined) saved[0].set(props, earlier);
+    return next;
+  }
+
   // Gives the fiber the result of an earlier attempt if nothing it read has
   // changed. A hook with a new input needs a check here or in hookChanged.
   function reuseResult(node: F, root: R): ComponentResult | null {
     if (root.results === null || root.hydrationScope !== null) return null;
     const { alternate } = node;
-    const key = alternate ?? node.props;
-    let result: ComponentResult | undefined;
-    for (const results of root.results)
-      if ((result = results.get(key)) !== undefined) break;
+    const result = findResult(root.results, alternate ?? node.props);
     if (
       result === undefined ||
       result.attemptId === root.attemptId ||
       result.type !== node.type ||
       result.props !== node.props ||
+      // A commit in between rendered it again, so do not go back.
+      result.previousProps !== (alternate && alternate.props) ||
       result.previousHooks !== (alternate && alternate.memoizedState) ||
       result.contexts?.some(
         ({ context, memoizedValue }) =>
           !Object.is(currentContextValue(root, context), memoizedValue),
       ) ||
-      result.hooks.some((hook) => hookChanged(hook, result!.effects)) ||
+      result.hooks.some((hook) => hookChanged(hook, result.effects)) ||
       (result.data !== null && !readSameData(node, root, result.data))
     )
       return null;
@@ -7788,6 +7868,10 @@ function sameChildKey<Container, Instance, TextInstance>(
 
 function childRawKey(child: NormalizedChild): Key | null {
   return isValidElement(child) || isPortal(child) ? child.key : null;
+}
+
+function elementKey(node: FigNode): Key | null {
+  return isValidElement(node) ? node.key : null;
 }
 
 function duplicateKeyError(key: string | number): Error {
