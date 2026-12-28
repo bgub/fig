@@ -33,6 +33,7 @@ it("does not write attributes that the server HTML already has", async () => {
       { key: 4, viewBox: "0 0 1 1" },
       h("use", { "xlink:href": "#shape" }),
     ),
+    h("x-widget", { key: 5, label: "a", value: "b" }),
   ]);
   expect(writes).toEqual([]);
 

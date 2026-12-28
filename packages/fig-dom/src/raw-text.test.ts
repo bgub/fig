@@ -31,11 +31,13 @@ it.each([
   ["script", 'const s = "<!--<ScRiPt></sCrIpT><img>";'],
   ["script", "if (1 > 0 && 2 < 3) {}"],
   ["style", "a > b { color: red }"],
+  ["style", "a {}\r\nb {}\rc {}"],
 ] as const)("keeps %s text contained and hydrates %s", async (tag, source) => {
   const tree = h(tag, null, source);
   const html = await ssr(tree);
   const container = document.createElement("div");
-  container.innerHTML = html;
+  // HTML parsers normalize line breaks; happy-dom does not.
+  container.innerHTML = html.replace(/\r\n?/g, "\n");
   const element = container.firstElementChild!;
   expect(container.childNodes).toHaveLength(1);
   expect(element.localName).toBe(tag);

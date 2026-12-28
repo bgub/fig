@@ -132,7 +132,7 @@ export function updateFormControl(
       if ("value" in target) {
         if (target.value !== next) target.value = next;
       } else {
-        setAttribute(element, "value", next);
+        setAttribute(element, "value", next, options.hydrating);
       }
     }
   } else if (name === "defaultValue") {

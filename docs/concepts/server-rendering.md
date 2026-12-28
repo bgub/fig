@@ -114,11 +114,11 @@ The returned object is the only error information sent to the client. Production
 
 When a Suspense primary branch fails, Fig discards all work in that branch, including pending tasks and queued output from nested boundaries. The failed boundary retains its fallback; suspended work in that fallback continues until it settles.
 
-`@bgub/fig-server/html` exports `escapeText`, `escapeAttribute`, `escapeScriptText`, and `escapeScriptJson` for framework-owned companion markup. Script escaping replaces `<` and JavaScript line separators so data cannot end a `<script>` block or change executable source parsing.
+`@bgub/fig-server/html` exports `escapeText`, `escapeAttribute`, `escapeScriptText`, and `escapeScriptJson` for framework-owned companion markup. Text and attribute escaping covers carriage returns too, because HTML parsers turn a raw one into a line feed and hydration would then find different text. Script escaping replaces `<` and JavaScript line separators so data cannot end a `<script>` block or change executable source parsing.
 
 ## Inline scripts and styles
 
-HTML `script` and `style` children must render to trusted source text. Fig waits for the complete text before writing the element, so separators and streaming markers never become part of the source. HTML entities would change operators like `>` and `&&`. Instead, Fig escapes the first letter of `</style` in CSS and of both `<script` and `</script` in JavaScript, matching ASCII case-insensitively. Hydration recognizes this spelling and restores the original text on commit. This protection prevents HTML breakout and does not sanitize executable code. Explicit `unsafeHTML` bypasses it.
+HTML `script` and `style` children must render to trusted source text. Fig waits for the complete text before writing the element, so separators and streaming markers never become part of the source. HTML entities would change operators like `>` and `&&`. Instead, Fig escapes the first letter of `</style` in CSS and of both `<script` and `</script` in JavaScript, matching ASCII case-insensitively. Hydration recognizes this spelling, and carriage returns that the parser turned into line feeds, and restores the original text on commit. This protection prevents HTML breakout and does not sanitize executable code. Explicit `unsafeHTML` bypasses it.
 
 ## Adjacent Text
 

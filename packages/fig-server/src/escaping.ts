@@ -1,3 +1,5 @@
+// HTML parsers turn a raw carriage return into a line feed, which would make
+// the server's text and attributes differ from the client's while hydrating.
 /** Escape text. */
 export function escapeText(value: string): string {
   const length = value.length;
@@ -10,6 +12,7 @@ export function escapeText(value: string): string {
     if (code === 38) replacement = "&amp;";
     else if (code === 60) replacement = "&lt;";
     else if (code === 62) replacement = "&gt;";
+    else if (code === 13) replacement = "&#13;";
     else continue;
 
     if (lastIndex !== index) escaped += value.slice(lastIndex, index);
@@ -34,6 +37,7 @@ export function escapeAttribute(value: string): string {
     else if (code === 38) replacement = "&amp;";
     else if (code === 60) replacement = "&lt;";
     else if (code === 62) replacement = "&gt;";
+    else if (code === 13) replacement = "&#13;";
     else continue;
 
     if (lastIndex !== index) escaped += value.slice(lastIndex, index);

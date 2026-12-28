@@ -428,5 +428,7 @@ function matchesRawText(
   if (text === null) return true;
   if (suppressHydrationWarning === true) return true;
   const actual = instance.textContent ?? "";
+  // The HTML parser normalized line breaks, and raw text has no escape for them.
+  text = text.replace(/\r\n?/g, "\n");
   return actual === text || actual === escapeRawText(type, text);
 }
