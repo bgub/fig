@@ -1,6 +1,6 @@
 {
   "name": "@bgub/fig-devtools",
-  "version": "21.0.0",
+  "version": "22.0.0",
   "private": true,
   "description": "In-page DevTools for Fig",
   "keywords": [],
