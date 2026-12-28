@@ -1034,7 +1034,7 @@ interface FiberRoot<Container, Instance, TextInstance>
   results: ComponentResults[] | null;
   // How many fibers this attempt has begun. If the last one got no further than
   // those before it, the first rebuildSteps are for catching up with them, and
-  // kept has the components among them that took an earlier result.
+  // kept has the ones among them that kept results lead to.
   steps: number;
   rebuildSteps: number;
   kept: Set<Fiber<Container, Instance, TextInstance>> | null;
@@ -1996,6 +1996,16 @@ export function createRenderer<Container, Instance, TextInstance>(
         wip = handleThrownValue(root, wip, error);
         continue;
       }
+      // A component is only kept with its own result. Hydration keeps nothing,
+      // and the fallback of an error is made again.
+      if (
+        root.kept !== null &&
+        wip.tag !== FunctionTag &&
+        root.hydrationScope === null &&
+        fiberErrorBoundaryState(wip) === null &&
+        root.kept.has(wip.return!)
+      )
+        root.kept.add(wip);
       countRebuildTime(root, wip);
       // Completion can climb past boundaries that belong to the leaf.
       wip =
@@ -2024,21 +2034,12 @@ export function createRenderer<Container, Instance, TextInstance>(
     finishAndCommit(root, !interruptedCapture);
   }
 
-  // Only what a kept result leads to is rebuilding. The rest could take any
-  // amount of time again in each attempt.
+  // Only the time of what kept results lead to is for rebuilding. The rest
+  // could take any amount of time again in each attempt.
   function countRebuildTime(root: R, node: F): void {
-    const { kept } = root;
-    if (kept === null) return;
+    if (root.kept === null) return;
     const time = now();
-    let owner: F | null = node;
-    while (
-      owner !== null &&
-      owner.tag !== FunctionTag &&
-      // The fallback of an error is made again.
-      (owner.tag !== ErrorBoundaryTag || owner.boundaryState === null)
-    )
-      owner = owner.return;
-    if (owner !== null && kept.has(owner)) rebuildTime += time - lastTime;
+    if (root.kept.has(node)) rebuildTime += time - lastTime;
     lastTime = time;
   }
 
@@ -6149,6 +6150,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     record(root.attempt, boundary);
     const state = createErrorBoundaryState(error, source);
     boundary.boundaryState = state;
+    root.kept?.delete(boundary);
     reconcileCurrentChildren(
       boundary,
       errorBoundaryFallback(boundary, state),

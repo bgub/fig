@@ -2752,7 +2752,7 @@ describe("paused-render resuming", () => {
     const many = (length: number, view: (key: number) => FigNode) =>
       Array.from({ length }, (_, key) => view(key));
 
-    it.each<[string, () => FigNode]>([
+    it.each<[string, (shown?: boolean) => FigNode]>([
       [
         "elements",
         () =>
@@ -2786,11 +2786,29 @@ describe("paused-render resuming", () => {
             }),
           ),
       ],
-    ])("does not keep catching up in vain: %s", async (_name, content) => {
+      [
+        "the fallback of an earlier error",
+        (shown) =>
+          createElement(
+            ErrorBoundary,
+            {
+              fallback: () =>
+                many(shown ? 400 : 1, (key) => createElement("i", { key })),
+            },
+            createElement(Themed, {
+              view: () => {
+                throw new Error("earlier");
+              },
+            }),
+          ),
+      ],
+    ])("does not keep catching up in vain: %s", async (name, content) => {
+      const kept = rows("a", 12);
       const { turn, interrupt } = await catchUp(
-        [
-          ...rows("a", 12),
-          createElement(Fragment, { key: "content" }, content()),
+        (shown) => [
+          shown && createElement("ul", { key: "rows" }, kept),
+          (shown || name.includes("earlier")) &&
+            createElement(Fragment, { key: "content" }, content(shown)),
         ],
         12,
       );
