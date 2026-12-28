@@ -3421,6 +3421,31 @@ describe("paused-render resuming", () => {
       expect(ran).not.toEqual([]);
     });
 
+    it("yields in the fallback of a component that suspends", async () => {
+      elementTime = 0;
+      const never = new Promise<void>(() => undefined);
+      const view = (theme: string) => {
+        if (theme !== "a") readPromise(never);
+        return many(400, (key) => createElement("span", { key }));
+      };
+      const fallback = many(400, (key) =>
+        createElement("i", { key, finishTime: 1 }),
+      );
+      const { turn } = await catchUp(
+        [
+          createElement(
+            Suspense,
+            { key: "suspense", fallback },
+            createElement(Themed, { view }),
+          ),
+          ...rows("a", 12),
+        ],
+        1,
+      );
+      for (let index = 0; index < 20; index += 1)
+        expect(await turn()).toBeLessThanOrEqual(5 + 5);
+    });
+
     it("yields among the elements of one large component", async () => {
       elementTime = 0;
       const Large = () =>
