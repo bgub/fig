@@ -2977,6 +2977,55 @@ describe("paused-render resuming", () => {
       expect(reads).toBeLessThan(20);
     });
 
+    it("tells zeros with another sign apart", async () => {
+      const Sign = ({ children }: { children?: FigNode }) =>
+        Object.is(children, -0) ? "negative" : "positive";
+      const text = await interruptTwice((text) =>
+        createElement(Sign, null, text === "b" ? 0 : -0),
+      );
+      expect(text).toContain("positive");
+    });
+
+    it("runs an effect with the props as a dependency once more at most", async () => {
+      let effects = 0;
+      let update: StateSetter<number> = () => undefined;
+      function Box(props: { id: number }) {
+        const [count, set] = useState(0);
+        update = set;
+        useBeforePaint(() => void (effects += 1), [props]);
+        return count;
+      }
+      const point = pausePoint();
+      let setText: StateSetter<string> = () => undefined;
+      let open: StateSetter<boolean> = () => undefined;
+      function App() {
+        const [text, set] = useState("a");
+        const [shown, show] = useState(false);
+        setText = set;
+        open = show;
+        return [
+          shown && createElement(Box, { key: "box", id: 1 }),
+          createElement(point.Slow, { key: "slow" }),
+          text,
+        ];
+      }
+      const { renderer, root } = mountApp(createElement(App, { key: "app" }));
+      point.arm();
+      transition(() => open(true));
+      await waitForHostTurns(1);
+      expect(point.paused()).toBe(true);
+      renderer.flushSync(() => setText("b"));
+      await waitForHostTurns(5);
+      const runs = [];
+      for (const count of [1, 2, 3]) {
+        effects = 0;
+        renderer.flushSync(() => update(count));
+        runs.push(effects);
+      }
+      expect(runs).toEqual([1, 0, 0]);
+      root.unmount();
+    });
+
     it("stops comparing the children of a component once they differ", async () => {
       let reads = 0;
       const Item = () => "x";

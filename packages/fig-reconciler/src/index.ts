@@ -3033,7 +3033,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     next: FigNode,
     depth = 0,
   ): boolean {
-    if (previous === next) return true;
+    if (Object.is(previous, next)) return true;
     // Taking an equal element for a new one only costs time.
     if (depth > 500) return false;
     if (Array.isArray(previous) && Array.isArray(next)) {
@@ -3041,6 +3041,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       let keyed: Map<Key | null, FigNode> | undefined;
       // Unlike the array methods, this does not skip holes.
       for (let index = 0; index < next.length; index += 1) {
+        if (saved === null && !equal) return false;
         const key = elementKey(next[index]);
         let earlier = previous[index];
         if (key !== null && key !== elementKey(earlier)) {
@@ -3052,7 +3053,6 @@ export function createRenderer<Container, Instance, TextInstance>(
         }
         if (!compareElements(saved, earlier, next[index], depth + 1))
           equal = false;
-        if (saved === null && !equal) return false;
       }
       return equal;
     }
