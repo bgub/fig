@@ -70,7 +70,7 @@ export interface ElementDelivery {
 
 // Delivery belongs to the decoded element, not its stable component type. A
 // newer decode therefore cannot re-suspend an already-mounted island.
-export const elementDelivery = new WeakMap<Props, ElementDelivery>();
+export const elementDelivery: WeakMap<Props, ElementDelivery> = new WeakMap();
 
 export function resolveClientComponent(
   resolve: ResolveClientReference | undefined,
