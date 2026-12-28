@@ -223,7 +223,6 @@ import {
   requestPaint,
   type ScheduledTask,
   scheduleCallback,
-  isPaintRequested,
   shouldYieldToHost,
 } from "./scheduler.ts";
 
@@ -1033,15 +1032,12 @@ interface FiberRoot<Container, Instance, TextInstance>
   // attempt can reuse. It adds to the first.
   savedResults: Map<Lanes, SavedResults>;
   results: ComponentResults[] | null;
-  // How many fibers this attempt has begun, and with how many it is past every
-  // earlier one, or 0 if the last one did not stall.
+  // How many fibers this attempt has begun. If the last one got no further than
+  // those before it, the first rebuildSteps are for catching up with them, and
+  // newWork has the ones among them that did not come from a kept result.
   steps: number;
-  catchUpSteps: number;
-  // For catching up: when this turn started and how long components ran in it,
-  // and when it may yield once the attempt is past the earlier ones.
-  turnStart: number;
-  runTime: number;
-  yieldTime: number;
+  rebuildSteps: number;
+  newWork: Set<Fiber<Container, Instance, TextInstance>> | null;
   // Updates dispatched during that attempt. Marking their fibers waits for its
   // outcome: the attempt must neither re-render them nor owe their lanes, and a
   // committed reveal changes the lane of updates in a hidden Activity.
@@ -1391,10 +1387,8 @@ export function createRenderer<Container, Instance, TextInstance>(
       savedResults: new Map(),
       results: null,
       steps: 0,
-      catchUpSteps: 0,
-      turnStart: 0,
-      runTime: 0,
-      yieldTime: 0,
+      rebuildSteps: 0,
+      newWork: null,
       interleaved: [],
       hydrationScope: null,
       hydrationParent: null,
@@ -1943,7 +1937,8 @@ export function createRenderer<Container, Instance, TextInstance>(
     ) {
       const saved = root.savedResults.get(root.renderLanes);
       if (saved !== undefined) {
-        saved.stalled = root.steps <= saved.furthest;
+        // Trying again right away is no use if catching up did not help.
+        saved.stalled = root.rebuildSteps === 0 && root.steps <= saved.furthest;
         saved.furthest = Math.max(saved.furthest, root.steps);
       }
       resetRootWork(root);
@@ -1953,11 +1948,12 @@ export function createRenderer<Container, Instance, TextInstance>(
       root.renderLanes = nextLanes;
       root.attemptId += 1;
       root.results = resultsFor(root, nextLanes);
-      root.steps = root.catchUpSteps = root.yieldTime = 0;
+      root.steps = root.rebuildSteps = 0;
       const saved = root.savedResults.get(nextLanes);
       if (saved?.stalled) {
         saved.stalled = false;
-        root.catchUpSteps = saved.furthest + 1;
+        root.rebuildSteps = saved.furthest;
+        root.newWork = new Set();
       }
       root.changedContextMask = 0;
       root.fullChildren =
@@ -1979,20 +1975,17 @@ export function createRenderer<Container, Instance, TextInstance>(
       !isSyncLane(getHighestPriorityLane(root.renderLanes));
     let wip: F | null = root.wip;
     let steps = root.steps;
-    root.turnStart = now();
-    root.runTime = 0;
+    // Rebuilding the tree from kept results can take longer than the time until
+    // the next interruption, and then no attempt ever finishes. So the time that
+    // it takes to catch up doesn't count, and as much again may go to new work.
+    let rebuildTime = 0;
     while (wip !== null) {
-      if (
-        canYield &&
-        shouldYieldToHost() &&
-        (isPaintRequested() || !isCatchingUp(root, steps))
-      )
-        break;
+      if (canYield && shouldYieldToHost(2 * rebuildTime)) break;
       steps += 1;
-      if (steps === root.catchUpSteps) {
-        const time = now();
-        root.yieldTime = 2 * (time - root.runTime) - root.turnStart;
-      }
+      if (steps > root.rebuildSteps) root.newWork = null;
+      const { newWork } = root;
+      const start = newWork === null ? 0 : now();
+      const node = wip;
       try {
         begin(root, wip);
       } catch (error) {
@@ -2004,6 +1997,11 @@ export function createRenderer<Container, Instance, TextInstance>(
         (wip.flags & AdoptedFlag) === 0 && wip.child !== null
           ? wip.child
           : completeUnit(root, wip);
+      if (newWork !== null) {
+        if (node.tag !== FunctionTag && newWork.has(node.return!))
+          newWork.add(node);
+        if (!newWork.has(node)) rebuildTime += now() - start;
+      }
     }
     root.wip = wip;
 
@@ -2022,17 +2020,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       return;
 
     finishAndCommit(root, !interruptedCapture);
-  }
-
-  // Rebuilding the tree from kept results can take longer than the time until
-  // the next interruption, and then no attempt ever finishes. After one that
-  // got no further than an earlier one, the next doesn't yield until it's past
-  // that point and has spent as much time on new work as on rebuilding.
-  function isCatchingUp(root: R, steps: number): boolean {
-    const time = now();
-    return steps < root.catchUpSteps
-      ? time - root.turnStart >= 2 * root.runTime
-      : time < root.yieldTime;
   }
 
   function finishAndCommit(root: R, coordinate: boolean): void {
@@ -2111,6 +2098,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   function resetRootWork(root: R): Lanes {
     root.wip = null;
     root.finishedWork = null;
+    root.newWork = null;
     root.results = null;
     root.renderLanes = NoLanes;
     root.coalescedReadyLanes = NoLanes;
@@ -2880,7 +2868,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       reconcileCurrentChildren(node, result.children, root);
       return;
     }
-    const start = root.catchUpSteps === 0 ? 0 : now();
+    root.newWork?.add(node);
     if (__DEV__)
       renderingRefreshedFiber =
         node.alternate !== null && node.type !== node.alternate.type;
@@ -2922,7 +2910,6 @@ export function createRenderer<Container, Instance, TextInstance>(
         saveResult(root.results[0], node, root, rendered);
       reconcileCurrentChildren(node, rendered, root);
     } finally {
-      if (root.catchUpSteps !== 0) root.runTime += now() - start;
       if (__DEV__) renderingRefreshedFiber = false;
       node.memoizedState = wipHooks ?? (hookIndex > 0 ? currentHooks : NoHooks);
       setCurrentDataStore(previousDataStore);

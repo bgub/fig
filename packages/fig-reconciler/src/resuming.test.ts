@@ -2534,6 +2534,7 @@ describe("paused-render resuming", () => {
     length = 100,
     turnsPerAttempt = 1,
     reusable = true,
+    rowTime = 4,
   }) {
     let time = 0;
     const turns: number[] = [];
@@ -2547,7 +2548,7 @@ describe("paused-render resuming", () => {
       },
     });
     function Row({ id }: { id: number }) {
-      time += 4;
+      time += rowTime;
       return createElement("li", null, createElement("b", null, id));
     }
     const rows = () =>
@@ -2609,6 +2610,10 @@ describe("paused-render resuming", () => {
   it.each([
     ["interrupted renders get further", { length: 10, turnsPerAttempt: 6 }],
     ["components have to run again", { reusable: false }],
+    [
+      "elements of components that have to run again take long",
+      { length: 400, reusable: false, rowTime: 0.1 },
+    ],
   ])("keeps yielding when %s", async (_name, options) => {
     const { finished, turns } = await renderWhileInterrupted(options);
     expect(finished).toBe(!("reusable" in options));
@@ -2690,7 +2695,13 @@ describe("paused-render resuming", () => {
         lastly();
         renderer.flushSync(() => interrupt("c"));
         ran = [];
-        return { turn, container, errors };
+        return {
+          turn,
+          container,
+          errors,
+          interrupt: (theme: string) =>
+            renderer.flushSync(() => interrupt(theme)),
+        };
       } finally {
         cleanup = () => {
           root.unmount();
@@ -2728,6 +2739,79 @@ describe("paused-render resuming", () => {
       for (let index = 0; index < 20; index += 1) await turn();
       expect(errors).toEqual([]);
       expect(container.textContent).toMatch(/^ca0.*a11new$/);
+    });
+
+    it("does not keep catching up in vain", async () => {
+      function Themed() {
+        const theme = readContext(Theme);
+        return Array.from({ length: 400 }, (_, key) =>
+          createElement("i", { key }, theme),
+        );
+      }
+      const { turn, interrupt } = await catchUp(
+        [...rows("a", 12), createElement(Themed, { key: "themed" })],
+        12,
+      );
+      let previous = 0;
+      for (let index = 0; index < 20; index += 1) {
+        const time = await turn();
+        // Rebuilding the rows takes 13 ms.
+        expect(time).toBeLessThanOrEqual(2 * 13 + 6);
+        expect(Math.min(time, previous)).toBeLessThanOrEqual(6);
+        previous = time;
+        interrupt(String(index));
+      }
+    });
+
+    it("gets past a component that has to run again", async () => {
+      function Themed() {
+        readContext(Theme);
+        time += 1.5;
+        return null;
+      }
+      const { turn } = await catchUp(
+        [createElement(Themed, { key: "themed" }), ...rows("a", 40)],
+        12,
+      );
+      await turn();
+      expect(ran).not.toEqual([]);
+    });
+
+    it("counts kept rows below a component that has to run again", async () => {
+      const kept = rows("a", 40);
+      function Themed() {
+        readContext(Theme);
+        return createElement("ul", null, kept);
+      }
+      const { turn } = await catchUp(
+        createElement(Themed, { key: "themed" }),
+        12,
+      );
+      await turn();
+      expect(ran).not.toEqual([]);
+    });
+
+    it("yields among the elements of one large component", async () => {
+      function Large() {
+        return Array.from({ length: 1000 }, (_, key) =>
+          createElement("i", { key }),
+        );
+      }
+      const { turn } = await catchUp(createElement(Large, { key: "l" }), 12);
+      const longest = await turn();
+      expect(longest).toBeGreaterThan(60);
+      expect(longest).toBeLessThanOrEqual(2 * 60 + 6);
+    });
+
+    it("yields normally in the turn after a paint", async () => {
+      const { turn } = await catchUp(rows("a", 400), 60);
+      rowTime = () => {
+        requestPaint();
+        return 4;
+      };
+      expect(await turn()).toBeGreaterThan(50);
+      rowTime = () => 4;
+      expect(await turn()).toBeLessThanOrEqual(12);
     });
 
     it("does not count the time between its turns", async () => {
