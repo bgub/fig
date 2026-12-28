@@ -19,15 +19,16 @@ const cases: Record<string, FigNode> = {
   "pre that starts with a carriage return": h("pre", null, "\r\none"),
 };
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
 async function hydrate(name: string) {
   const container = document.createElement("div");
   document.body.append(container);
   container.innerHTML = await renderToHtml(cases[name]);
-  // Let the server's own load finish.
-  await wait(250);
   const element = container.firstElementChild!;
+  // The server HTML's own load must finish first, however long it takes.
+  if (!["P", "PRE"].includes(element.tagName))
+    await new Promise((resolve) =>
+      element.addEventListener("load", resolve, { once: true }),
+    );
   const errors: string[] = [];
   let loads = 0;
   let writes = 0;
@@ -44,7 +45,7 @@ async function hydrate(name: string) {
   hydrateRoot(container, cases[name], {
     onRecoverableError: (error) => errors.push(String(error)),
   });
-  await wait(250);
+  await new Promise((resolve) => setTimeout(resolve, 250));
   return {
     errors,
     loads,
