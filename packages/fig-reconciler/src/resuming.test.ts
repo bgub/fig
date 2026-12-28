@@ -2565,6 +2565,12 @@ describe("paused-render resuming", () => {
     const rows = (ids: string) =>
       Array.from(ids, (id) => createElement(Row, { key: id, id }));
 
+    const afterHole = (nodes: FigNode[]) => {
+      const items: FigNode[] = [];
+      for (const [index, node] of nodes.entries()) items[index + 1] = node;
+      return items;
+    };
+
     const cases: [string, unknown[], (text: string) => FigNode][] = [
       ["an equal component", [], () => createElement(List, { ids: "xyz" })],
       [
@@ -2610,21 +2616,12 @@ describe("paused-render resuming", () => {
       [
         "a hole instead of a child",
         [],
-        (text) => {
-          const items: FigNode[] = rows("xy");
-          if (text === "b") delete items[0];
-          return items;
-        },
+        (text) => (text === "a" ? rows("xy") : afterHole(rows("y"))),
       ],
       [
         "a moved child next to a hole",
         [],
-        (text) => {
-          if (text === "b") return rows("yx");
-          const items: FigNode[] = ["", ...rows("xy")];
-          delete items[0];
-          return items;
-        },
+        (text) => (text === "a" ? afterHole(rows("xy")) : rows("yx")),
       ],
       [
         "a changed child",
