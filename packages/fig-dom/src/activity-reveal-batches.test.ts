@@ -425,3 +425,43 @@ it("keeps a batch dispatched from commit-phase effect cleanup out of an earlier 
   expect(visible(container)).toBe("Outer2Child2");
   flushSync(() => root.unmount());
 });
+
+it("updates an Activity urgently after it became visible inside a hidden one", async () => {
+  const { container, root } = mount();
+  let setInner: (value: string) => void = () => undefined;
+  let setOuter: (value: string) => void = () => undefined;
+  function Inner() {
+    const [text, set] = useState("a");
+    setInner = set;
+    return h(Text, { text });
+  }
+  function Outer() {
+    const [text, set] = useState("a");
+    setOuter = set;
+    return h(Text, { text });
+  }
+  type Mode = "hidden" | "visible";
+  const render = async (outer: Mode, inner: Mode) => {
+    flushSync(() =>
+      root.render(
+        h(
+          "main",
+          null,
+          h(Outer),
+          h(Activity, { mode: outer }, h(Activity, { mode: inner }, h(Inner))),
+        ),
+      ),
+    );
+    await waitForHostTurns();
+  };
+  await render("hidden", "hidden");
+  await render("hidden", "visible");
+  await render("visible", "visible");
+  expect(visible(container)).toBe("aa");
+  flushSync(() => {
+    setInner("b");
+    setOuter("b");
+  });
+  expect(visible(container)).toBe("bb");
+  flushSync(() => root.unmount());
+});
