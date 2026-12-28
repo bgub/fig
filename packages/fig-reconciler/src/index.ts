@@ -6150,7 +6150,6 @@ export function createRenderer<Container, Instance, TextInstance>(
     record(root.attempt, boundary);
     const state = createErrorBoundaryState(error, source);
     boundary.boundaryState = state;
-    root.kept?.delete(boundary);
     reconcileCurrentChildren(
       boundary,
       errorBoundaryFallback(boundary, state),
@@ -6164,6 +6163,8 @@ export function createRenderer<Container, Instance, TextInstance>(
     boundary: F,
     retryLanes = NoLanes,
   ): void {
+    // What it shows instead is new work.
+    root.kept?.delete(boundary);
     const checkpoint = boundary.renderCheckpoint!;
     const commitIndex = root.attempt.commitIndex;
     for (let i = checkpoint.work; i < commitIndex.length; i += 1) {
