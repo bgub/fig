@@ -22,10 +22,13 @@ import {
   useBeforePaint,
   useDeferredValue,
   useOptimistic,
+  useMemo,
   useState,
   useSyncExternalStore,
   useTransition,
 } from "@bgub/fig";
+import { elementDelivery } from "@bgub/fig/internal";
+import { jsx } from "@bgub/fig/jsx-runtime";
 import {
   afterAll,
   afterEach,
@@ -2529,6 +2532,588 @@ describe("paused-render resuming", () => {
     root.unmount();
   });
 
+  describe("when the parent renders again", () => {
+    const Theme = createContext("");
+    const mark = Symbol("mark");
+    let ran: unknown[] = [];
+    function Row({ id, children }: Props) {
+      ran.push(id);
+      return createElement("li", null, id, children);
+    }
+    function Reader() {
+      ran.push("reader");
+      return createElement("li", null, readContext(Theme));
+    }
+    function List({ ids }: { ids: string; onPick?: () => void }) {
+      ran.push("list");
+      return createElement("ul", null, rows(ids));
+    }
+    function Frame({ title, children }: Props) {
+      ran.push("frame");
+      return createElement("div", { title }, children);
+    }
+    // Decoding a payload registers the assets of an element under its props.
+    function Island(props: Props) {
+      ran.push("island");
+      const styled = elementDelivery.has(props);
+      return createElement("div", { styled }, props.children);
+    }
+    function island(...children: FigNode[]) {
+      const element = createElement(Island, null, ...children);
+      elementDelivery.set(element.props, { assets: [], gate: undefined });
+      return element;
+    }
+    const rows = (ids: string) =>
+      Array.from(ids, (id) => createElement(Row, { key: id, id }));
+
+    const afterHole = (nodes: FigNode[]) => {
+      const items: FigNode[] = [];
+      for (const [index, node] of nodes.entries()) items[index + 1] = node;
+      return items;
+    };
+
+    const cases: [string, unknown[], (text: string) => FigNode][] = [
+      ["an equal component", [], () => createElement(List, { ids: "xyz" })],
+      [
+        "equal components inside of elements",
+        [],
+        (text) => [
+          createElement("p", { key: "p", title: text }, [
+            text,
+            createElement(Fragment, null, rows("xy")),
+          ]),
+          createElement(List, { key: "list", ids: "z" }),
+        ],
+      ],
+      [
+        "a component with a new callback",
+        ["list"],
+        () => createElement(List, { ids: "xyz", onPick: () => {} }),
+      ],
+      [
+        "a boundary with a new callback",
+        [],
+        () =>
+          createElement(
+            ErrorBoundary,
+            { fallback: null, onError: () => {} },
+            rows("xyz"),
+          ),
+      ],
+      [
+        "a component around equal children",
+        ["frame"],
+        (text) => createElement(Frame, { title: text }, rows("xyz")),
+      ],
+      [
+        "moved and added children",
+        ["new"],
+        (text) =>
+          createElement("ul", null, [
+            text === "b" && createElement(Row, { key: "new", id: "new" }),
+            ...rows(text === "b" ? "zxy" : "xyz"),
+          ]),
+      ],
+      [
+        "a hole instead of a child",
+        [],
+        (text) => (text === "a" ? rows("xy") : afterHole(rows("y"))),
+      ],
+      [
+        "a moved child next to a hole",
+        [],
+        (text) => (text === "a" ? afterHole(rows("xy")) : rows("yx")),
+      ],
+      [
+        "a changed child",
+        ["b"],
+        (text) => [
+          ...rows("xy"),
+          createElement(Row, { key: "changed", id: text }),
+        ],
+      ],
+      [
+        "changed content of a child",
+        ["x"],
+        (text) => [
+          createElement(
+            Row,
+            { key: "x", id: "x" },
+            createElement("b", null, text),
+          ),
+          ...rows("yz"),
+        ],
+      ],
+      [
+        "another key",
+        ["x"],
+        (text) => createElement(Row, { key: text, id: "x" }),
+      ],
+      [
+        "an equal component with equal children",
+        [],
+        () => createElement(Frame, { title: "same" }, rows("xyz")),
+      ],
+      [
+        "a removed child of a component",
+        ["frame"],
+        (text) =>
+          createElement(
+            Frame,
+            { title: "" },
+            rows(text === "a" ? "xyz" : "xy"),
+          ),
+      ],
+      [
+        "moved children of a component",
+        ["frame"],
+        (text) =>
+          createElement(Frame, { title: "" }, rows(text === "a" ? "xy" : "yx")),
+      ],
+      [
+        "a changed child of a component",
+        ["frame"],
+        (text) =>
+          createElement(Frame, { title: "" }, [
+            createElement("b", { key: "b" }, text),
+            ...rows("xy"),
+          ]),
+      ],
+      [
+        "a child of a component with another type",
+        ["frame"],
+        (text) =>
+          createElement(
+            Frame,
+            { title: "" },
+            createElement(text === "a" ? "b" : "i", null),
+          ),
+      ],
+      [
+        "a removed prop",
+        ["x"],
+        (text) =>
+          createElement(Row, text === "a" ? { id: "x", old: 1 } : { id: "x" }),
+      ],
+      [
+        "a prop with another name",
+        ["x"],
+        (text) => [createElement(Row, { id: "x", [text]: undefined })],
+      ],
+      [
+        "a changed symbol prop",
+        ["x"],
+        (text) => createElement(Row, { id: "x", [mark]: text } as Props),
+      ],
+      [
+        "a changed context",
+        ["reader"],
+        (text) =>
+          createElement(Theme, { value: text }, [
+            createElement(Reader, { key: "reader" }),
+            ...rows("xy"),
+          ]),
+      ],
+      ["another decode of a payload", ["island"], () => island()],
+      [
+        "another decode with new content",
+        ["island"],
+        (text) => island(text, rows("xy")),
+      ],
+    ];
+
+    it.each(cases)("only runs what changed: %s", async (_name, again, view) => {
+      const point = pausePoint();
+      let setText: StateSetter<string> = () => undefined;
+      let open: StateSetter<boolean> = () => undefined;
+      function App() {
+        const [text, set] = useState("a");
+        const [shown, show] = useState(false);
+        setText = set;
+        open = show;
+        return [
+          createElement("main", { key: "main" }, shown && view(text)),
+          createElement(point.Slow, { key: "slow" }),
+        ];
+      }
+      const { renderer, container, root } = mountApp(
+        createElement(App, { key: "app" }),
+      );
+      point.arm();
+      transition(() => open(true));
+      await waitForHostTurns(1);
+      expect(point.paused()).toBe(true);
+      renderer.flushSync(() => setText("b"));
+
+      ran = [];
+      await waitForHostTurns(5);
+      expect([...new Set(ran)]).toEqual(again);
+      const fresh = mountApp(createElement("main", { key: "main" }, view("b")));
+      expect(container.serialize()).toBe(
+        fresh.container.serialize().replace("</main>", "</main><i>-</i>"),
+      );
+      fresh.root.unmount();
+      root.unmount();
+    });
+
+    // Renders the view, interrupts it twice, and finishes it with another text.
+    async function interruptTwice(view: (text: string) => FigNode) {
+      const point = pausePoint();
+      let setText: StateSetter<string> = () => undefined;
+      let open: StateSetter<boolean> = () => undefined;
+      function App() {
+        const [text, set] = useState("a");
+        const [shown, show] = useState(false);
+        setText = set;
+        open = show;
+        return [
+          createElement("main", { key: "main" }, shown && view(text)),
+          createElement(point.Slow, { key: "slow" }),
+        ];
+      }
+      const { renderer, container, root } = mountApp(
+        createElement(App, { key: "app" }),
+      );
+      transition(() => open(true));
+      for (const text of ["", "b"]) {
+        point.arm();
+        await waitForHostTurns(1);
+        expect(point.paused()).toBe(true);
+        ran = [];
+        renderer.flushSync(() => setText(text));
+      }
+      await waitForHostTurns(5);
+      const { textContent } = container;
+      root.unmount();
+      return textContent;
+    }
+
+    it("finds a result again after two interruptions", async () => {
+      await interruptTwice(() => createElement(List, { ids: "xyz" }));
+      expect(ran).toEqual([]);
+    });
+
+    it.each(["mounts", "updates"])(
+      "only runs what another transition changed (%s)",
+      async (phase) => {
+        const point = pausePoint();
+        let update: StateSetter<{ tab: number; text: string }> = () =>
+          undefined;
+        function Cell({ id }: { id: string }) {
+          ran.push(id);
+          return id;
+        }
+        function App() {
+          const [{ tab, text }, set] = useState({ tab: 0, text: "a" });
+          update = set;
+          return [
+            (phase === "updates" || tab === 1) && [
+              createElement(Cell, { key: "tab", id: `tab ${tab} ` }),
+              createElement(Cell, { key: "text", id: `text ${text} ` }),
+            ],
+            createElement(point.Slow, { key: "slow", tab }),
+          ];
+        }
+        const { container, root } = mountApp(
+          createElement(App, { key: "app" }),
+        );
+        point.arm();
+        transition(() => update({ tab: 1, text: "a" }));
+        await waitForHostTurns(1);
+        expect(point.paused()).toBe(true);
+        ran = [];
+        // Shares a queue with the first transition, so they render together.
+        transition(() => update({ tab: 1, text: "b" }));
+        await waitForHostTurns(5);
+        expect(container.textContent).toBe("0tab 1 text b -");
+        expect([...new Set(ran)]).toEqual(["text b "]);
+        root.unmount();
+      },
+    );
+
+    it("does not take a result for props that it was not made with", async () => {
+      const first = pausePoint();
+      const last = pausePoint();
+      let setText: StateSetter<string> = () => undefined;
+      let open: StateSetter<boolean> = () => undefined;
+      function App() {
+        const [text, set] = useState("a");
+        const [shown, show] = useState(false);
+        setText = set;
+        open = show;
+        return [
+          createElement(first.Slow, { key: "first", tab: Number(shown) }),
+          shown &&
+            createElement(List, { key: "l", ids: text === "a" ? "x" : "y" }),
+          createElement(last.Slow, { key: "last", tab: Number(shown) }),
+          text,
+        ];
+      }
+      const { renderer, container, root } = mountApp(
+        createElement(App, { key: "app" }),
+      );
+      last.arm();
+      transition(() => open(true));
+      await waitForHostTurns(1);
+      expect(last.paused()).toBe(true);
+      renderer.flushSync(() => setText("b"));
+      // This attempt makes the element for "y", but does not get to it.
+      first.arm();
+      await waitForHostTurns(1);
+      expect(first.paused()).toBe(true);
+      renderer.flushSync(() => setText("c"));
+      await waitForHostTurns(5);
+      expect(container.textContent).toBe("0-y-c");
+      root.unmount();
+    });
+
+    it("keeps memoized elements working after an interruption", async () => {
+      let update: StateSetter<number> = () => undefined;
+      const seen = new Set<Props>();
+      let element: ReturnType<typeof createElement> | undefined;
+      function Heavy(props: Props) {
+        ran.push("heavy");
+        seen.add(props);
+        return createElement(Row, { id: "row" });
+      }
+      function Page({ text }: { text: string }) {
+        const [count, set] = useState(0);
+        update = set;
+        element = useMemo(() => createElement(Heavy, { id: 1 }), []);
+        return [element, text, count];
+      }
+      const point = pausePoint();
+      let setText: StateSetter<string> = () => undefined;
+      let open: StateSetter<boolean> = () => undefined;
+      function App() {
+        const [text, set] = useState("a");
+        const [shown, show] = useState(false);
+        setText = set;
+        open = show;
+        return [
+          shown && createElement(Page, { key: "page", text }),
+          createElement(point.Slow, { key: "slow" }),
+        ];
+      }
+      const { renderer, container, root } = mountApp(
+        createElement(App, { key: "app" }),
+      );
+      point.arm();
+      transition(() => open(true));
+      await waitForHostTurns(1);
+      expect(point.paused()).toBe(true);
+      renderer.flushSync(() => setText("b"));
+      ran = [];
+      await waitForHostTurns(5);
+      expect(ran).toEqual([]);
+      for (const count of [1, 2]) {
+        transition(() => update(count));
+        await waitForHostTurns(5);
+      }
+      expect(container.textContent).toBe("0rowb2-");
+      expect(ran).toEqual([]);
+
+      // Another root gets the props of its own element.
+      const other = renderer.createRoot(new TestElement("root"));
+      seen.clear();
+      transition(() => other.render(element!));
+      await waitForHostTurns(5);
+      expect([...seen]).toEqual([element!.props]);
+      expect(seen.has(element!.props)).toBe(true);
+      other.unmount();
+      root.unmount();
+    });
+
+    it("gives equal elements in one render their own props", async () => {
+      const seen = new Set<Props>();
+      function Inner(props: Props) {
+        seen.add(props);
+        return null;
+      }
+      let reads = 0;
+      const Card = () =>
+        jsx(Inner, {
+          get label() {
+            reads += 1;
+            return "ok";
+          },
+        });
+      const card = createElement(Card, null);
+      const renderer = createRenderer(createTestHost());
+      const root = renderer.createRoot(new TestElement("root"));
+      transition(() => root.render(createElement("div", null, card, card)));
+      await waitForHostTurns(5);
+      expect(seen.size).toBe(2);
+      // They come from the same attempt, so there is nothing to compare.
+      expect(reads).toBe(0);
+      root.unmount();
+    });
+
+    it("compares very deep elements", async () => {
+      const text = await interruptTwice((text) => {
+        let node: FigNode = text;
+        for (let depth = 0; depth < 1_000; depth += 1)
+          node = createElement("b", null, node);
+        return node;
+      });
+      expect(text).toBe("0b-");
+    });
+
+    it("compares the content of nested components once", async () => {
+      let reads = 0;
+      const Item = () => "x";
+      await interruptTwice((text) => {
+        const item = {
+          get id() {
+            reads += 1;
+            return "x";
+          },
+        };
+        let node: FigNode = jsx(Item, item, "item");
+        for (let depth = 0; depth < 50; depth += 1)
+          node = createElement(Frame, { title: text }, node);
+        return node;
+      });
+      expect(reads).toBeLessThan(20);
+    });
+
+    it("tells zeros with another sign apart", async () => {
+      const Sign = ({ children }: { children?: FigNode }) =>
+        Object.is(children, -0) ? "negative" : "positive";
+      const text = await interruptTwice((text) =>
+        createElement(Sign, null, text === "b" ? 0 : -0),
+      );
+      expect(text).toContain("positive");
+    });
+
+    it("runs an effect with the props as a dependency once more at most", async () => {
+      let effects = 0;
+      let update: StateSetter<number> = () => undefined;
+      function Box(props: { id: number }) {
+        const [count, set] = useState(0);
+        update = set;
+        useBeforePaint(() => void (effects += 1), [props]);
+        return count;
+      }
+      const point = pausePoint();
+      let setText: StateSetter<string> = () => undefined;
+      let open: StateSetter<boolean> = () => undefined;
+      function App() {
+        const [text, set] = useState("a");
+        const [shown, show] = useState(false);
+        setText = set;
+        open = show;
+        return [
+          shown && createElement(Box, { key: "box", id: 1 }),
+          createElement(point.Slow, { key: "slow" }),
+          text,
+        ];
+      }
+      const { renderer, root } = mountApp(createElement(App, { key: "app" }));
+      point.arm();
+      transition(() => open(true));
+      await waitForHostTurns(1);
+      expect(point.paused()).toBe(true);
+      renderer.flushSync(() => setText("b"));
+      await waitForHostTurns(5);
+      const runs = [];
+      for (const count of [1, 2, 3]) {
+        effects = 0;
+        renderer.flushSync(() => update(count));
+        runs.push(effects);
+      }
+      expect(runs).toEqual([1, 0, 0]);
+      root.unmount();
+    });
+
+    it("stops comparing the children of a component once they differ", async () => {
+      let reads = 0;
+      const Item = () => "x";
+      await interruptTwice((text) => {
+        const item = {
+          get id() {
+            reads += 1;
+            return "x";
+          },
+        };
+        return jsx(Frame, { children: [text, jsx(Item, item)] });
+      });
+      // Two attempts compare what the component returned, reading both sides.
+      expect(reads).toBeLessThanOrEqual(4);
+    });
+
+    it("finds a result again after an attempt that did not get to it", async () => {
+      const first = pausePoint();
+      const last = pausePoint();
+      let setText: StateSetter<string> = () => undefined;
+      let open: StateSetter<boolean> = () => undefined;
+      function App() {
+        const [text, set] = useState("a");
+        const [shown, show] = useState(false);
+        setText = set;
+        open = show;
+        return [
+          createElement(first.Slow, { key: "first", tab: Number(shown) }),
+          shown &&
+            createElement(List, { key: "list", ids: "xyz", onPick: () => {} }),
+          createElement(last.Slow, { key: "last", tab: Number(shown) }),
+          text,
+        ];
+      }
+      const { renderer, container, root } = mountApp(
+        createElement(App, { key: "app" }),
+      );
+      last.arm();
+      transition(() => open(true));
+      await waitForHostTurns(1);
+      expect(last.paused()).toBe(true);
+      renderer.flushSync(() => setText("b"));
+      ran = [];
+      first.arm();
+      await waitForHostTurns(1);
+      expect(first.paused()).toBe(true);
+      renderer.flushSync(() => setText("c"));
+      await waitForHostTurns(5);
+      expect(container.textContent).toBe("0-xyz-c");
+      expect([...new Set(ran)]).toEqual(["list"]);
+      root.unmount();
+    });
+
+    it("does not go back behind a commit that rendered the component", async () => {
+      const point = pausePoint();
+      const item = { label: "old" };
+      let setTab: StateSetter<number> = () => undefined;
+      let rerender: StateSetter<number> = () => undefined;
+      const Item = (props: { item: typeof item }) => props.item.label;
+      function App() {
+        const [tab, set] = useState(0);
+        const [, update] = useState(0);
+        setTab = set;
+        rerender = update;
+        return [
+          createElement(Item, { key: "item", item }),
+          createElement(point.Slow, { key: "slow", tab }),
+          tab,
+        ];
+      }
+      const { renderer, container, root } = mountApp(
+        createElement(App, { key: "app" }),
+      );
+      point.arm();
+      transition(() => setTab(1));
+      await waitForHostTurns(1);
+      expect(point.paused()).toBe(true);
+      renderer.flushSync(() => {
+        item.label = "new";
+        rerender(1);
+      });
+      expect(container.textContent).toBe("0new-0");
+      await waitForHostTurns(5);
+      expect(container.textContent).toBe("0new-1");
+      root.unmount();
+    });
+  });
+
   // Creating an element takes 1 ms and running a row takes 4, and a render may
   // take 5 before it yields. Something urgent interrupts it every few turns.
   async function renderWhileInterrupted({
@@ -2548,12 +3133,14 @@ describe("paused-render resuming", () => {
         return host.createInstance(type, props, parent);
       },
     });
-    function Row({ id }: { id: number }) {
+    function Row({ id }: { id: number; onPick?: () => void }) {
       time += rowTime;
       return createElement("li", null, createElement("b", null, id));
     }
-    const rows = () =>
-      Array.from({ length }, (_, id) => createElement(Row, { key: id, id }));
+    const rows = (onPick?: () => void) =>
+      Array.from({ length }, (_, id) =>
+        createElement(Row, { key: id, id, onPick }),
+      );
     const kept = rows();
     let show: StateSetter<boolean> = () => undefined;
     let interrupt: StateSetter<number> = () => undefined;
@@ -2563,7 +3150,7 @@ describe("paused-render resuming", () => {
       return [
         urgent,
         shown
-          ? createElement("ul", { key: "ul" }, reusable ? kept : rows())
+          ? createElement("ul", { key: "ul" }, reusable ? kept : rows(() => {}))
           : null,
       ];
     }

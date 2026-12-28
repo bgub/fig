@@ -16,7 +16,13 @@ import {
 import { renderToHtml } from "@bgub/fig-server";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { requestPaint } from "../../fig-reconciler/src/scheduler.ts";
-import { type FigRoot, createRoot, flushSync, hydrateRoot } from "./index.ts";
+import {
+  type FigRoot,
+  createRoot,
+  flushSync,
+  hydrateRoot,
+  on,
+} from "./index.ts";
 import {
   domRefreshAdapter,
   type RefreshFamily,
@@ -440,6 +446,52 @@ it("keeps finished components of a transition that may animate", async () => {
   // Development calls a component twice per render.
   expect(calls).toBe(2);
 });
+
+it.each([false, true])(
+  "keeps the events of an element around equal content (mounted: %s)",
+  async (mounted) => {
+    let setShown: StateSetter<boolean> = () => undefined;
+    let setText: StateSetter<string> = () => undefined;
+    const clicks: string[] = [];
+    const Label = () => "ok";
+    function App() {
+      const [shown, show] = useState(false);
+      const [text, set] = useState("a");
+      setShown = show;
+      setText = set;
+      return [
+        (mounted || shown) &&
+          createElement(
+            "button",
+            {
+              key: "button",
+              title: String(shown),
+              mix: on("click", () => void clicks.push(text)),
+            },
+            createElement(Label, null),
+          ),
+        createElement(Slow, { key: "slow", tab: Number(shown) }),
+        text,
+      ];
+    }
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    flushSync(() => root.render(createElement(App, null)));
+    armed = true;
+    onPause = () => {};
+    transition(() => setShown(true));
+    await waitForHostTurns(1);
+    expect(armed).toBe(false);
+    flushSync(() => setText("b"));
+    await waitForHostTurns(10);
+    const button = container.querySelector("button")!;
+    expect(button.title).toBe("true");
+    button.click();
+    expect(clicks).toEqual(["b"]);
+  },
+);
 
 it.each([
   ["a revealed Activity", 12],

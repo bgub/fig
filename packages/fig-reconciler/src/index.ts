@@ -36,6 +36,7 @@ import {
   collectChildren,
   attachDataStore,
   dataResourceKeysForError,
+  elementDelivery,
   type FigDataStore,
   type FigDataReads,
   isPortal,
@@ -658,6 +659,7 @@ interface ComponentResult {
   attemptId: number;
   type: unknown;
   props: Props;
+  previousProps: Props | null;
   previousHooks: readonly Hook[] | null;
   hooks: readonly Hook[];
   contexts: ContextDependency[] | null;
@@ -667,9 +669,9 @@ interface ComponentResult {
   children: FigNode;
 }
 
-// Keyed by the permanent fiber, or by the props of a component that mounts:
-// a parent that keeps its result passes the same object again. One that renders
-// again makes new objects, and the results of the old ones can be collected.
+// Keyed by the props of a component and, if it has mounted, its permanent fiber.
+// If its parent renders again and passes others, compareElements also stores the
+// result under those.
 type ComponentResults = WeakMap<object, ComponentResult>;
 
 interface SavedResults {
@@ -2928,8 +2930,12 @@ export function createRenderer<Container, Instance, TextInstance>(
         throw hookOrderError("fewer");
       }
       node.memoizedState = wipHooks ?? (hookIndex > 0 ? currentHooks : NoHooks);
-      if (root.results !== null)
+      if (root.results !== null) {
+        const earlier = findResult(root.results, node.alternate ?? node.props);
+        if (earlier !== undefined && earlier.attemptId !== root.attemptId)
+          compareElements(root.results, earlier.children, rendered);
         saveResult(root.results[0], node, root, rendered);
+      }
       reconcileCurrentChildren(node, rendered, root);
     } finally {
       if (__DEV__) renderingRefreshedFiber = false;
@@ -2989,10 +2995,11 @@ export function createRenderer<Container, Instance, TextInstance>(
       node.memoizedState.some(hasOptimisticUpdate)
     )
       return;
-    results.set(alternate ?? node.props, {
+    const result: ComponentResult = {
       attemptId: root.attemptId,
       type: node.type,
       props: node.props,
+      previousProps: alternate && alternate.props,
       previousHooks: alternate && alternate.memoizedState,
       hooks: node.memoizedState,
       contexts: node.contextDependencies,
@@ -3000,7 +3007,96 @@ export function createRenderer<Container, Instance, TextInstance>(
       flags: node.flags & HookFlags,
       effects: node.effects,
       children,
-    });
+    };
+    results.set(node.props, result);
+    if (alternate !== null) results.set(alternate, result);
+  }
+
+  function findResult(
+    saved: ComponentResults[],
+    key: object,
+  ): ComponentResult | undefined {
+    for (const results of saved) {
+      const result = results.get(key);
+      if (result !== undefined) return result;
+    }
+    return undefined;
+  }
+
+  // A component that runs again makes new elements. This lets the components
+  // among them find their earlier results: one with equal props takes it, and
+  // otherwise its own elements are compared once it has run. Without results it
+  // only tells whether they are equal.
+  function compareElements(
+    saved: ComponentResults[] | null,
+    previous: FigNode,
+    next: FigNode,
+    depth = 0,
+  ): boolean {
+    if (Object.is(previous, next)) return true;
+    // Taking an equal element for a new one only costs time.
+    if (depth > 500) return false;
+    if (Array.isArray(previous) && Array.isArray(next)) {
+      let equal = previous.length === next.length;
+      let keyed: Map<Key | null, FigNode> | undefined;
+      // Unlike the array methods, this does not skip holes.
+      for (let index = 0; index < next.length; index += 1) {
+        if (saved === null && !equal) return false;
+        const key = elementKey(next[index]);
+        let earlier = previous[index];
+        if (key !== null && key !== elementKey(earlier)) {
+          keyed ??= new Map(
+            Array.from(previous, (item) => [elementKey(item), item]),
+          );
+          earlier = keyed.get(key);
+          equal = false;
+        }
+        if (!compareElements(saved, earlier, next[index], depth + 1))
+          equal = false;
+      }
+      return equal;
+    }
+    if (
+      !isValidElement(previous) ||
+      !isValidElement(next) ||
+      previous.type !== next.type ||
+      previous.key !== next.key
+    )
+      return false;
+
+    const { props } = next;
+    const previousProps = previous.props;
+    if (previousProps === props) return true;
+    const names = Reflect.ownKeys(props) as string[];
+    const isComponent = tagFor(next) === FunctionTag;
+    let equal =
+      names.length === Reflect.ownKeys(previousProps).length &&
+      names.every(
+        (name) =>
+          Object.hasOwn(previousProps, name) &&
+          (name === "children" || Object.is(previousProps[name], props[name])),
+      ) &&
+      // Another decode of a payload brings its own assets.
+      elementDelivery.get(previousProps) === elementDelivery.get(props);
+    // What a component does with its children shows once it has run. If it keeps
+    // its result, that still has the previous ones.
+    if (equal || (!isComponent && saved !== null))
+      equal =
+        compareElements(
+          isComponent ? null : saved,
+          previousProps.children,
+          props.children,
+          depth + 1,
+        ) && equal;
+    if (isComponent && saved !== null) {
+      const earlier = findResult(saved, previousProps);
+      if (earlier !== undefined) {
+        // It may still be from before other props that did not get rendered.
+        if (equal && earlier.props === previousProps) earlier.props = props;
+        saved[0].set(props, earlier);
+      }
+    }
+    return equal;
   }
 
   // Gives the fiber the result of an earlier attempt if nothing it read has
@@ -3008,21 +3104,20 @@ export function createRenderer<Container, Instance, TextInstance>(
   function reuseResult(node: F, root: R): ComponentResult | null {
     if (root.results === null || root.hydrationScope !== null) return null;
     const { alternate } = node;
-    const key = alternate ?? node.props;
-    let result: ComponentResult | undefined;
-    for (const results of root.results)
-      if ((result = results.get(key)) !== undefined) break;
+    const result = findResult(root.results, alternate ?? node.props);
     if (
       result === undefined ||
       result.attemptId === root.attemptId ||
       result.type !== node.type ||
       result.props !== node.props ||
+      // A commit in between rendered it again, so do not go back.
+      result.previousProps !== (alternate && alternate.props) ||
       result.previousHooks !== (alternate && alternate.memoizedState) ||
       result.contexts?.some(
         ({ context, memoizedValue }) =>
           !Object.is(currentContextValue(root, context), memoizedValue),
       ) ||
-      result.hooks.some((hook) => hookChanged(hook, result!.effects)) ||
+      result.hooks.some((hook) => hookChanged(hook, result.effects)) ||
       (result.data !== null && !readSameData(node, root, result.data))
     )
       return null;
@@ -7829,6 +7924,10 @@ function sameChildKey<Container, Instance, TextInstance>(
 
 function childRawKey(child: NormalizedChild): Key | null {
   return isValidElement(child) || isPortal(child) ? child.key : null;
+}
+
+function elementKey(node: FigNode): Key | null {
+  return isValidElement(node) ? node.key : null;
 }
 
 function duplicateKeyError(key: string | number): Error {
