@@ -26,7 +26,12 @@ import {
   listboxOptionMixin,
   type ListboxRegistry,
 } from "../internal/listbox.ts";
-import { bindPart, sameValue, setIdReference } from "../internal/parts.ts";
+import {
+  bindPart,
+  isPlainKey,
+  sameValue,
+  setIdReference,
+} from "../internal/parts.ts";
 import { useRegistrationReconcile } from "../internal/reconcile.ts";
 
 declare const __FIG_DEV__: boolean | undefined;
@@ -119,22 +124,12 @@ const listboxRootMixin = /* @__PURE__ */ createMixin(
         }
       }),
       on("keydown", (event) => {
-        if (event.defaultPrevented) return;
+        if (state.disabled || !isPlainKey(event)) return;
         if (
           event.target instanceof Element &&
           event.target.closest('[role="listbox"]') !== event.currentTarget
         )
           return;
-        if (
-          state.disabled ||
-          event.isComposing ||
-          event.altKey ||
-          event.ctrlKey ||
-          event.metaKey ||
-          event.shiftKey
-        ) {
-          return;
-        }
         const moved = state.registry.move(state.registry.cursor, event.key);
         if (moved !== undefined) {
           event.preventDefault();

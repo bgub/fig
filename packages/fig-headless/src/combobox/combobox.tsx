@@ -47,7 +47,12 @@ import type {
   OpenChangeHandler,
 } from "../internal/open-state.ts";
 import { usePopupState } from "../internal/popup-state.ts";
-import { bindPart, sameValue, setIdReference } from "../internal/parts.ts";
+import {
+  bindPart,
+  isPlainKey,
+  sameValue,
+  setIdReference,
+} from "../internal/parts.ts";
 import { useRegistrationReconcile } from "../internal/reconcile.ts";
 
 declare const __FIG_DEV__: boolean | undefined;
@@ -197,16 +202,7 @@ const comboboxInputMixin = /* @__PURE__ */ createMixin(
           if (node instanceof HTMLInputElement) state.input(event, node);
         }),
         on("keydown", (event) => {
-          if (
-            event.defaultPrevented ||
-            disabled ||
-            event.isComposing ||
-            event.altKey ||
-            event.ctrlKey ||
-            event.metaKey ||
-            event.shiftKey
-          )
-            return;
+          if (disabled || !isPlainKey(event)) return;
           const { key } = event;
           if (key === "Escape" && popup.open && !state.inline) {
             event.preventDefault();

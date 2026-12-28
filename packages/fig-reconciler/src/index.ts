@@ -906,7 +906,7 @@ function createFiber<Container, Instance, TextInstance>(
   type: FiberType,
   key: string | number | null,
   props: Props,
-  stateNode: Fiber<Container, Instance, TextInstance>["stateNode"],
+  stateNode: Fiber<Container, Instance, TextInstance>["stateNode"] = null,
 ): Fiber<Container, Instance, TextInstance> {
   return {
     tag,
@@ -1293,7 +1293,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function createRootFiber(stateNode: R | null): F {
-    const node = createFiber<Container, Instance, TextInstance>(
+    const node: F = createFiber(
       RootTag,
       null,
       null,
@@ -3059,9 +3059,10 @@ export function createRenderer<Container, Instance, TextInstance>(
     if (previousSuspenseState !== null && currentPrimary === null) {
       markSubtreeLanes(previousSuspenseState.primaryChild, root.renderLanes);
     }
-    beginSuspensePrimary(
+    node.child = suspensePrimaryWorkInProgress(
       node,
       currentPrimary,
+      "visible",
       previousSuspenseState?.primaryChild,
     );
     if (previousSuspenseState !== null)
@@ -3076,20 +3077,6 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
   }
 
-  function beginSuspensePrimary(
-    boundary: F,
-    currentPrimary: F | null,
-    capturedPrimary: F | null = null,
-  ): void {
-    const primary = suspensePrimaryWorkInProgress(
-      boundary,
-      currentPrimary,
-      "visible",
-      capturedPrimary,
-    );
-    boundary.child = primary;
-  }
-
   function suspensePrimaryWorkInProgress(
     boundary: F,
     currentPrimary: F | null,
@@ -3098,15 +3085,9 @@ export function createRenderer<Container, Instance, TextInstance>(
   ): F {
     const props: Props = { mode, children: boundary.props.children };
 
-    const primary =
+    const primary: F =
       currentPrimary === null
-        ? createFiber<Container, Instance, TextInstance>(
-            ActivityTag,
-            null,
-            null,
-            props,
-            null,
-          )
+        ? createFiber(ActivityTag, null, null, props)
         : createWorkInProgress(currentPrimary, props);
 
     primary.hiddenPrimaryChild = capturedPrimary;
@@ -3122,16 +3103,10 @@ export function createRenderer<Container, Instance, TextInstance>(
     index: number,
   ): F {
     const props: Props = { children: boundary.props.fallback };
-    const fallback =
-      currentFallback !== null
-        ? createWorkInProgress(currentFallback, props)
-        : createFiber<Container, Instance, TextInstance>(
-            FragmentTag,
-            null,
-            null,
-            props,
-            null,
-          );
+    const fallback: F =
+      currentFallback === null
+        ? createFiber(FragmentTag, null, null, props)
+        : createWorkInProgress(currentFallback, props);
 
     fallback.index = index;
     fallback.return = boundary;
@@ -3221,7 +3196,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     node.boundaryState = null;
     node.flags |= HydrationFlag;
-    beginSuspensePrimary(node, null);
+    node.child = suspensePrimaryWorkInProgress(node, null, "visible");
   }
 
   function queueClientRenderedSuspenseError(
@@ -4640,7 +4615,7 @@ export function createRenderer<Container, Instance, TextInstance>(
           commitMutationEffects(root, finishedWork.child, false);
         }
         if (commitHasHidden) {
-          visitVisibilityChanges(root, finishedWork.child, false);
+          visitVisibilityChanges(root, finishedWork.child, applyVisibility);
         }
         flushInterleaved(root);
         if (__DEV__) assertPlacedHostCommitParity(finishedWork.child, false);
@@ -4669,7 +4644,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       // and run before-layout effects only when its host mutation begins.
       commitLiveHookInstances(root);
       if (commitHasHidden) {
-        visitVisibilityChanges(root, finishedWork.child, true);
+        visitVisibilityChanges(root, finishedWork.child, retireHiddenContent);
       }
       if (__DEV__) assertLiveHookInstanceParity(finishedWork.child);
       if (hasDeletions) {
@@ -4890,9 +4865,8 @@ export function createRenderer<Container, Instance, TextInstance>(
     walkFiberForest(node, (cursor) => {
       const state = fiberErrorBoundaryState(cursor);
       if (state !== null && !state.didReport) {
-        throw new Error(
-          "Fig internal parity error: a caught boundary error was missing " +
-            "from the commit index.",
+        throw parityError(
+          "a caught boundary error was missing from the commit index.",
         );
       }
     });
@@ -5297,17 +5271,12 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function commitHoistedUpdate(node: F): void {
-    const previousProps = previousCommittedProps(node);
-    const instance = node.stateNode as Instance;
-    const next =
-      hoistedHost.updateHoistedInstance(
-        instance,
-        previousProps,
-        node.props,
-        permanentOf(node) as unknown as AssetResourceOwner,
-      ) ?? instance;
-
-    if (next !== instance) node.stateNode = next;
+    node.stateNode = hoistedHost.updateHoistedInstance(
+      node.stateNode as Instance,
+      previousCommittedProps(node),
+      node.props,
+      assetOwner(node),
+    );
   }
 
   function commitHydratedSuspenseBoundary(node: F): void {
@@ -5351,13 +5320,17 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function acquireHoistedInstance(node: F): void {
     const instance = node.stateNode as Instance;
-    const resolved =
+    node.stateNode =
       hoistedHost.commitHoistedInstance(
         instance,
         node.props,
-        permanentOf(node) as unknown as AssetResourceOwner,
+        assetOwner(node),
       ) ?? instance;
-    if (resolved !== instance) node.stateNode = resolved;
+  }
+
+  // Hosts see the permanent fiber only as an opaque ownership token.
+  function assetOwner(node: F): AssetResourceOwner {
+    return permanentOf(node) as unknown as AssetResourceOwner;
   }
 
   // Runs before the mutation walk, and owns only steady-state updates:
@@ -5386,20 +5359,14 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function assertHostUpdateCommitParity(node: F | null): void {
-    walkFiberForest(node, (cursor) => {
-      if (
+    assertNoPendingWork(
+      node,
+      (cursor) =>
         (cursor.flags & HostUpdateMask) !== 0 &&
         (cursor.flags & (HydrationFlag | PlacementFlag)) === 0 &&
-        (cursor.committedProps !== null || cursor.tag === TextTag)
-      ) {
-        throw new Error(
-          "Fig internal parity error: a host fiber with pending updates " +
-            "was missing from the commit index.",
-        );
-      }
-
-      return (cursor.flags & AdoptedFlag) === 0;
-    });
+        (cursor.committedProps !== null || cursor.tag === TextTag),
+      "a host fiber with pending updates",
+    );
   }
 
   function commitDeletions(root: R): void {
@@ -5431,9 +5398,8 @@ export function createRenderer<Container, Instance, TextInstance>(
   function assertDeletionCommitParity(node: F): void {
     walkFiberSubtree(node, (cursor) => {
       if (cursor.deletions !== null) {
-        throw new Error(
-          "Fig internal parity error: a fiber with pending deletions was " +
-            "missing from the commit index.",
+        throw parityError(
+          "a fiber with pending deletions was missing from the commit index.",
         );
       }
 
@@ -5470,7 +5436,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         (cursor.committedProps?.assets as FigAssetResourceList | undefined) ??
           null,
         cursor.props.assets as FigAssetResourceList,
-        permanentOf(cursor) as unknown as AssetResourceOwner,
+        assetOwner(cursor),
       );
       markHostCommitted(cursor);
       cursor.flags &= ~AssetFlag;
@@ -5479,15 +5445,11 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function assertAssetResourceCommitParity(node: F | null): void {
-    walkFiberForest(node, (cursor) => {
-      if ((cursor.flags & AssetFlag) !== 0) {
-        throw new Error(
-          "Fig internal parity error: an Assets fiber with pending resource " +
-            "work was missing from the commit index.",
-        );
-      }
-      return (cursor.flags & AdoptedFlag) === 0;
-    });
+    assertNoPendingWork(
+      node,
+      (cursor) => (cursor.flags & AssetFlag) !== 0,
+      "an Assets fiber with pending resource work",
+    );
   }
 
   // Every host fiber that reaches the DOM through this commit — its own
@@ -5500,10 +5462,8 @@ export function createRenderer<Container, Instance, TextInstance>(
     for (let child = node; child !== null; child = child.sibling) {
       const childPlaced = placed || (child.flags & PlacementFlag) !== 0;
       if (childPlaced && isHost(child) && child.committedProps === null) {
-        throw new Error(
-          "Fig internal parity error: a placed host fiber has no committed " +
-            "props after the mutation phase (a subtree insertion skipped " +
-            "commit marking).",
+        throw parityError(
+          "a placed host fiber has no committed props after the mutation phase (a subtree insertion skipped commit marking).",
         );
       }
       if (childPlaced || (child.subtreeFlags & PlacementFlag) !== 0) {
@@ -5513,14 +5473,23 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function assertDataDependencyCommitParity(node: F | null): void {
-    walkFiberForest(node, (cursor) => {
-      if ((cursor.flags & DataDependencyFlag) !== 0) {
-        throw new Error(
-          "Fig internal parity error: a fiber with dirty data dependencies " +
-            "was missing from the commit index.",
-        );
-      }
+    assertNoPendingWork(
+      node,
+      (cursor) => (cursor.flags & DataDependencyFlag) !== 0,
+      "a fiber with dirty data dependencies",
+    );
+  }
 
+  // Each commit pass clears the flags it owns, so a flag left behind means the
+  // commit index never listed that fiber.
+  function assertNoPendingWork(
+    node: F | null,
+    pending: (cursor: F) => boolean,
+    subject: string,
+  ): void {
+    walkFiberForest(node, (cursor) => {
+      if (pending(cursor))
+        throw parityError(`${subject} was missing from the commit index.`);
       return (cursor.flags & AdoptedFlag) === 0;
     });
   }
@@ -5635,7 +5604,7 @@ export function createRenderer<Container, Instance, TextInstance>(
   function releaseHoistedInstance(node: F): void {
     hoistedHost.removeHoistedInstance(
       node.stateNode as Instance,
-      permanentOf(node) as unknown as AssetResourceOwner,
+      assetOwner(node),
     );
   }
 
@@ -5649,7 +5618,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     host.commitAssetResources(
       node.committedProps.assets as FigAssetResourceList,
       null,
-      permanentOf(node) as unknown as AssetResourceOwner,
+      assetOwner(node),
     );
     node.committedProps = null;
   }
@@ -6458,42 +6427,15 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function fiberFrom(child: NormalizedChild): F {
     if (isValidElement(child)) {
-      return createFiber<Container, Instance, TextInstance>(
-        tagFor(child),
-        child.type,
-        child.key,
-        child.props,
-        null,
-      );
+      return createFiber(tagFor(child), child.type, child.key, child.props);
     }
-
     if (typeof child === "string") {
-      return createFiber<Container, Instance, TextInstance>(
-        TextTag,
-        null,
-        null,
-        { nodeValue: child },
-        null,
-      );
+      return createFiber(TextTag, null, null, { nodeValue: child });
     }
-
     if (isPortal(child)) {
-      return createFiber<Container, Instance, TextInstance>(
-        PortalTag,
-        null,
-        child.key,
-        portalProps(child),
-        null,
-      );
+      return createFiber(PortalTag, null, child.key, portalProps(child));
     }
-
-    return createFiber<Container, Instance, TextInstance>(
-      ThenableTag,
-      null,
-      null,
-      { thenable: child },
-      null,
-    );
+    return createFiber(ThenableTag, null, null, { thenable: child });
   }
 
   function portalTarget(node: F): Parent<Container, Instance> {
@@ -6704,10 +6646,11 @@ export function createRenderer<Container, Instance, TextInstance>(
     return node.tag === ActivityTag && activityHidden(node.props);
   }
 
+  // `hidden` is whether a boundary above the visited one hides it.
   function visitVisibilityChanges(
     root: R,
     node: F | null,
-    prepare: boolean,
+    visit: (root: R, boundary: F, hidden: boolean) => void,
     hidden = false,
   ): void {
     for (let cursor = node; cursor !== null; cursor = cursor.sibling) {
@@ -6717,99 +6660,95 @@ export function createRenderer<Container, Instance, TextInstance>(
       ) {
         continue;
       }
-
-      const boundaryHidden = isHiddenBoundary(cursor);
-
-      const changed = (cursor.flags & VisibilityFlag) !== 0;
-      if (prepare && changed && boundaryHidden && cursor.child !== null) {
-        const state = cursor.boundaryState as ActivityState<Instance>;
-        if (cursor.type === null) state.hiddenByAttempt = root.attemptId;
-        const suspenseState =
-          cursor.type === null && cursor.return !== null
-            ? fiberSuspenseState(cursor.return)
-            : null;
-        const revealed =
-          suspenseState?.kind === "fallback"
-            ? suspenseState.revealed
-            : undefined;
-        if (suspenseState?.kind === "fallback") {
-          suspenseState.revealed = undefined;
-        }
-        let retryLanes = NoLanes;
-        // Bailouts can leave descendants outside the commit index. Retire
-        // the whole forest before cleanup in this or any sibling boundary.
-        const hideForest = (first: F | null, collectRetry: boolean): void => {
-          walkFiberForest(first, (owner) => {
-            // Internal Suspense primaries park work until retry. Ordinary
-            // Activity boundaries must retain their offscreen work.
-            if (cursor.type === null) {
-              if (
-                includesSomeLane(owner.lanes | owner.childLanes, OffscreenLane)
-              ) {
-                state.parkedOffscreen = true;
-              }
-              owner.lanes = NoLanes;
-              owner.childLanes = NoLanes;
-              const nestedHidden =
-                isHiddenBoundary(owner) &&
-                owner.type !== null &&
-                !revealed?.has(owner);
-              retryLanes |= trackHiddenHookUpdates(
-                root,
-                owner,
-                collectRetry && !nestedHidden,
-              );
-              deactivateFiberHooks(owner, true);
-              if (collectRetry && nestedHidden) {
-                hideForest(owner.child, false);
-                return false;
-              }
-            } else {
-              deactivateFiberHooks(owner, false);
-            }
-            return true;
-          });
-        };
-        hideForest(cursor.child, !hidden);
-        if (retryLanes !== NoLanes && cursor.return !== null) {
-          // Pending updates from other batches (such as an Idle/Transition
-          // update that arrived before fallback) must still retry this
-          // Suspense boundary when their batch commits on the visible tree.
-          cursor.return.lanes |= retryLanes;
-          scheduleParentPath(cursor.return, retryLanes);
-        }
-      }
-      if (!prepare && changed) {
-        const effectiveHidden = hidden || boundaryHidden;
-        const state = cursor.boundaryState as ActivityState<Instance>;
-        // Its own mode only: when an Activity around it reveals, this one does
-        // not change, and no commit would correct the state.
-        state.hidden = boundaryHidden;
-        if (boundaryHidden) root.hiddenStates.add(state);
-        else root.hiddenStates.delete(state);
-        if (!effectiveHidden) state.parkedOffscreen = false;
-        setSubtreeVisibility(cursor.child, effectiveHidden);
-        if (effectiveHidden && cursor.child !== null)
-          abortFiberEffects(cursor.child, true);
-        if (
-          !effectiveHidden &&
-          includesSomeLane(cursor.childLanes, OffscreenLane)
-        ) {
-          // Pending hidden work upgrades to prompt processing on reveal.
-          markRootPending(root, DefaultLane);
-          markRootEntangled(root, DefaultLane | OffscreenLane);
-          scheduleOrBatchRoot(root);
-        }
-      }
-
+      if ((cursor.flags & VisibilityFlag) !== 0) visit(root, cursor, hidden);
       if ((cursor.subtreeFlags & VisibilityFlag) !== 0) {
         visitVisibilityChanges(
           root,
           cursor.child,
-          prepare,
-          hidden || boundaryHidden,
+          visit,
+          hidden || isHiddenBoundary(cursor),
         );
       }
+    }
+  }
+
+  function retireHiddenContent(root: R, boundary: F, hidden: boolean): void {
+    if (!isHiddenBoundary(boundary) || boundary.child === null) return;
+    const state = boundary.boundaryState as ActivityState<Instance>;
+    if (boundary.type === null) state.hiddenByAttempt = root.attemptId;
+    const suspenseState =
+      boundary.type === null && boundary.return !== null
+        ? fiberSuspenseState(boundary.return)
+        : null;
+    const revealed =
+      suspenseState?.kind === "fallback" ? suspenseState.revealed : undefined;
+    if (suspenseState?.kind === "fallback") {
+      suspenseState.revealed = undefined;
+    }
+    let retryLanes = NoLanes;
+    // Bailouts can leave descendants outside the commit index. Retire
+    // the whole forest before cleanup in this or any sibling boundary.
+    const hideForest = (first: F | null, collectRetry: boolean): void => {
+      walkFiberForest(first, (owner) => {
+        // Internal Suspense primaries park work until retry. Ordinary
+        // Activity boundaries must retain their offscreen work.
+        if (boundary.type === null) {
+          if (includesSomeLane(owner.lanes | owner.childLanes, OffscreenLane)) {
+            state.parkedOffscreen = true;
+          }
+          owner.lanes = NoLanes;
+          owner.childLanes = NoLanes;
+          const nestedHidden =
+            isHiddenBoundary(owner) &&
+            owner.type !== null &&
+            !revealed?.has(owner);
+          retryLanes |= trackHiddenHookUpdates(
+            root,
+            owner,
+            collectRetry && !nestedHidden,
+          );
+          deactivateFiberHooks(owner, true);
+          if (collectRetry && nestedHidden) {
+            hideForest(owner.child, false);
+            return false;
+          }
+        } else {
+          deactivateFiberHooks(owner, false);
+        }
+        return true;
+      });
+    };
+    hideForest(boundary.child, !hidden);
+    if (retryLanes !== NoLanes && boundary.return !== null) {
+      // Pending updates from other batches (such as an Idle/Transition
+      // update that arrived before fallback) must still retry this
+      // Suspense boundary when their batch commits on the visible tree.
+      boundary.return.lanes |= retryLanes;
+      scheduleParentPath(boundary.return, retryLanes);
+    }
+  }
+
+  function applyVisibility(root: R, boundary: F, hidden: boolean): void {
+    const boundaryHidden = isHiddenBoundary(boundary);
+    const effectiveHidden = hidden || boundaryHidden;
+    const state = boundary.boundaryState as ActivityState<Instance>;
+    // Its own mode only: when an Activity around it reveals, this one does
+    // not change, and no commit would correct the state.
+    state.hidden = boundaryHidden;
+    if (boundaryHidden) root.hiddenStates.add(state);
+    else root.hiddenStates.delete(state);
+    if (!effectiveHidden) state.parkedOffscreen = false;
+    setSubtreeVisibility(boundary.child, effectiveHidden);
+    if (effectiveHidden && boundary.child !== null)
+      abortFiberEffects(boundary.child, true);
+    if (
+      !effectiveHidden &&
+      includesSomeLane(boundary.childLanes, OffscreenLane)
+    ) {
+      // Pending hidden work upgrades to prompt processing on reveal.
+      markRootPending(root, DefaultLane);
+      markRootEntangled(root, DefaultLane | OffscreenLane);
+      scheduleOrBatchRoot(root);
     }
   }
 
@@ -6820,20 +6759,9 @@ export function createRenderer<Container, Instance, TextInstance>(
   ): Lanes {
     let retryLanes = NoLanes;
     for (const hook of owner.memoizedState) {
-      if (
-        hook.kind !== StateHook &&
-        hook.kind !== TransitionHook &&
-        hook.kind !== ActionStateHook
-      ) {
-        continue;
-      }
-      const queued = hook as QueuedHook;
-      retryLanes |= trackHiddenUpdates(root, queued.baseQueue, collectRetry);
-      retryLanes |= trackHiddenUpdates(
-        root,
-        queued.queue.pending,
-        collectRetry,
-      );
+      if (!isQueuedHook(hook)) continue;
+      retryLanes |= trackHiddenUpdates(root, hook.baseQueue, collectRetry);
+      retryLanes |= trackHiddenUpdates(root, hook.queue.pending, collectRetry);
     }
     return retryLanes;
   }
@@ -7000,9 +6928,8 @@ export function createRenderer<Container, Instance, TextInstance>(
               instance.handler !== hook.memoizedState.next ||
               instance.live !== visible
             ) {
-              throw new Error(
-                "Fig internal parity error: a stable-event hook was not " +
-                  "published by the commit index.",
+              throw parityError(
+                "a stable-event hook was not published by the commit index.",
               );
             }
             continue;
@@ -7016,9 +6943,8 @@ export function createRenderer<Container, Instance, TextInstance>(
               state.instance.value !== state.value ||
               state.instance.live !== visible
             ) {
-              throw new Error(
-                "Fig internal parity error: an action-state hook was not " +
-                  "published by the commit index.",
+              throw parityError(
+                "an action-state hook was not published by the commit index.",
               );
             }
             continue;
@@ -7027,9 +6953,8 @@ export function createRenderer<Container, Instance, TextInstance>(
           if (hook.kind === OptimisticHook) {
             const { queue } = hook as OptimisticHookNode;
             if (queue.live !== visible) {
-              throw new Error(
-                "Fig internal parity error: an optimistic hook was not " +
-                  "published by the commit index.",
+              throw parityError(
+                "an optimistic hook was not published by the commit index.",
               );
             }
             continue;
@@ -7039,9 +6964,8 @@ export function createRenderer<Container, Instance, TextInstance>(
             if (
               (hook.memoizedState as TransitionState).instance.live !== visible
             ) {
-              throw new Error(
-                "Fig internal parity error: a transition hook was not " +
-                  "published by the commit index.",
+              throw parityError(
+                "a transition hook was not published by the commit index.",
               );
             }
             continue;
@@ -7050,9 +6974,8 @@ export function createRenderer<Container, Instance, TextInstance>(
           if (isEffectHook(hook.kind)) {
             const effect = hook.memoizedState as Effect;
             if (effect.instance.live !== visible) {
-              throw new Error(
-                "Fig internal parity error: an effect hook was not " +
-                  "published by the commit index.",
+              throw parityError(
+                "an effect hook was not published by the commit index.",
               );
             }
             if (
@@ -7063,9 +6986,8 @@ export function createRenderer<Container, Instance, TextInstance>(
                 !owner.effects.includes(effect) ||
                 (owner.flags & effectPhaseFlag(effect.phase)) === 0)
             ) {
-              throw new Error(
-                "Fig internal parity error: a revealed effect was not " +
-                  "re-armed by render.",
+              throw parityError(
+                "a revealed effect was not re-armed by render.",
               );
             }
           }
@@ -7187,9 +7109,8 @@ export function createRenderer<Container, Instance, TextInstance>(
         (cursor.flags & ExternalStoreFlag) !== 0 &&
         !owners.includes(permanentOf(cursor))
       ) {
-        throw new Error(
-          "Fig internal parity error: an external-store hook was missing " +
-            "from the commit index.",
+        throw parityError(
+          "an external-store hook was missing from the commit index.",
         );
       }
 
@@ -7687,6 +7608,11 @@ function hookKindName(kind: HookKind): string | number {
 
 function createHook<S>(kind: HookKind, state: S): Hook<S> {
   return { kind, memoizedState: state };
+}
+
+// Development only: the finished tree disagrees with what the commit applied.
+function parityError(message: string): Error {
+  return new Error(`Fig internal parity error: ${message}`);
 }
 
 function isQueuedHook(hook: Hook): hook is QueuedHook {

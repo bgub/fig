@@ -5,7 +5,7 @@ import {
   type MixinDescriptor,
 } from "@bgub/fig";
 import { on } from "@bgub/fig-dom";
-import { bindPart, triggerProps } from "../internal/parts.ts";
+import { bindPart, isKeyTaken, triggerProps } from "../internal/parts.ts";
 import type {
   MenuItemConfig,
   MenuItemRegistration,
@@ -37,8 +37,7 @@ const menuTriggerBehavior = /* @__PURE__ */ createMixin(
     // Click already opens through popovertarget; these are the keys the
     // pattern adds, and each one says where focus should land.
     mix: on("keydown", (event) => {
-      if (event.defaultPrevented || event.isComposing || event.keyCode === 229)
-        return;
+      if (isKeyTaken(event)) return;
       if (own.disabled) {
         if (event.key === "Enter" || event.key === " ") event.preventDefault();
         return;
@@ -81,12 +80,7 @@ const menuBehavior = /* @__PURE__ */ createMixin(
             ?.node.removeAttribute("data-highlighted");
         }),
         on("keydown", (event) => {
-          if (
-            event.defaultPrevented ||
-            event.isComposing ||
-            event.keyCode === 229
-          )
-            return;
+          if (isKeyTaken(event)) return;
           // Escape and light dismiss belong to the platform; everything that
           // moves or commits inside the menu belongs here.
           if (event.key === "Tab") {

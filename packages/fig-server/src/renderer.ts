@@ -508,25 +508,16 @@ function forkFrame(
   fallbackTasks = frame.fallbackTasks,
 ): RenderFrame {
   return {
+    ...frame,
     boundary,
     contextValues: cloneContextValues(frame.contextValues),
     dispatcher: null,
     fallbackTasks,
-    ambiguousTemplate: frame.ambiguousTemplate,
-    markupDepth: frame.markupDepth,
-    hostAncestors: frame.hostAncestors,
-    insertionContext: frame.insertionContext,
-    rawText: null,
-    imagePreloadsSuppressed: frame.imagePreloadsSuppressed,
     idPath: [...frame.idPath],
     idPathString: null,
     localIdCounter: 0,
-    pendingLeadingNewline: frame.pendingLeadingNewline,
-    request: frame.request,
-    selectProps: frame.selectProps,
+    rawText: null,
     segment,
-    stack: frame.stack,
-    treeParent: frame.treeParent,
     // Forked branches get their own surface-index cursor from the same
     // snapshot. A Suspense fallback and its streamed content then produce
     // the SAME name sequence, so the reveal pairs (morphs) them instead of

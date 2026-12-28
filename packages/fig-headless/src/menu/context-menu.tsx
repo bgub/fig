@@ -14,7 +14,7 @@ import {
   type ChangeDetails,
   createChangeDetails,
 } from "../internal/changes.ts";
-import { bindPart, onAbort } from "../internal/parts.ts";
+import { bindPart, isKeyTaken, onAbort } from "../internal/parts.ts";
 import { menuController, registerMenuController } from "./controller.ts";
 import { type MenuOptions, type MenuParts, useMenu } from "./menu.tsx";
 
@@ -110,9 +110,7 @@ const contextTriggerMixin = /* @__PURE__ */ createMixin(
         on("keydown", (event) => {
           if (
             disabled ||
-            event.defaultPrevented ||
-            event.isComposing ||
-            event.keyCode === 229 ||
+            isKeyTaken(event) ||
             event.altKey ||
             event.ctrlKey ||
             event.metaKey
