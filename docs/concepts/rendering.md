@@ -68,7 +68,7 @@ All children are visited where something reads the whole finished list: hydratio
 
 Higher-priority work, a suspension that keeps the committed content, and a store or data resource that changed after it was read all make Fig discard an unfinished tree and start over. It keeps the results of the components that finished: their hooks, effects, reads, and returned children. The next attempt is an ordinary render from the committed tree, except that a component whose inputs are the same takes its earlier result instead of running again.
 
-A result is found by the component's permanent fiber or, for one that is mounting, by its props object, which is the same again when the parent keeps its own result or makes an equal element. The attempt that reaches the component compares everything it read:
+A result is found by the component's permanent fiber or, for one that is mounting, by its props object, which is the same again when the parent keeps its own result. The attempt that reaches the component compares everything it read:
 
 - its props, its type (which hot refresh replaces), and its committed props and hooks;
 - the position of its state queues;
@@ -77,7 +77,7 @@ A result is found by the component's permanent fiber or, for one that is mountin
 
 Nothing invalidates a result from outside, so features that change the tree, such as hydration, visibility, and view transitions, need no knowledge of it. A hook with a new kind of input must add a comparison.
 
-A component that has to run again returns new elements, even where nothing changed. Fig compares them with the ones it returned before the interruption and keeps the earlier element where the type, key, and props are equal. Children are compared recursively and matched by key, everything else by identity. So typing into a field does not start over the page that is opening next to it. This happens only between attempts of an unfinished render; an ordinary update still renders every child whose element is new. A new inline callback makes an element differ, but the elements its component returns can still match.
+A component that has to run again returns new elements, even where nothing changed. Fig compares them with the ones it returned before the interruption. Where the type, key, and props of a component are equal, it renders with the earlier props and so finds its result. Children are compared recursively and matched by key, everything else by identity. So typing into a field does not start over the page that is opening next to it. This happens only between attempts of an unfinished render; an ordinary update still renders every child whose element is new. A new inline callback makes an element differ, but the elements its component returns can still match.
 
 An object that is changed in place looks the same. A mounting component that already read it during an interrupted render keeps what it read until it renders again. Replace the object, or read it through `useSyncExternalStore`.
 

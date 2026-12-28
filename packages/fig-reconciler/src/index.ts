@@ -669,9 +669,9 @@ interface ComponentResult {
   children: FigNode;
 }
 
-// Keyed by the permanent fiber, or by the props of a component that mounts. A
-// parent that renders again passes the same object if the props are equal, and
-// otherwise shareElements also stores the result under the new object.
+// Keyed by the permanent fiber, or by the props of a component that mounts. If
+// its parent renders again and passes others, compareElements also stores the
+// result under those.
 type ComponentResults = WeakMap<object, ComponentResult>;
 
 interface SavedResults {
@@ -2865,6 +2865,8 @@ export function createRenderer<Container, Instance, TextInstance>(
     // invalidate once. In production the whole block strips out.
     if (__DEV__ && hasRefreshHandler())
       node.type = resolveLatestType(node.type) as F["type"];
+    if (root.results !== null)
+      node.props = equalProps.get(node.props) ?? node.props;
     const result = reuseResult(node, root);
     if (result !== null) {
       reconcileCurrentChildren(node, result.children, root);
@@ -2903,7 +2905,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         prepareHookRender(node, root);
         node.effects = null;
       }
-      let rendered = (node.type as Component)(node.props);
+      const rendered = (node.type as Component)(node.props);
       if (hookIndex < currentHooks.length) {
         throw hookOrderError("fewer");
       }
@@ -2911,7 +2913,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       if (root.results !== null) {
         const earlier = findResult(root.results, node.alternate ?? node.props);
         if (earlier !== undefined)
-          rendered = shareElements(root.results, earlier.children, rendered);
+          compareElements(root.results, earlier.children, rendered);
         saveResult(root.results[0], node, root, rendered);
       }
       reconcileCurrentChildren(node, rendered, root);
@@ -2988,6 +2990,10 @@ export function createRenderer<Container, Instance, TextInstance>(
     });
   }
 
+  // The props of a component that an interrupted attempt rendered, by equal ones
+  // that its parent made later.
+  const equalProps = new WeakMap<Props, Props>();
+
   function findResult(
     saved: ComponentResults[],
     key: object,
@@ -2999,29 +3005,36 @@ export function createRenderer<Container, Instance, TextInstance>(
     return undefined;
   }
 
-  // A component that runs again makes new elements. Taking the earlier ones
-  // where nothing changed lets the components below them find their results.
-  function shareElements(
+  // A component that runs again makes new elements. This lets the components
+  // among them find their earlier results: with equal props they get the earlier
+  // ones, and otherwise their own elements are compared once they have run.
+  function compareElements(
     saved: ComponentResults[],
     previous: FigNode,
     next: FigNode,
-  ): FigNode {
-    if (previous === next) return next;
+    depth = 0,
+  ): boolean {
+    if (previous === next) return true;
+    // Taking an equal element for a new one only costs time.
+    if (depth > 500) return false;
     if (Array.isArray(previous) && Array.isArray(next)) {
-      let same = previous.length === next.length;
+      let equal = previous.length === next.length;
       let keyed: Map<Key | null, FigNode> | undefined;
-      const shared = next.map((child, index) => {
+      // Unlike the array methods, this does not skip holes.
+      for (let index = 0; index < next.length; index += 1) {
+        const key = elementKey(next[index]);
         let earlier = previous[index];
-        const key = elementKey(child);
         if (key !== null && key !== elementKey(earlier)) {
-          keyed ??= new Map(previous.map((item) => [elementKey(item), item]));
+          keyed ??= new Map(
+            Array.from(previous, (item) => [elementKey(item), item]),
+          );
           earlier = keyed.get(key);
+          equal = false;
         }
-        const result = shareElements(saved, earlier, child);
-        same &&= result === previous[index];
-        return result;
-      });
-      return same ? previous : shared;
+        if (!compareElements(saved, earlier, next[index], depth + 1))
+          equal = false;
+      }
+      return equal;
     }
     if (
       !isValidElement(previous) ||
@@ -3029,37 +3042,39 @@ export function createRenderer<Container, Instance, TextInstance>(
       previous.type !== next.type ||
       previous.key !== next.key
     )
-      return next;
+      return false;
 
     const { props } = next;
+    const previousProps = equalProps.get(previous.props) ?? previous.props;
+    if (previousProps === props) return true;
     const names = Reflect.ownKeys(props) as string[];
-    const children = shareElements(
-      saved,
-      previous.props.children,
-      props.children,
-    );
-    if (
-      names.length === Reflect.ownKeys(previous.props).length &&
+    const isComponent = tagFor(next) === FunctionTag;
+    let equal =
+      names.length === Reflect.ownKeys(previousProps).length &&
       names.every(
         (name) =>
-          Object.hasOwn(previous.props, name) &&
-          Object.is(
-            previous.props[name],
-            name === "children" ? children : props[name],
-          ),
+          Object.hasOwn(previousProps, name) &&
+          (name === "children" || Object.is(previousProps[name], props[name])),
       ) &&
       // Another decode of a payload brings its own assets.
-      elementDelivery.get(previous.props) === elementDelivery.get(props)
-    )
-      return previous;
-    if (tagFor(next) !== FunctionTag)
-      return children === props.children
-        ? next
-        : { ...next, props: { ...props, children } };
-    // It has to run again, but its own elements may be the same.
-    const earlier = findResult(saved, previous.props);
-    if (earlier !== undefined) saved[0].set(props, earlier);
-    return next;
+      elementDelivery.get(previousProps) === elementDelivery.get(props);
+    // A component that has to run anyway compares what it returns instead.
+    if (equal || !isComponent)
+      equal =
+        compareElements(
+          saved,
+          previousProps.children,
+          props.children,
+          depth + 1,
+        ) && equal;
+    if (isComponent) {
+      if (equal) equalProps.set(props, previousProps);
+      else {
+        const earlier = findResult(saved, previousProps);
+        if (earlier !== undefined) saved[0].set(props, earlier);
+      }
+    }
+    return equal;
   }
 
   // Gives the fiber the result of an earlier attempt if nothing it read has

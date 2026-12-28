@@ -27,6 +27,7 @@ import {
   useTransition,
 } from "@bgub/fig";
 import { elementDelivery } from "@bgub/fig/internal";
+import { jsx } from "@bgub/fig/jsx-runtime";
 import {
   afterAll,
   afterEach,
@@ -2607,6 +2608,25 @@ describe("paused-render resuming", () => {
           ]),
       ],
       [
+        "a hole instead of a child",
+        [],
+        (text) => {
+          const items: FigNode[] = rows("xy");
+          if (text === "b") delete items[0];
+          return items;
+        },
+      ],
+      [
+        "a moved child next to a hole",
+        [],
+        (text) => {
+          if (text === "b") return rows("yx");
+          const items: FigNode[] = ["", ...rows("xy")];
+          delete items[0];
+          return items;
+        },
+      ],
+      [
         "a changed child",
         ["b"],
         (text) => [
@@ -2635,6 +2655,41 @@ describe("paused-render resuming", () => {
         "an equal component with equal children",
         [],
         () => createElement(Frame, { title: "same" }, rows("xyz")),
+      ],
+      [
+        "a removed child of a component",
+        ["frame"],
+        (text) =>
+          createElement(
+            Frame,
+            { title: "" },
+            rows(text === "a" ? "xyz" : "xy"),
+          ),
+      ],
+      [
+        "moved children of a component",
+        ["frame"],
+        (text) =>
+          createElement(Frame, { title: "" }, rows(text === "a" ? "xy" : "yx")),
+      ],
+      [
+        "a changed child of a component",
+        ["frame"],
+        (text) =>
+          createElement(Frame, { title: "" }, [
+            createElement("b", { key: "b" }, text),
+            ...rows("xy"),
+          ]),
+      ],
+      [
+        "a child of a component with another type",
+        ["frame"],
+        (text) =>
+          createElement(
+            Frame,
+            { title: "" },
+            createElement(text === "a" ? "b" : "i", null),
+          ),
       ],
       [
         "a removed prop",
@@ -2701,6 +2756,71 @@ describe("paused-render resuming", () => {
       );
       fresh.root.unmount();
       root.unmount();
+    });
+
+    // Renders the view, interrupts it twice, and finishes it with another text.
+    async function interruptTwice(view: (text: string) => FigNode) {
+      const point = pausePoint();
+      let setText: StateSetter<string> = () => undefined;
+      let open: StateSetter<boolean> = () => undefined;
+      function App() {
+        const [text, set] = useState("a");
+        const [shown, show] = useState(false);
+        setText = set;
+        open = show;
+        return [
+          createElement("main", { key: "main" }, shown && view(text)),
+          createElement(point.Slow, { key: "slow" }),
+        ];
+      }
+      const { renderer, container, root } = mountApp(
+        createElement(App, { key: "app" }),
+      );
+      transition(() => open(true));
+      for (const text of ["", "b"]) {
+        point.arm();
+        await waitForHostTurns(1);
+        expect(point.paused()).toBe(true);
+        ran = [];
+        renderer.flushSync(() => setText(text));
+      }
+      await waitForHostTurns(5);
+      const { textContent } = container;
+      root.unmount();
+      return textContent;
+    }
+
+    it("finds a result again after two interruptions", async () => {
+      await interruptTwice(() => createElement(List, { ids: "xyz" }));
+      expect(ran).toEqual([]);
+    });
+
+    it("compares very deep elements", async () => {
+      const text = await interruptTwice((text) => {
+        let node: FigNode = text;
+        for (let depth = 0; depth < 1_000; depth += 1)
+          node = createElement("b", null, node);
+        return node;
+      });
+      expect(text).toBe("0b-");
+    });
+
+    it("compares the content of nested components once", async () => {
+      let reads = 0;
+      const Item = () => "x";
+      await interruptTwice((text) => {
+        const item = {
+          get id() {
+            reads += 1;
+            return "x";
+          },
+        };
+        let node: FigNode = jsx(Item, item, "item");
+        for (let depth = 0; depth < 50; depth += 1)
+          node = createElement(Frame, { title: text }, node);
+        return node;
+      });
+      expect(reads).toBeLessThan(20);
     });
 
     it("finds a result again after an attempt that did not get to it", async () => {
