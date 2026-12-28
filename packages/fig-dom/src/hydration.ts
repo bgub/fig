@@ -427,8 +427,12 @@ function matchesRawText(
   if (type !== "script" && type !== "style") return false;
   if (text === null) return true;
   if (suppressHydrationWarning === true) return true;
-  const actual = instance.textContent ?? "";
-  // The HTML parser normalized line breaks, and raw text has no escape for them.
-  text = text.replace(/\r\n?/g, "\n");
+  // HTML parsers normalize line breaks, and raw text has no escape for them.
+  const actual = normalizeLineBreaks(instance.textContent ?? "");
+  text = normalizeLineBreaks(text);
   return actual === text || actual === escapeRawText(type, text);
+}
+
+function normalizeLineBreaks(text: string): string {
+  return text.replace(/\r\n?/g, "\n");
 }

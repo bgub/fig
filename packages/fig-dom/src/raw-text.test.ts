@@ -31,19 +31,40 @@ it.each([
   ["script", 'const s = "<!--<ScRiPt></sCrIpT><img>";'],
   ["script", "if (1 > 0 && 2 < 3) {}"],
   ["style", "a > b { color: red }"],
-  ["style", "a {}\r\nb {}\rc {}"],
 ] as const)("keeps %s text contained and hydrates %s", async (tag, source) => {
   const tree = h(tag, null, source);
   const html = await ssr(tree);
   const container = document.createElement("div");
-  // HTML parsers normalize line breaks; happy-dom does not.
-  container.innerHTML = html.replace(/\r\n?/g, "\n");
+  container.innerHTML = html;
   const element = container.firstElementChild!;
   expect(container.childNodes).toHaveLength(1);
   expect(element.localName).toBe(tag);
   expect(element.textContent).not.toMatch(
     tag === "script" ? /<\/?script/i : /<\/style/i,
   );
+  const errors: unknown[] = [];
+  await act(() => {
+    roots.push(
+      hydrateRoot(container, tree, {
+        onRecoverableError: (error) => errors.push(error),
+      }),
+    );
+  });
+  expect(errors).toEqual([]);
+  expect(container.firstChild).toBe(element);
+  expect(element.textContent).toBe(source);
+});
+
+// HTML parsers turn carriage returns into line feeds; happy-dom keeps them.
+it.each([
+  ["normalized", (html: string) => html.replace(/\r\n?/g, "\n")],
+  ["original", (html: string) => html],
+])("hydrates style text with %s line breaks", async (_, parse) => {
+  const source = "a {}\r\nb::after { content: '</style>' }\rc {}";
+  const tree = h("style", null, source);
+  const container = document.createElement("div");
+  container.innerHTML = parse(await ssr(tree));
+  const element = container.firstElementChild!;
   const errors: unknown[] = [];
   await act(() => {
     roots.push(
