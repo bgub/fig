@@ -155,6 +155,7 @@ export {
   assetResourceKey,
   type ClientReferenceAssets,
   clientReferenceAssets,
+  isAssetHost,
   isFigAssetResource,
   preventAssetResourceHoist,
 } from "./resource.ts";

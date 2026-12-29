@@ -729,4 +729,16 @@ describe("@bgub/fig-dom props", () => {
     expect(first.selected).toBe(false);
     expect(second.selected).toBe(false);
   });
+
+  it("treats props named like Object.prototype members as any other", () => {
+    const container = new FakeElement("root");
+    const root = createRoot(container as unknown as Element);
+
+    flushSync(() => root.render(createElement("div", { constructor: Object })));
+    const div = container.childNodes[0] as FakeElement;
+    expect(div.getAttribute("constructor")).toBe(String(Object));
+
+    flushSync(() => root.render(createElement("div", { id: "a" })));
+    expect(Object.keys(div.attributes)).toEqual(["id"]);
+  });
 });

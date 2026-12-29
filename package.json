@@ -43,7 +43,7 @@
     },
     {
       "path": "packages/fig-dom/dist/index.js",
-      "limit": "42.5 kB"
+      "limit": "42.6 kB"
     },
     {
       "path": "packages/fig-headless/dist/accordion.js",
@@ -200,17 +200,17 @@
     {
       "name": "Fig DOM createRoot without View Transitions",
       "path": "scripts/size-fixtures/fig-dom-base.mjs",
-      "limit": "31.3 kB"
+      "limit": "31.4 kB"
     },
     {
       "name": "Fig DOM createRoot with View Transitions",
       "path": "scripts/size-fixtures/fig-dom-view-transitions.mjs",
-      "limit": "34.65 kB"
+      "limit": "34.7 kB"
     },
     {
       "name": "Fig DOM all exports with View Transitions",
       "path": "scripts/size-fixtures/fig-dom-all-view-transitions.mjs",
-      "limit": "45.8 kB"
+      "limit": "45.95 kB"
     },
     {
       "path": "packages/fig-reconciler/dist/index.js",

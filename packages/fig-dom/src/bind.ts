@@ -4,7 +4,7 @@ import type {
 } from "@bgub/fig-reconciler";
 import type { MixinContext } from "@bgub/fig";
 import { mixinSlot } from "@bgub/fig/internal";
-import { isEmptyPropValue, withBehavior } from "./tree.ts";
+import { isEmptyPropValue } from "./tree.ts";
 
 declare const __FIG_DEV__: boolean | undefined;
 
@@ -178,7 +178,6 @@ export function updateBind(
   // Publish every retained lifetime before user code can throw and trigger
   // teardown, including siblings whose update has not run yet.
   bindSlots.set(element, next);
-  withBehavior.add(element);
   for (const [key, slot] of next) {
     scheduleBindSlot(element, key, slot, slot.owner !== undefined);
   }

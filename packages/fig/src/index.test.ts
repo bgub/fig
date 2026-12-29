@@ -113,6 +113,19 @@ describe("@bgub/fig", () => {
     expect(Object.hasOwn(ownOnlyElement.props, "inheritedProp")).toBe(false);
   });
 
+  it("does not show mix to the mixins", () => {
+    const keys: string[][] = [];
+    const inspect = createMixin((context) => {
+      keys.push(Object.keys(context.props));
+    });
+    const props = { id: "save", mix: inspect() };
+
+    expect(createElement("button", props).props.mix).toBe(props.mix);
+    expect(jsx("button", props).props).toEqual(props);
+    expect(keys).toEqual([["id"], ["id"]]);
+    expect(Object.keys(props)).toEqual(["id", "mix"]);
+  });
+
   it("composes host mixins in order and retains their authored value", () => {
     const label = createMixin((context, value: string) => ({
       "aria-label": value,

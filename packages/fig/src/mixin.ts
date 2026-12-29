@@ -80,9 +80,9 @@ const maximumResolvedMixins = 1024;
 
 /** Resolves host mix. */
 export function resolveHostMix<P extends Props>(type: string, input: P): P {
-  const props: Props = input;
-  const mix = props.mix;
-  delete props.mix;
+  // Deleting it from a copy would make the props slower to read.
+  const { mix, ...rest } = input;
+  const props: Props = rest;
   let resolvedMixins = 0;
   let owners: Map<string, string> | undefined;
 

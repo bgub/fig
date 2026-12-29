@@ -1,5 +1,6 @@
 import type { Props } from "@bgub/fig";
 import {
+  isAssetHost,
   validateInstanceNesting,
   validateTextNesting,
 } from "@bgub/fig/internal";
@@ -15,7 +16,7 @@ import {
   releaseDocumentResource,
   updateHoistedResource,
 } from "./asset-resources.ts";
-import { attachSubtree, detachSubtree } from "./attachment.ts";
+import { attachNewTree, attachSubtree, detachSubtree } from "./attachment.ts";
 import { deferBindCallbacks, resumeBind, suspendBind } from "./bind.ts";
 import {
   type Container,
@@ -33,12 +34,12 @@ import { insertDomNode } from "./placement.ts";
 import { updateElement } from "./props.ts";
 import { configureDomRefreshScheduler } from "./refresh-internal.ts";
 import {
+  appendBehavior,
   elementName,
   htmlNamespace,
   isElementNode,
   mathNamespace,
   svgNamespace,
-  withBehavior,
 } from "./tree.ts";
 
 export type TextLike = Text | Comment;
@@ -85,7 +86,7 @@ export const hostConfig: HostConfig<Container, Element, TextLike> = {
     isElementNode(container) ? elementName(container) : null,
   appendInitialChild: (parent, child) => {
     parent.appendChild(child);
-    if (withBehavior.has(child)) withBehavior.add(parent);
+    appendBehavior(parent, child);
     // Render-phase assembly: the select is not live yet, so applying its
     // default to options that assemble after it is always safe. Only
     // option-bearing children can change a selection.
@@ -104,7 +105,7 @@ export const hostConfig: HostConfig<Container, Element, TextLike> = {
     updateElement(instance, noProps, props, initialUpdate);
   },
   releaseSingletonInstance: (instance, props) => {
-    updateElement(instance, props, {});
+    updateElement(instance, props, noProps);
     removeAttributes(instance);
   },
   // Hoisted asset resources never appear at their fiber's server position
@@ -112,7 +113,7 @@ export const hostConfig: HostConfig<Container, Element, TextLike> = {
   // match them against the DOM cursor, and commit acquires/releases them in
   // the head registry instead of inserting/removing at the fiber position.
   resolveHoistedInstance: (type, props, parent) =>
-    namespaceFor(type, parent) === htmlNamespace
+    isAssetHost(type) && namespaceFor(type, parent) === htmlNamespace
       ? adoptDocumentResource(type, props)
       : null,
   commitHoistedInstance: acquireDocumentResource,
@@ -126,14 +127,15 @@ export const hostConfig: HostConfig<Container, Element, TextLike> = {
     // Hydration-mismatch recovery may detach queued event targets; drain them.
     scheduleHydrationReplay();
   },
-  insertBefore: (parent, child, before, portal) => {
+  insertBefore: (parent, child, before, portal, isNew) => {
     if (portal) registerPortalChild(parent, child, portal);
     insertDomNode(parent, child, before);
     // Live insertion: re-assert a controlled select's value, but never
     // re-apply an uncontrolled default — the user owns the live selection
     // (defaults are mount-time only, matching React).
     if (isElementNode(child) && optionLike(child)) updateParentSelect(child);
-    attachSubtree(child);
+    if (isNew) attachNewTree(child);
+    else attachSubtree(child);
   },
   removeChild: removeDomChild,
   commitTextUpdate: setTextNodeValue,

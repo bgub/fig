@@ -25,6 +25,7 @@ import {
   escapeRawText,
   invalidChildError,
   isActivity,
+  isAssetHost,
   isAssets,
   isClientReference,
   isContext,
@@ -1294,19 +1295,7 @@ function renderHostAsset(
   props: Props,
   frame: RenderFrame,
 ): boolean {
-  // Deliberately gate before assetResourceFromHostProps, which allocates a
-  // prop accessor. These names mirror the core classifier; other tags dominate.
-  if (normalizedType.length < 4 || normalizedType.length > 6) return false;
-  switch (normalizedType) {
-    case "link":
-    case "meta":
-    case "script":
-    case "title":
-      break;
-    default:
-      return false;
-  }
-
+  if (!isAssetHost(normalizedType)) return false;
   const resource = assetResourceFromHostProps(normalizedType, props);
   if (resource === null) return false;
 

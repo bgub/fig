@@ -2,40 +2,34 @@ export const htmlNamespace = "http://www.w3.org/1999/xhtml";
 export const mathNamespace = "http://www.w3.org/1998/Math/MathML";
 export const svgNamespace = "http://www.w3.org/2000/svg";
 
-export function visitElementSubtree(
-  node: Node,
-  visitor: (element: Element) => void,
-  subtrees?: WeakSet<Node>,
-): void {
-  if (!isElementNode(node)) return;
+// New elements that have events or binds, or contain some, with their children
+// that do. Most have neither, so inserting a new tree doesn't look for them in
+// the DOM.
+const newBehavior = new WeakMap<Node, Element[]>();
 
-  // Visitors run user bind callbacks and abort listeners synchronously.
-  // Snapshot the entire original element set before the first callback so a
-  // callback cannot hide a later descendant by mutating its parent first.
-  const elements: Element[] = [];
-  collectElementSubtree(node, elements, subtrees);
-  for (const element of elements) {
-    visitor(element);
-  }
+export function markBehavior(element: Element): void {
+  if (!newBehavior.has(element)) newBehavior.set(element, []);
 }
 
-function collectElementSubtree(
-  node: Element,
-  elements: Element[],
-  subtrees?: WeakSet<Node>,
-): void {
-  if (subtrees?.has(node) === false) return;
-  elements.push(node);
-
-  for (let child = node.firstChild; child !== null; child = child.nextSibling) {
-    if (isElementNode(child)) collectElementSubtree(child, elements, subtrees);
-  }
+export function appendBehavior(parent: Element, child: Node): void {
+  if (!newBehavior.has(child)) return;
+  markBehavior(parent);
+  newBehavior.get(parent)!.push(child as Element);
 }
 
-// New elements that have events or binds, or contain some. Most have neither, so
-// attaching a new tree only has to look at these. An element that is already in
-// the document attaches its own when it gets them.
-export const withBehavior = new WeakSet<Node>();
+// Collects them, and tells whether they are all where Fig put them.
+export function takeBehavior(node: Node, elements: Element[]): boolean {
+  const children = newBehavior.get(node);
+  if (children === undefined) return true;
+  newBehavior.delete(node);
+  elements.push(node as Element);
+  let inPlace = true;
+  for (const child of children) {
+    if (!takeBehavior(child, elements) || child.parentNode !== node)
+      inPlace = false;
+  }
+  return inPlace;
+}
 
 export function isElementNode(node: unknown): node is Element {
   return node != null && (node as { nodeType?: unknown }).nodeType === 1;

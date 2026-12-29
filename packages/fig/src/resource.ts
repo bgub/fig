@@ -308,6 +308,19 @@ export function assetResourceDestination(
     : "stream";
 }
 
+/** Whether elements with this tag can declare an asset. Most elements can't. */
+export function isAssetHost(type: string): boolean {
+  switch (type.toLowerCase()) {
+    case "link":
+    case "meta":
+    case "script":
+    case "title":
+      return true;
+    default:
+      return false;
+  }
+}
+
 /** Asset resource from host props. */
 export function assetResourceFromHostProps(
   type: string,

@@ -23,7 +23,12 @@ import {
   hydratedStyleNames,
   updateStyle,
 } from "./styles.ts";
-import { elementName, isEmptyPropValue, isHtmlElement } from "./tree.ts";
+import {
+  elementName,
+  isEmptyPropValue,
+  isHtmlElement,
+  markBehavior,
+} from "./tree.ts";
 
 declare const __FIG_DEV__: boolean | undefined;
 
@@ -73,16 +78,7 @@ export function updateElement(
   for (const name in previousProps) {
     if (input && isOrderedInputProp(name, regroup)) continue;
     if (!Object.hasOwn(previousProps, name)) continue;
-    applyProp(
-      element,
-      type,
-      html,
-      name,
-      previousProps[name],
-      nextProps[name],
-      nextProps,
-      options,
-    );
+    applyProp(element, type, html, name, previousProps, nextProps, options);
   }
 
   for (const name in nextProps) {
@@ -90,16 +86,7 @@ export function updateElement(
     if (!Object.hasOwn(nextProps, name) || Object.hasOwn(previousProps, name)) {
       continue;
     }
-    applyProp(
-      element,
-      type,
-      html,
-      name,
-      undefined,
-      nextProps[name],
-      nextProps,
-      options,
-    );
+    applyProp(element, type, html, name, previousProps, nextProps, options);
   }
 
   if (input) {
@@ -108,16 +95,7 @@ export function updateElement(
         Object.hasOwn(nextProps, name) ||
         Object.hasOwn(previousProps, name)
       ) {
-        applyProp(
-          element,
-          type,
-          html,
-          name,
-          previousProps[name],
-          nextProps[name],
-          nextProps,
-          options,
-        );
+        applyProp(element, type, html, name, previousProps, nextProps, options);
       }
     }
   }
@@ -147,6 +125,9 @@ export function updateElement(
   // after all props are applied, regardless of their authored/mixin order.
   if (previousProps.bind !== nextProps.bind)
     updateBind(element, nextProps.bind, options.assetOwner);
+
+  if (options.initial && (formControl || nextProps.mix || nextProps.bind))
+    markBehavior(element);
 }
 
 function applyProp(
@@ -154,12 +135,13 @@ function applyProp(
   type: string,
   html: boolean,
   name: string,
-  previous: unknown,
-  next: unknown,
+  previousProps: Props,
   nextProps: Props,
   options: HostUpdateOptions & { assetOwner?: AssetResourceOwner },
 ): void {
   if (name === "mix" || name === "bind") return;
+  const previous = ownProp(previousProps, name);
+  const next = ownProp(nextProps, name);
 
   if (name === "unsafeHTML") {
     if (options.hydrating === true) unsafeHTMLValue(next);
@@ -204,6 +186,10 @@ function applyProp(
       next,
       options.hydrating,
     );
+}
+
+function ownProp(props: Props, name: string): unknown {
+  return Object.hasOwn(props, name) ? props[name] : undefined;
 }
 
 // Dev-only, deduped by key: silently dropping a prop the author clearly

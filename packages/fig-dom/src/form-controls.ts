@@ -25,6 +25,8 @@ const controlledInputs = new WeakMap<Element, Props>();
 
 const restoreInput: RestoreDescriptor = {
   slot: "fig:restore",
+  capture: false,
+  passive: false,
   type: "input",
   restore(control) {
     const props = controlledInputs.get(control);
@@ -44,6 +46,8 @@ const restoreInput: RestoreDescriptor = {
 // for all three can read the browser's checked state.
 const restoreChecked: RestoreDescriptor = {
   slot: "fig:restore",
+  capture: false,
+  passive: false,
   type: "change",
   restore(element) {
     const input = element as HTMLInputElement;
@@ -65,6 +69,8 @@ const restoreChecked: RestoreDescriptor = {
 
 const restoreSelect: RestoreDescriptor = {
   slot: "fig:restore",
+  capture: false,
+  passive: false,
   type: "change",
   restore(select) {
     const state = selectStates.get(select);
