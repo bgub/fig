@@ -16,7 +16,7 @@ import {
   releaseDocumentResource,
   updateHoistedResource,
 } from "./asset-resources.ts";
-import { attachSubtree, detachSubtree } from "./attachment.ts";
+import { attachNewTree, attachSubtree, detachSubtree } from "./attachment.ts";
 import { deferBindCallbacks, resumeBind, suspendBind } from "./bind.ts";
 import {
   type Container,
@@ -34,7 +34,7 @@ import { insertDomNode } from "./placement.ts";
 import { updateElement } from "./props.ts";
 import { configureDomRefreshScheduler } from "./refresh-internal.ts";
 import {
-  appendUnattached,
+  appendBehavior,
   elementName,
   htmlNamespace,
   isElementNode,
@@ -86,7 +86,7 @@ export const hostConfig: HostConfig<Container, Element, TextLike> = {
     isElementNode(container) ? elementName(container) : null,
   appendInitialChild: (parent, child) => {
     parent.appendChild(child);
-    appendUnattached(parent, child);
+    appendBehavior(parent, child);
     // Render-phase assembly: the select is not live yet, so applying its
     // default to options that assemble after it is always safe. Only
     // option-bearing children can change a selection.
@@ -127,14 +127,15 @@ export const hostConfig: HostConfig<Container, Element, TextLike> = {
     // Hydration-mismatch recovery may detach queued event targets; drain them.
     scheduleHydrationReplay();
   },
-  insertBefore: (parent, child, before, portal) => {
+  insertBefore: (parent, child, before, portal, isNew) => {
     if (portal) registerPortalChild(parent, child, portal);
     insertDomNode(parent, child, before);
     // Live insertion: re-assert a controlled select's value, but never
     // re-apply an uncontrolled default — the user owns the live selection
     // (defaults are mount-time only, matching React).
     if (isElementNode(child) && optionLike(child)) updateParentSelect(child);
-    attachSubtree(child);
+    if (isNew) attachNewTree(child);
+    else attachSubtree(child);
   },
   removeChild: removeDomChild,
   commitTextUpdate: setTextNodeValue,

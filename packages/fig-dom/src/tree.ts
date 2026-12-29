@@ -3,34 +3,34 @@ export const mathNamespace = "http://www.w3.org/1998/Math/MathML";
 export const svgNamespace = "http://www.w3.org/2000/svg";
 
 // New elements that have events or binds, or contain some, with their children
-// that do. Most have neither, so attaching a new tree doesn't look for them in
-// the DOM. An element that is already there attaches its own when it gets them.
-const unattached = new WeakMap<Node, Element[]>();
+// that do. Most have neither, so inserting a new tree doesn't look for them in
+// the DOM.
+const newBehavior = new WeakMap<Node, Element[]>();
 
-export function markUnattached(element: Element, child?: Element): void {
+export function markBehavior(element: Element, child?: Element): void {
+  // One that is in the DOM attaches its own.
   if (element.parentNode !== null) return;
-  let children = unattached.get(element);
-  if (children === undefined) unattached.set(element, (children = []));
+  let children = newBehavior.get(element);
+  if (children === undefined) newBehavior.set(element, (children = []));
   if (child !== undefined) children.push(child);
 }
 
-export function appendUnattached(parent: Element, child: Node): void {
-  if (unattached.has(child)) markUnattached(parent, child as Element);
+export function appendBehavior(parent: Element, child: Node): void {
+  if (newBehavior.has(child)) markBehavior(parent, child as Element);
 }
 
-// A custom element may take out children as it connects. They stay marked until
-// they are inserted again.
-export function takeUnattached(
-  node: Node,
-  elements: Element[] = [],
-): Element[] {
-  const children = unattached.get(node);
-  if (children !== undefined && node.parentNode !== null) {
-    unattached.delete(node);
-    elements.push(node as Element);
-    for (const child of children) takeUnattached(child, elements);
+// Collects them, and tells whether they are all where Fig put them.
+export function takeBehavior(node: Node, elements: Element[]): boolean {
+  const children = newBehavior.get(node);
+  if (children === undefined) return true;
+  newBehavior.delete(node);
+  elements.push(node as Element);
+  let inPlace = true;
+  for (const child of children) {
+    if (!takeBehavior(child, elements) || child.parentNode !== node)
+      inPlace = false;
   }
-  return elements;
+  return inPlace;
 }
 
 export function isElementNode(node: unknown): node is Element {

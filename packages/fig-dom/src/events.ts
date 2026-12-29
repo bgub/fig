@@ -13,7 +13,7 @@ import {
   withCurrentTarget,
   withPropagationState,
 } from "./event-propagation.ts";
-import { isElementNode, markUnattached, parentOf } from "./tree.ts";
+import { isElementNode, markBehavior, parentOf } from "./tree.ts";
 
 /** Describes container. */
 export type Container = Document | DocumentFragment | Element;
@@ -188,7 +188,7 @@ export function updateEvents(
   for (const slot of previous ?? [])
     if (!next.includes(slot)) removeEventSlot(element, slot);
   eventSlots.set(element, next);
-  markUnattached(element);
+  markBehavior(element);
 }
 
 function sameListener(a: ListenerKind, b: ListenerKind): boolean {

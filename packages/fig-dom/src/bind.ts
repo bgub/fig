@@ -4,7 +4,7 @@ import type {
 } from "@bgub/fig-reconciler";
 import type { MixinContext } from "@bgub/fig";
 import { mixinSlot } from "@bgub/fig/internal";
-import { isEmptyPropValue, markUnattached } from "./tree.ts";
+import { isEmptyPropValue, markBehavior } from "./tree.ts";
 
 declare const __FIG_DEV__: boolean | undefined;
 
@@ -178,7 +178,7 @@ export function updateBind(
   // Publish every retained lifetime before user code can throw and trigger
   // teardown, including siblings whose update has not run yet.
   bindSlots.set(element, next);
-  markUnattached(element);
+  markBehavior(element);
   for (const [key, slot] of next) {
     scheduleBindSlot(element, key, slot, slot.owner !== undefined);
   }

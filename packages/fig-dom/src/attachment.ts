@@ -1,6 +1,6 @@
 import { attachElementBind, detachElementBind } from "./bind.ts";
 import { attachElementEvents, detachElementEvents } from "./events.ts";
-import { isElementNode, takeUnattached } from "./tree.ts";
+import { isElementNode, takeBehavior } from "./tree.ts";
 
 // Bind bookkeeping and event state attach and detach together when DOM moves in
 // or out of the live tree; a single pass keeps that pairing unforgettable
@@ -11,7 +11,19 @@ import { isElementNode, takeUnattached } from "./tree.ts";
 // could otherwise hide a later descendant by changing the DOM.
 
 export function attachSubtree(node: Node): void {
-  for (const element of takeUnattached(node)) {
+  attach(elementsIn(node));
+}
+
+// For the first insertion of a new tree. A custom element may already have moved
+// children as it connected. Then only the DOM tells which ones are still here;
+// the others attach once Fig moves them back.
+export function attachNewTree(node: Node): void {
+  const elements: Element[] = [];
+  attach(takeBehavior(node, elements) ? elements : elementsIn(node));
+}
+
+function attach(elements: Element[]): void {
+  for (const element of elements) {
     attachElementBind(element);
     attachElementEvents(element);
   }

@@ -933,4 +933,83 @@ describe("@bgub/fig-dom events", () => {
       expect(calls).toEqual(["a"]);
     },
   );
+
+  // A custom element may move its children around, before or after Fig updates
+  // them. Fig moves them back with the next reorder.
+  describe("in a child that a custom element took out", () => {
+    const setup = (onConnect: (tabs: FakeElement) => void) => {
+      const calls: string[] = [];
+      const signals: AbortSignal[] = [];
+      const container = new FakeElement("root");
+      const root = createRoot(container as unknown as Element);
+      const insert = container.insertBefore.bind(container);
+      container.insertBefore = (node, before) => {
+        const result = insert(node, before);
+        onConnect(node as unknown as FakeElement);
+        return result;
+      };
+      const button = (type: string) =>
+        createElement("button", {
+          mix: on(type, () => calls.push(type)),
+          bind: (_element: Element, signal: AbortSignal) => {
+            signals.push(signal);
+          },
+        });
+      const render = (first: boolean, child: FigNode) => {
+        const a = createElement("p", { key: "a" }, child);
+        const b = createElement("p", { key: "b" });
+        flushSync(() =>
+          root.render(createElement("x-tabs", null, first ? [a, b] : [b, a])),
+        );
+        return container.childNodes[0] as FakeElement;
+      };
+      const send = (tabs: FakeElement, type: string) => {
+        calls.length = 0;
+        const p = tabs.childNodes[1] as FakeElement;
+        (p.childNodes[0] as FakeElement).dispatch(type);
+        return calls;
+      };
+      return { button, render, root, send, signals };
+    };
+    const takeOut = (tabs: FakeElement) => {
+      const child = tabs.childNodes[0] as FakeElement;
+      tabs.removeChild(child);
+      return child;
+    };
+
+    it("waits until a child in another element is back", () => {
+      const stash = new FakeElement("div");
+      const { button, render, root, send, signals } = setup((tabs) =>
+        stash.appendChild(takeOut(tabs)),
+      );
+      render(true, button("click"));
+      expect(signals).toEqual([]);
+
+      const tabs = render(false, button("click"));
+      expect(send(tabs, "click")).toEqual(["click"]);
+      flushSync(() => root.unmount());
+      expect(signals.every((signal) => signal.aborted)).toBe(true);
+    });
+
+    it("attaches what the child got in the meantime", () => {
+      const { button, render, send } = setup(takeOut);
+      render(true, null);
+      render(true, button("click"));
+      expect(send(render(false, button("click")), "click")).toEqual(["click"]);
+    });
+
+    it("attaches events that change as it moves back", () => {
+      const { button, render, send } = setup(() => {});
+      takeOut(render(true, button("click")));
+      const tabs = render(false, button("keydown"));
+      expect(send(tabs, "keydown")).toEqual(["keydown"]);
+      expect(send(tabs, "click")).toEqual([]);
+    });
+
+    it("attaches the first events that it gets as it moves back", () => {
+      const { button, render, send } = setup(takeOut);
+      render(true, createElement("button", null));
+      expect(send(render(false, button("click")), "click")).toEqual(["click"]);
+    });
+  });
 });

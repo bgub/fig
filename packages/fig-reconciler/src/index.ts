@@ -418,6 +418,8 @@ export interface HostConfig<Container, Instance, TextInstance> {
     before: HostNode<Instance, TextInstance> | null,
     // Direct portal children may share a physical target across logical branches.
     portal?: { root: Container; logicalParent: Parent<Container, Instance> },
+    // The child is a tree that appendInitialChild built, on its first insertion.
+    isNew?: boolean,
   ): void;
   removeChild(
     parent: Parent<Container, Instance>,
@@ -5295,6 +5297,7 @@ export function createRenderer<Container, Instance, TextInstance>(
               logicalParent: hostParent(parent, true),
             }
           : undefined,
+        node.committedProps === null && isPreassembledHostSubtree(node),
       );
       markHostCommitted(node);
       if (isPreassembledHostSubtree(node)) {
