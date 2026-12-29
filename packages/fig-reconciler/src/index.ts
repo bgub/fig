@@ -31,6 +31,7 @@ import {
   type ViewTransitionProps,
 } from "@bgub/fig";
 import {
+  abort,
   attachThenableRetry,
   type ChildSlot,
   collectChildren,
@@ -3760,8 +3761,8 @@ export function createRenderer<Container, Instance, TextInstance>(
       instance.controller = controller;
       if (previous !== null) schedulePendingDelta(queue, -1, DefaultLane);
       schedulePendingDelta(queue, 1, SyncLane);
-      previous?.abort();
-    } else controller.abort();
+      if (previous !== null) abort(previous);
+    } else abort(controller);
 
     const settle = (
       value: unknown,
@@ -3903,8 +3904,8 @@ export function createRenderer<Container, Instance, TextInstance>(
         // this invocation first, so a nested invocation can retire it rather
         // than being overwritten when the outer abort returns.
         instance.controller = controller;
-        previous?.abort();
-        if (!instance.live) controller.abort();
+        if (previous !== null) abort(previous);
+        if (!instance.live) abort(controller);
         return handler(...args, controller.signal);
       },
     };
@@ -7699,7 +7700,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       }
     } catch (error) {
       if (instance.controller === controller) instance.controller = null;
-      controller.abort();
+      abort(controller);
       handleEffectError(root, effect, error);
     }
   }
@@ -7893,7 +7894,7 @@ function retireRun(instance: RunInstance): boolean {
     instance.scope.cancelled = true;
     instance.scope = null;
   }
-  controller.abort();
+  abort(controller);
   return true;
 }
 

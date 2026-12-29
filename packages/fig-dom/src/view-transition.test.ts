@@ -205,6 +205,7 @@ describe("ViewTransition", () => {
       await Promise.resolve();
       await Promise.resolve();
       expect(signals[0].aborted).toBe(true);
+      expect(signals[0].reason).toHaveProperty("name", "AbortError");
       expect(canceledAnimations).toContain("::view-transition-new(card)");
       expect(() => pseudos.new?.animate({ opacity: [0, 1] }, 120)).toThrow(
         "no longer active",

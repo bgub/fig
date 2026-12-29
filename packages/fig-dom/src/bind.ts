@@ -3,7 +3,7 @@ import type {
   HostCommitActivation,
 } from "@bgub/fig-reconciler";
 import type { MixinContext } from "@bgub/fig";
-import { mixinSlot } from "@bgub/fig/internal";
+import { abort, mixinSlot } from "@bgub/fig/internal";
 import { isEmptyPropValue } from "./tree.ts";
 
 declare const __FIG_DEV__: boolean | undefined;
@@ -261,7 +261,7 @@ function runBindSlot(
 function removeBindSlot(slot: BindSlot): void {
   const controller = slot.controller;
   slot.controller = null;
-  controller?.abort();
+  if (controller !== null) abort(controller);
 }
 
 function isHostBinding(value: unknown): value is HostBindingDescriptor {

@@ -23,6 +23,8 @@ A callback that outlives its call site receives a signal. The signal aborts when
 
 The signal is always the lifetime indicator. Fig callbacks never return cleanup functions.
 
+The `reason` of these signals is an `AbortError`, as when `abort()` is called without one. All of them share the same error object, because recording a stack trace for each abort is slow, so its stack says nothing about the abort. Data resource loaders receive specific reasons instead; see [Data](./data.md).
+
 For transitions and actions, an aborted signal means the callback no longer owns work. Successful return or fulfillment aborts it too; `signal.aborted` does not distinguish success, failure, and cancellation. Abort listeners are lifetime cleanup and run on normal completion as well as cancellation. Check the signal inside a still-running callback to avoid publishing cancelled work; use the callback's result or error to determine its outcome. Aborting on successful settlement does not discard the action's returned value.
 
 ## State
