@@ -11,6 +11,7 @@ import {
   libraryEntries,
   developmentLibraryPaths,
 } from "./scripts/lib/library-entries.ts";
+import { shortenProperties } from "./scripts/lib/shorten-properties.ts";
 
 const workspaceRoot = workspacePath(".");
 const packagePath =
@@ -71,6 +72,11 @@ function packConfigFor(path: string): PackConfig | undefined {
       ...config,
       define: isDevSourcePack ? figDevDefine : figProductionDefine,
       onSuccess: stripDeclarationMapComments,
+      ...(path === "packages/fig-reconciler" &&
+        !isDevSourcePack && {
+          inputOptions: { experimental: { nativeMagicString: true } },
+          plugins: [shortenProperties()],
+        }),
     };
     return developmentLibraries.has(path)
       ? [
