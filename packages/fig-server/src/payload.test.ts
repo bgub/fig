@@ -30,7 +30,7 @@ import {
   encodePayloadDataEntries,
   encodePayloadValue,
   jsonPayloadCodec,
-  markClientOnlyHostBehavior,
+  markClientOnlyHostProps,
   type PayloadRow,
   readThenable,
   setCurrentDispatcher,
@@ -354,7 +354,7 @@ describe("payload rendering", () => {
 
   it("rejects client-only host behavior instead of dropping it", async () => {
     const interactive = createMixin((context) => {
-      markClientOnlyHostBehavior(context, "test()");
+      markClientOnlyHostProps(context.props, "test()");
       return { role: "button" };
     });
 

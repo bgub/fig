@@ -1,9 +1,5 @@
-import {
-  createMixin,
-  type MixinContext,
-  type MixinDescriptor,
-} from "@bgub/fig";
-import { markClientOnlyHostBehavior, mixinSlot } from "@bgub/fig/internal";
+import type { MixinDescriptor } from "@bgub/fig";
+import { eventMixin, hostEvents } from "@bgub/fig/internal";
 
 /** Describes event options. */
 export type EventOptions = Pick<AddEventListenerOptions, "capture" | "passive">;
@@ -36,51 +32,6 @@ export interface RestoreDescriptor extends ListenerKind {
   readonly restore: (element: Element) => void;
 }
 
-const NativeEventDescriptorsSymbol = Symbol.for("fig.native-event-descriptors");
-
-let eventMixin:
-  | ((
-      type: string,
-      callback: EventCallback,
-      options?: EventOptions,
-    ) => MixinDescriptor)
-  | null = null;
-
-function getEventMixin() {
-  return (eventMixin ??= createMixin(
-    (
-      context: MixinContext,
-      type: string,
-      callback: EventCallback,
-      options?: EventOptions,
-    ) => {
-      markClientOnlyHostBehavior(context, "on()");
-      const props = context.props as EventDescriptorProps;
-      let descriptors = props[NativeEventDescriptorsSymbol];
-      if (descriptors === undefined) {
-        descriptors = [];
-        // Non-enumerable: a spread copy of resolved host props must not share
-        // this array — the copied `mix` re-resolves into a fresh one.
-        Object.defineProperty(props, NativeEventDescriptorsSymbol, {
-          configurable: true,
-          value: descriptors,
-        });
-      }
-      descriptors.push({
-        callback,
-        capture: options?.capture === true,
-        passive: options?.passive === true,
-        slot: mixinSlot(context),
-        type,
-      });
-    },
-  ));
-}
-
-interface EventDescriptorProps {
-  [NativeEventDescriptorsSymbol]?: NativeEventDescriptor[];
-}
-
 /**
  * Declares one native listener for an element's `mix` prop. Bubbling
  * events follow the logical Fig tree through portals; non-bubbling events,
@@ -103,16 +54,18 @@ export function on(
   callback: EventCallback,
   options?: EventOptions,
 ): MixinDescriptor {
-  return getEventMixin()(type, callback, options);
+  const event: NativeEventDescriptor = {
+    slot: "0",
+    type,
+    callback,
+    capture: options?.capture === true,
+    passive: options?.passive === true,
+  };
+  return eventMixin(event);
 }
-
-const emptyEventDescriptors: readonly never[] = [];
 
 export function eventDescriptorsFromProps(
   props: object,
 ): readonly NativeEventDescriptor[] {
-  return (
-    (props as EventDescriptorProps)[NativeEventDescriptorsSymbol] ??
-    emptyEventDescriptors
-  );
+  return hostEvents(props) as readonly NativeEventDescriptor[];
 }

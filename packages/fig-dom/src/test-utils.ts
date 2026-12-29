@@ -152,6 +152,17 @@ export class FakeElement {
     return nextSiblingOf(this);
   }
 
+  get firstElementChild(): FakeElement | null {
+    return this.childNodes.find((node) => node instanceof FakeElement) ?? null;
+  }
+
+  get nextElementSibling(): FakeElement | null {
+    let node = this.nextSibling;
+    while (node !== null && !(node instanceof FakeElement))
+      node = node.nextSibling;
+    return node;
+  }
+
   get previousSibling(): FakeElement | FakeText | FakeComment | null {
     return previousSiblingOf(this);
   }

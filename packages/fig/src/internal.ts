@@ -100,7 +100,9 @@ export {
 export {
   clientOnlyHostBehavior,
   FigMixinSymbol,
-  markClientOnlyHostBehavior,
+  eventMixin,
+  type HostEvent,
+  hostEvents,
   markClientOnlyHostProps,
   mixinSlot,
   resolveHostMix,
@@ -156,6 +158,7 @@ export {
   assetResourceKey,
   type ClientReferenceAssets,
   clientReferenceAssets,
+  lowerCaseName,
   isAssetHost,
   isFigAssetResource,
   preventAssetResourceHoist,

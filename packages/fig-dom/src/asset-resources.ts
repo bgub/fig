@@ -21,7 +21,7 @@ import {
   releaseMetadataClaimEntry,
   setMetadataClaim,
 } from "./metadata-claims.ts";
-import { updateElement } from "./props.ts";
+import { setInitialProps, updateElement } from "./props.ts";
 import { elementName, isElementNode, isEmptyPropValue } from "./tree.ts";
 
 declare const __FIG_DEV__: boolean | undefined;
@@ -135,7 +135,10 @@ function acquireHoistedPersistent(
   // An existing delivery asset keeps its first live definition, including
   // assets inserted by a payload or another owner while this render suspended.
   if (existing === null) {
-    updateElement(resolved, {}, props, { initial: true, assetOwner: owner });
+    setInitialProps(resolved, resolved.localName, props, {
+      initial: true,
+      assetOwner: owner,
+    });
   } else {
     // Adoption still commits client behavior. Keep the live asset attributes,
     // and leave existing behavior alone when this owner declares none.

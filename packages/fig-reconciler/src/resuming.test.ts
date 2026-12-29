@@ -3248,7 +3248,7 @@ describe("paused-render resuming", () => {
         },
         finalizeInitialInstance(instance, props) {
           time += Number(props.finishTime ?? 0);
-          host.finalizeInitialInstance?.(instance, props);
+          host.finalizeInitialInstance?.(instance, props, instance.type);
         },
       });
       const container = new TestElement("root");

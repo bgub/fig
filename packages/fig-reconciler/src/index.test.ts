@@ -2624,7 +2624,7 @@ describe("reconciler", () => {
       ...host,
       commitUpdate: (instance, previousProps, nextProps) => {
         genericUpdates += 1;
-        host.commitUpdate(instance, previousProps, nextProps);
+        host.commitUpdate(instance, previousProps, nextProps, instance.type);
       },
       setTextContent: (instance, text) => {
         textContentUpdates += 1;
@@ -2736,53 +2736,67 @@ describe("reconciler", () => {
     expect(liveInserts).toBe(1);
   });
 
-  it.each([true, false])(
-    "tells the host which insertions are new trees (finalizes: %s)",
-    (finalizes) => {
-      const inserted: string[] = [];
-      const { createRoot, flushSync } = createRenderer({
-        ...host,
-        finalizeInitialInstance: finalizes ? () => undefined : undefined,
-        insertBefore: (parent, child, before, _portal, isNew) => {
-          inserted.push(`${(child as TestElement).type} ${isNew}`);
-          parent.insertBefore(child, before);
-        },
-      });
-      const root = createRoot(new TestElement("root"));
-      const target = new TestElement("target");
-      const render = (...keys: string[]) => {
-        inserted.length = 0;
-        const content = createElement(
-          "section",
-          null,
-          createElement("b", null),
-        );
-        const children = keys.map((key) => createElement(key, { key }));
-        flushSync(() =>
-          root.render([
+  it("tells the host which insertions are new trees, and what to attach", () => {
+    const calls: string[] = [];
+    const { createRoot, flushSync } = createRenderer({
+      ...host,
+      finalizeInitialInstance: (_instance, props) => props.attach === true,
+      insertBefore: (parent, child, before, _portal, isNew) => {
+        calls.push(`${(child as TestElement).type} ${isNew}`);
+        parent.insertBefore(child, before);
+      },
+      attachNewTree: (tree, instances) => {
+        const types = instances.map((instance) => instance.type);
+        calls.push(`${tree.type}: ${types.join()}`);
+      },
+    });
+    const root = createRoot(new TestElement("root"));
+    const target = new TestElement("target");
+    const render = (...keys: string[]) => {
+      calls.length = 0;
+      const content = createElement(
+        "section",
+        null,
+        createElement("b", { attach: true }),
+        createElement("s", null),
+      );
+      const children = keys.map((key) =>
+        createElement(key, { key, attach: true }),
+      );
+      flushSync(() =>
+        root.render([
+          createElement(
+            "main",
+            { attach: true, key: "main" },
             createElement(
-              "main",
-              { key: "main" },
-              createElement("p", null, createPortalNode(content, target)),
+              "p",
+              { attach: true },
+              createPortalNode(content, target),
             ),
-            ...children,
-          ]),
-        );
-        return inserted;
-      };
+          ),
+          createElement("div", { key: "plain" }, createElement("span", null)),
+          ...children,
+        ]),
+      );
+      return calls;
+    };
 
-      expect(render("i", "u")).toEqual([
-        "main true",
-        "section true",
-        "i true",
-        "u true",
-      ]);
-      expect(render("u", "i")).toEqual(["i false"]);
-      expect((target.childNodes[0] as TestElement).type).toBe("section");
-      flushSync(() => root.unmount());
-      expect(target.childNodes).toEqual([]);
-    },
-  );
+    expect(render("i", "u")).toEqual([
+      "main true",
+      "main: main,p",
+      "section true",
+      "section: b",
+      "div true",
+      "i true",
+      "i: i",
+      "u true",
+      "u: u",
+    ]);
+    expect(render("u", "i")).toEqual(["i false"]);
+    expect((target.childNodes[0] as TestElement).type).toBe("section");
+    flushSync(() => root.unmount());
+    expect(target.childNodes).toEqual([]);
+  });
 
   it("keeps explicit zero keys separate from positional children", () => {
     const { createRoot, flushSync } = createRenderer(host);
@@ -5093,7 +5107,7 @@ describe("reconciler", () => {
     const orderedHost: HostConfig<TestElement, TestElement, TestText> = {
       ...host,
       commitUpdate(instance, previousProps, nextProps) {
-        host.commitUpdate(instance, previousProps, nextProps);
+        host.commitUpdate(instance, previousProps, nextProps, instance.type);
         if (nextProps.id !== undefined) {
           log.push(`${String(nextProps.id)}:${String(nextProps.title)}`);
         }

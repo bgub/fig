@@ -308,9 +308,26 @@ export function assetResourceDestination(
     : "stream";
 }
 
+const lowerCaseNames = /* @__PURE__ */ new Map<string, string>();
+
+/**
+ * An element or attribute name in lower case. toLowerCase makes a new string
+ * each time, and browsers handle a string that they have seen before faster.
+ */
+export function lowerCaseName(name: string): string {
+  let lower = lowerCaseNames.get(name);
+  if (lower === undefined) {
+    lower = name.toLowerCase();
+    if (lower === name) lower = name;
+    // Names can come from user content on a server.
+    if (lowerCaseNames.size < 512) lowerCaseNames.set(name, lower);
+  }
+  return lower;
+}
+
 /** Whether elements with this tag can declare an asset. Most elements can't. */
 export function isAssetHost(type: string): boolean {
-  switch (type.toLowerCase()) {
+  switch (lowerCaseName(type)) {
     case "link":
     case "meta":
     case "script":

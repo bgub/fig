@@ -20,6 +20,8 @@ interface SelectState {
 }
 
 const selectStates = new WeakMap<Element, SelectState>();
+// Most pages have none, so inserting elements doesn't look for their options.
+let usesSelectState = false;
 
 const controlledInputs = new WeakMap<Element, Props>();
 
@@ -195,10 +197,19 @@ export function updateSelect(
       : String(value),
   };
   selectStates.set(element, state);
+  usesSelectState = true;
 
   if (!hydratingDefault && (controlled || options.initial === true)) {
     applySelectValue(element, state.selectedValues);
   }
+}
+
+/** Only options and their groups can change a selection. */
+export function updateInsertedOption(node: Node, applyDefault = false): void {
+  if (!usesSelectState || !isElementNode(node)) return;
+  const name = elementName(node);
+  if (name === "option" || name === "optgroup")
+    updateParentSelect(node, applyDefault);
 }
 
 export function updateParentSelect(
@@ -218,12 +229,16 @@ export function updateParentSelect(
   applySelectValue(element, state.selectedValues);
 }
 
+export function isFormControl(type: string): boolean {
+  return type === "input" || type === "textarea" || type === "select";
+}
+
 export function shouldRestoreControlledFormState(
   type: string,
   props: Props,
 ): boolean {
   return (
-    (type === "input" || type === "textarea" || type === "select") &&
+    isFormControl(type) &&
     (props.value !== undefined || props.checked !== undefined)
   );
 }

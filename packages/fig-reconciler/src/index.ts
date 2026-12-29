@@ -104,6 +104,7 @@ import {
   AssetFlag,
   AdoptedFlag,
   AssembledFlag,
+  AttachFlag,
   BeforeLayoutEffectFlag,
   BeforePaintEffectFlag,
   childSubtreeFlags,
@@ -321,7 +322,12 @@ export interface HostConfig<Container, Instance, TextInstance> {
     parent: Instance,
     child: HostNode<Instance, TextInstance>,
   ): void;
-  finalizeInitialInstance?(instance: Instance, props: Props): void;
+  /** Returns true for an instance that attachNewTree should get. */
+  finalizeInitialInstance?(
+    instance: Instance,
+    props: Props,
+    type: string,
+  ): boolean | void;
   setTextContent?(instance: Instance, text: string): void;
   getFirstHydratableChild?(
     parent: Parent<Container, Instance>,
@@ -419,9 +425,14 @@ export interface HostConfig<Container, Instance, TextInstance> {
     before: HostNode<Instance, TextInstance> | null,
     // Direct portal children may share a physical target across logical branches.
     portal?: { root: Container; logicalParent: Parent<Container, Instance> },
-    // The child is a tree that appendInitialChild built, on its first insertion.
+    // The first insertion of a new tree. attachNewTree follows when needed.
     isNew?: boolean,
   ): void;
+  /**
+   * Follows the first insertion of a tree that appendInitialChild built when at
+   * least one instance in it returned true from finalizeInitialInstance.
+   */
+  attachNewTree?(tree: Instance, instances: Instance[]): void;
   removeChild(
     parent: Parent<Container, Instance>,
     child: HostNode<Instance, TextInstance>,
@@ -430,6 +441,7 @@ export interface HostConfig<Container, Instance, TextInstance> {
     instance: Instance,
     previousProps: Props,
     nextProps: Props,
+    type: string,
   ): void;
   commitHydratedInstance?(instance: Instance, nextProps: Props): void;
   // The node, if it is an Activity template that names this owner or none. If the
@@ -4316,10 +4328,14 @@ export function createRenderer<Container, Instance, TextInstance>(
             (HydrationFlag | SingletonStaticFlag | HoistedStaticFlag)) ===
             0
         ) {
-          host.finalizeInitialInstance?.(
-            node.stateNode as Instance,
-            node.props,
-          );
+          if (
+            host.finalizeInitialInstance?.(
+              node.stateNode as Instance,
+              node.props,
+              node.type as string,
+            )
+          )
+            node.flags |= AttachFlag;
           const initialText =
             host.setTextContent !== undefined
               ? hostTextContent(node.props.children)
@@ -4606,7 +4622,8 @@ export function createRenderer<Container, Instance, TextInstance>(
     // hydration-adopted text needs no host update, so committedProps can still
     // hold text that is long gone.
     const previous = current.props;
-    if (previous === next && current.child === null) return false;
+    if (previous.children === next.children && current.child === null)
+      return false;
     if (hasUnsafeHTML(next)) return false;
     // Hydration-adopted single-text children keep their fiber shape: the
     // text fiber owns updates (commitTextUpdate). Setting textContent here
@@ -4626,16 +4643,14 @@ export function createRenderer<Container, Instance, TextInstance>(
     let previousCount = 0;
 
     for (const key in previous) {
-      if (key === "children" || !Object.hasOwn(previous, key)) continue;
+      if (key === "children") continue;
       previousCount += 1;
       if (previous[key] !== next[key] || !Object.hasOwn(next, key)) return true;
     }
 
     let nextCount = 0;
 
-    for (const key in next) {
-      if (key !== "children" && Object.hasOwn(next, key)) nextCount += 1;
-    }
+    for (const key in next) if (key !== "children") nextCount += 1;
 
     return previousCount !== nextCount;
   }
@@ -5286,12 +5301,14 @@ export function createRenderer<Container, Instance, TextInstance>(
         // First commit only: a move keeps the out-of-band instance in place.
         if (node.committedProps === null) acquireHoistedInstance(node);
         markHostCommitted(node);
-        markHostSubtreeCommitted(node, false);
+        markHostSubtreeCommitted(node, false, false, null);
         return;
       }
       // Before an update marks it as committed.
       const isNew =
-        node.committedProps === null && isPreassembledHostSubtree(node);
+        host.attachNewTree !== undefined &&
+        node.committedProps === null &&
+        isPreassembledHostSubtree(node);
       if (shouldCommitPlacementUpdate(node)) commitUpdate(node);
       const parent = hostParentFiber(node);
       host.insertBefore(
@@ -5319,10 +5336,19 @@ export function createRenderer<Container, Instance, TextInstance>(
               DeletionFlag |
               ExternalStoreFlag)) ===
             0;
-        markHostSubtreeCommitted(node, canClearFlags);
+        const attached = markHostSubtreeCommitted(
+          node,
+          canClearFlags,
+          isNew,
+          isNew && (node.flags & AttachFlag) !== 0
+            ? [node.stateNode as Instance]
+            : null,
+        );
         if (canClearFlags) {
           node.subtreeFlags &= StaticFlagsMask;
         }
+        if (attached !== null)
+          host.attachNewTree!(node.stateNode as Instance, attached);
       }
     } else {
       if (node.tag === PortalTag) {
@@ -5436,6 +5462,7 @@ export function createRenderer<Container, Instance, TextInstance>(
           node.stateNode as Instance,
           previousProps,
           node.props,
+          node.type as string,
         );
       }
 
@@ -5493,17 +5520,25 @@ export function createRenderer<Container, Instance, TextInstance>(
     node.committedProps = node.props;
   }
 
-  function markHostSubtreeCommitted(parent: F, clearFlags: boolean): void {
+  function markHostSubtreeCommitted(
+    parent: F,
+    clearFlags: boolean,
+    collectAttach: boolean,
+    attach: Instance[] | null,
+  ): Instance[] | null {
     walkFiberForest(parent.child, (child) => {
       // Not inserted yet: a portal's children have their own placement.
       if (child.tag === PortalTag) return false;
       if (child.committedProps === null && isHoistedFiber(child)) {
         acquireHoistedInstance(child);
       }
+      if (collectAttach && (child.flags & AttachFlag) !== 0)
+        (attach ??= []).push(child.stateNode as Instance);
       if (isHost(child)) markHostCommitted(child);
       if (clearFlags) clearTransientFlags(child);
       return true;
     });
+    return attach;
   }
 
   function acquireHoistedInstance(node: F): void {

@@ -56,12 +56,20 @@ export type MixinFactory<TArgs extends unknown[]> = (
 /** The Fig mixin symbol. */
 export const FigMixinSymbol = Symbol.for("fig.mixin");
 const FigMixinSlotSymbol = Symbol.for("fig.mixin-slot");
+const FigHostEventsSymbol = Symbol.for("fig.host-events");
 const FigClientOnlyHostBehaviorSymbol = Symbol.for(
   "fig.client-only-host-behavior",
 );
-type ClientOnlyHostProps = object & {
+type HiddenHostProps = object & {
+  mix?: unknown;
   [FigClientOnlyHostBehaviorSymbol]?: string;
+  [FigHostEventsSymbol]?: HostEvent[];
 };
+
+/** A native listener that a renderer attaches to a host. */
+export interface HostEvent {
+  readonly slot: string;
+}
 
 /** Creates a render-time host behavior for the `mix` prop. */
 export function createMixin<TArgs extends unknown[]>(
@@ -76,10 +84,58 @@ export function createMixin<TArgs extends unknown[]>(
   });
 }
 
+/** Creates a mixin that only adds an event. */
+export function eventMixin(event: HostEvent): MixinDescriptor {
+  return { $$typeof: FigMixinSymbol, args: [event], type: addEvent };
+}
+
+const addEvent = ((context: MixinRuntimeContext, event: HostEvent) => {
+  const props = context.props as HiddenHostProps;
+  if (props[FigHostEventsSymbol] === undefined)
+    hide(props, FigHostEventsSymbol, []);
+  pushEvent(props[FigHostEventsSymbol]!, event, mixinSlot(context));
+}) as MixinRuntimeType;
+
+function pushEvent(events: HostEvent[], event: HostEvent, slot: string): void {
+  events.push(slot === event.slot ? event : { ...event, slot });
+}
+
+// Most hosts with a mix only have events. Those stay in the mix until a
+// renderer needs them, since resolving them is slow.
+function hasOnlyEvents(mix: unknown): boolean {
+  return Array.isArray(mix)
+    ? mix.every(hasOnlyEvents)
+    : emptyMixinValue(mix) || (isMixinDescriptor(mix) && mix.type === addEvent);
+}
+
+function collectEvents(events: HostEvent[], mix: unknown, slot: string): void {
+  if (Array.isArray(mix)) {
+    for (let index = 0; index < mix.length; index += 1)
+      collectEvents(events, mix[index], `${slot}.${index}`);
+  } else if (isMixinDescriptor(mix) && mix.type === addEvent) {
+    pushEvent(events, mix.args[0] as HostEvent, slot);
+  }
+}
+
+const noHostEvents: readonly HostEvent[] = [];
+
+/** Reads the events of resolved host props. */
+export function hostEvents(props: object): readonly HostEvent[] {
+  const { mix, [FigHostEventsSymbol]: resolved } = props as HiddenHostProps;
+  if (resolved !== undefined) return resolved;
+  if (!mix) return noHostEvents;
+  if (isMixinDescriptor(mix) && mix.type === addEvent)
+    return mix.args as HostEvent[];
+  const events: HostEvent[] = [];
+  collectEvents(events, mix, "0");
+  return events;
+}
+
 const maximumResolvedMixins = 1024;
 
 /** Resolves host mix. */
 export function resolveHostMix<P extends Props>(type: string, input: P): P {
+  if (hasOnlyEvents(input.mix)) return input;
   // Deleting it from a copy would make the props slower to read.
   const { mix, ...rest } = input;
   const props: Props = rest;
@@ -158,27 +214,23 @@ export function mixinSlot(context: MixinContext): string {
   return (context as MixinRuntimeContext)[FigMixinSlotSymbol];
 }
 
-/** Marks client only host behavior. */
-export function markClientOnlyHostBehavior(
-  context: MixinContext,
-  behavior: string,
-): void {
-  markClientOnlyHostProps(context.props, behavior);
-}
-
 /** Marks client only host props. */
-export function markClientOnlyHostProps(value: object, behavior: string): void {
-  const props = value as ClientOnlyHostProps;
-  if (props[FigClientOnlyHostBehaviorSymbol] !== undefined) return;
-  Object.defineProperty(props, FigClientOnlyHostBehaviorSymbol, {
-    configurable: true,
-    value: behavior,
-  });
+export function markClientOnlyHostProps(props: object, behavior: string): void {
+  if ((props as HiddenHostProps)[FigClientOnlyHostBehaviorSymbol] === undefined)
+    hide(props, FigClientOnlyHostBehaviorSymbol, behavior);
 }
 
 /** Client only host behavior. */
 export function clientOnlyHostBehavior(props: object): string | undefined {
-  return (props as ClientOnlyHostProps)[FigClientOnlyHostBehaviorSymbol];
+  return hostEvents(props).length > 0
+    ? "on()"
+    : (props as HiddenHostProps)[FigClientOnlyHostBehaviorSymbol];
+}
+
+// Not enumerable: a spread copy must not share it. The copied `mix` resolves
+// again.
+function hide(props: object, key: symbol, value: unknown): void {
+  Object.defineProperty(props, key, { configurable: true, value });
 }
 
 function emptyMixinValue(value: unknown): value is EmptyMixinValue {
