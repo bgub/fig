@@ -41,7 +41,7 @@ export function jsx(
     key: key ?? null,
     props:
       props !== null && typeof type === "string" && "mix" in props
-        ? resolveHostMix(type, { ...props })
+        ? resolveHostMix(type, props)
         : (props ?? {}),
   };
 }

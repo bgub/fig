@@ -2,40 +2,33 @@ export const htmlNamespace = "http://www.w3.org/1999/xhtml";
 export const mathNamespace = "http://www.w3.org/1998/Math/MathML";
 export const svgNamespace = "http://www.w3.org/2000/svg";
 
-export function visitElementSubtree(
+// New elements that have events or binds, or contain some, with their children
+// that do. Most have neither, so attaching a new tree doesn't look for them in
+// the DOM. An element that is already there attaches its own when it gets them.
+const unattached = new WeakMap<Node, Element[]>();
+
+export function markUnattached(element: Element): Element[] {
+  let children = unattached.get(element);
+  if (children === undefined) unattached.set(element, (children = []));
+  return children;
+}
+
+export function appendUnattached(parent: Element, child: Node): void {
+  if (unattached.has(child)) markUnattached(parent).push(child as Element);
+}
+
+export function takeUnattached(
   node: Node,
-  visitor: (element: Element) => void,
-  subtrees?: WeakSet<Node>,
-): void {
-  if (!isElementNode(node)) return;
-
-  // Visitors run user bind callbacks and abort listeners synchronously.
-  // Snapshot the entire original element set before the first callback so a
-  // callback cannot hide a later descendant by mutating its parent first.
-  const elements: Element[] = [];
-  collectElementSubtree(node, elements, subtrees);
-  for (const element of elements) {
-    visitor(element);
+  elements: Element[] = [],
+): Element[] {
+  const children = unattached.get(node);
+  if (children !== undefined) {
+    unattached.delete(node);
+    elements.push(node as Element);
+    for (const child of children) takeUnattached(child, elements);
   }
+  return elements;
 }
-
-function collectElementSubtree(
-  node: Element,
-  elements: Element[],
-  subtrees?: WeakSet<Node>,
-): void {
-  if (subtrees?.has(node) === false) return;
-  elements.push(node);
-
-  for (let child = node.firstChild; child !== null; child = child.nextSibling) {
-    if (isElementNode(child)) collectElementSubtree(child, elements, subtrees);
-  }
-}
-
-// New elements that have events or binds, or contain some. Most have neither, so
-// attaching a new tree only has to look at these. An element that is already in
-// the document attaches its own when it gets them.
-export const withBehavior = new WeakSet<Node>();
 
 export function isElementNode(node: unknown): node is Element {
   return node != null && (node as { nodeType?: unknown }).nodeType === 1;

@@ -2276,21 +2276,22 @@ export function createRenderer<Container, Instance, TextInstance>(
     if (tag === HostTag) {
       const type = node.type as string;
       const children = hostChildren(node.props);
-      const hoisted = resolveHoistedFiber(node, root);
-      let singleton: Instance | null = null;
-      if (!hoisted) {
-        if (isSingletonFiber(node)) {
-          singleton = node.stateNode as Instance;
-        } else if (node.stateNode === null) {
-          singleton =
-            host.resolveSingletonInstance?.(type, hostParent(node)) ?? null;
-          if (__DEV__ && singleton !== null) {
-            requireHost(
-              "Host singletons are",
-              "acquireSingletonInstance",
-              "releaseSingletonInstance",
-            );
-          }
+      // Only a new host needs to know where it goes.
+      const parent = node.stateNode === null ? hostParent(node) : null;
+      const hoisted =
+        isHoistedFiber(node) ||
+        (parent !== null && resolveHoistedFiber(node, parent, root));
+      let singleton = isSingletonFiber(node)
+        ? (node.stateNode as Instance)
+        : null;
+      if (!hoisted && parent !== null) {
+        singleton = host.resolveSingletonInstance?.(type, parent) ?? null;
+        if (__DEV__ && singleton !== null) {
+          requireHost(
+            "Host singletons are",
+            "acquireSingletonInstance",
+            "releaseSingletonInstance",
+          );
         }
       }
 
@@ -2320,15 +2321,11 @@ export function createRenderer<Container, Instance, TextInstance>(
       }
 
       if (!hoisted) {
-        if (singleton === null) {
-          node.stateNode ??= host.createInstance(
-            type,
-            node.props,
-            hostParent(node),
-          );
-        } else {
+        if (singleton !== null) {
           node.stateNode = singleton;
           node.flags |= SingletonStaticFlag;
+        } else if (parent !== null) {
+          node.stateNode = host.createInstance(type, node.props, parent);
         }
       }
 
@@ -2854,18 +2851,14 @@ export function createRenderer<Container, Instance, TextInstance>(
     );
   }
 
-  function resolveHoistedFiber(node: F, root: R): boolean {
-    if (isHoistedFiber(node)) return true;
-    if (node.stateNode !== null || host.resolveHoistedInstance === undefined) {
-      return false;
-    }
-
-    const hydrating = shouldHydrateFiber(root, node);
-    const instance = host.resolveHoistedInstance(
-      String(node.type),
-      node.props,
-      hostParent(node),
-    );
+  function resolveHoistedFiber(
+    node: F,
+    parent: Parent<Container, Instance>,
+    root: R,
+  ): boolean {
+    const instance =
+      host.resolveHoistedInstance?.(String(node.type), node.props, parent) ??
+      null;
     if (instance === null) return false;
 
     if (__DEV__) {
@@ -2876,11 +2869,11 @@ export function createRenderer<Container, Instance, TextInstance>(
         "updateHoistedInstance",
       );
     }
-    node.stateNode = instance;
-    node.flags |= HoistedStaticFlag | OutOfBandStaticFlag;
     // The resource lives out-of-band, so leave the hydration cursor for the
     // next ordinary sibling and route acquisition through placement commit.
-    if (hydrating) node.flags |= PlacementFlag;
+    if (shouldHydrateFiber(root, node)) node.flags |= PlacementFlag;
+    node.stateNode = instance;
+    node.flags |= HoistedStaticFlag | OutOfBandStaticFlag;
     return true;
   }
 

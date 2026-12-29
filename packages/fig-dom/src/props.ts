@@ -73,16 +73,7 @@ export function updateElement(
   for (const name in previousProps) {
     if (input && isOrderedInputProp(name, regroup)) continue;
     if (!Object.hasOwn(previousProps, name)) continue;
-    applyProp(
-      element,
-      type,
-      html,
-      name,
-      previousProps[name],
-      nextProps[name],
-      nextProps,
-      options,
-    );
+    applyProp(element, type, html, name, previousProps, nextProps, options);
   }
 
   for (const name in nextProps) {
@@ -90,16 +81,7 @@ export function updateElement(
     if (!Object.hasOwn(nextProps, name) || Object.hasOwn(previousProps, name)) {
       continue;
     }
-    applyProp(
-      element,
-      type,
-      html,
-      name,
-      undefined,
-      nextProps[name],
-      nextProps,
-      options,
-    );
+    applyProp(element, type, html, name, previousProps, nextProps, options);
   }
 
   if (input) {
@@ -108,16 +90,7 @@ export function updateElement(
         Object.hasOwn(nextProps, name) ||
         Object.hasOwn(previousProps, name)
       ) {
-        applyProp(
-          element,
-          type,
-          html,
-          name,
-          previousProps[name],
-          nextProps[name],
-          nextProps,
-          options,
-        );
+        applyProp(element, type, html, name, previousProps, nextProps, options);
       }
     }
   }
@@ -154,12 +127,13 @@ function applyProp(
   type: string,
   html: boolean,
   name: string,
-  previous: unknown,
-  next: unknown,
+  previousProps: Props,
   nextProps: Props,
   options: HostUpdateOptions & { assetOwner?: AssetResourceOwner },
 ): void {
   if (name === "mix" || name === "bind") return;
+  const previous = previousProps[name];
+  const next = nextProps[name];
 
   if (name === "unsafeHTML") {
     if (options.hydrating === true) unsafeHTMLValue(next);

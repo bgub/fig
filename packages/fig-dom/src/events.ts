@@ -4,7 +4,6 @@ import {
   runWithEventPriority,
 } from "@bgub/fig-reconciler";
 import type {
-  EventCallback,
   NativeEventDescriptor,
   RestoreDescriptor,
 } from "./event-descriptor.ts";
@@ -13,26 +12,25 @@ import {
   withCurrentTarget,
   withPropagationState,
 } from "./event-propagation.ts";
-import { isElementNode, parentOf, withBehavior } from "./tree.ts";
+import { isElementNode, markUnattached, parentOf } from "./tree.ts";
 
 /** Describes container. */
 export type Container = Document | DocumentFragment | Element;
 type Batch = <T>(callback: () => T) => T;
 type RootRun = <T>(callback: () => T) => T;
 
+type EventDescriptor = NativeEventDescriptor | RestoreDescriptor;
+
 interface EventSlot {
-  capture: boolean;
-  // Absent on a control's restoration slot, which runs `restore` instead.
-  callback: EventCallback | undefined;
+  // From the latest render. An update can only replace it with one that listens
+  // for the same event in the same way.
+  descriptor: EventDescriptor;
   controller: AbortController | null;
   // Counts scheduled restorations; only the latest one runs.
   restores: number;
-  restore: RestoreDescriptor["restore"] | undefined;
   // Set while subscribed: its own element listener, or the shared root entry.
   listener: EventListener | RootListener | null;
-  passive: boolean;
   root: Container | null;
-  type: string;
 }
 
 // Snapshot of one handler invocation, extracted before any handler runs: a
@@ -40,21 +38,24 @@ interface EventSlot {
 // mid-dispatch, and listeners subscribed when the event fired must still
 // run exactly once with the fields they had at extraction.
 interface DispatchEntry {
-  callback: EventCallback | undefined;
+  descriptor: EventDescriptor;
   element: Element;
   slot: EventSlot;
 }
 
-// Doubles as its own listener options. type/capture/passive are stored rather
-// than re-parsed from the listener key: event types may themselves contain the
-// key separator (":").
-interface RootListener {
+interface ListenerKind {
   capture: boolean;
+  // null stands for both.
+  passive: boolean | null;
+  type: string;
+}
+
+// Doubles as its own listener options.
+interface RootListener extends ListenerKind {
   count: number;
   listener: EventListener;
   passive: boolean;
   release(this: void): void;
-  type: string;
 }
 
 interface PortalChild {
@@ -64,7 +65,7 @@ interface PortalChild {
 }
 
 interface ContainerRecord {
-  listeners: Map<string, RootListener>;
+  listeners: Set<RootListener>;
   // Each root delegates once per physical target, shared by all portal
   // children there. The root itself holds one permanent reference.
   targets: Map<Container, number>;
@@ -80,7 +81,7 @@ export interface EventHydrationHooks {
 // A target (often document.body) can contain children of several portals.
 // Only a direct child identifies which logical branch an event came from.
 const portalChildren = new WeakMap<EventTarget, PortalChild>();
-const eventSlots = new WeakMap<Element, Map<string, EventSlot>>();
+const eventSlots = new WeakMap<Element, EventSlot[]>();
 const containerRecords = new WeakMap<Container, ContainerRecord>();
 
 const wordSet = (words: string): Set<string> => new Set(words.split(" "));
@@ -111,13 +112,17 @@ export function setEventBatching(nextBatch: Batch, flush: () => void): void {
 // Let the rest of the delegated handlers observe the native edit. Commit
 // accepted edits before restoring, so a matching value never moves the caret.
 // A newer event or a removed slot (no listener) cancels the restoration.
-function scheduleRestore(slot: EventSlot, element: Element): void {
+function scheduleRestore(
+  slot: EventSlot,
+  element: Element,
+  restore: RestoreDescriptor["restore"],
+): void {
   const id = ++slot.restores;
   const pending = () => slot.restores === id && slot.listener !== null;
   queueMicrotask(() => {
     if (!pending()) return;
     flushDiscreteUpdates();
-    if (pending()) slot.restore!(element);
+    if (pending()) restore(element);
   });
 }
 
@@ -131,7 +136,7 @@ export function scheduleHydrationReplay(): void {
 
 export function registerRoot(container: Container, run: RootRun): void {
   containerRecords.set(container, {
-    listeners: new Map(),
+    listeners: new Set(),
     targets: new Map([[container, 1]]),
     run,
   });
@@ -143,11 +148,10 @@ export function unregisterRoot(container: Container): void {
 
   eventHydration?.clear(container);
 
-  // Slot teardown normally empties this map before unmount finishes; sweep
+  // Slot teardown normally empties this set before unmount finishes; sweep
   // whatever remains so no delegated listener outlives the root.
   for (const target of record.targets.keys()) {
-    for (const listener of record.listeners.values())
-      unlisten(target, listener);
+    for (const listener of record.listeners) unlisten(target, listener);
   }
 
   containerRecords.delete(container);
@@ -155,7 +159,7 @@ export function unregisterRoot(container: Container): void {
 
 export function updateEvents(
   element: Element,
-  descriptors: readonly (NativeEventDescriptor | RestoreDescriptor)[],
+  descriptors: readonly EventDescriptor[],
 ): void {
   if (descriptors.length === 0) {
     detachElementEvents(element);
@@ -163,46 +167,58 @@ export function updateEvents(
   }
 
   const previous = eventSlots.get(element);
-  const next = new Map<string, EventSlot>();
+  const next: EventSlot[] = [];
   let root: Container | null | undefined;
 
   for (const descriptor of descriptors) {
-    const capture = descriptor.options?.capture === true;
-    const passive = descriptor.options?.passive === true;
-    let slot = previous?.get(descriptor.slot);
-    previous?.delete(descriptor.slot);
-
-    if (
-      slot === undefined ||
-      slot.type !== descriptor.type ||
-      slot.capture !== capture ||
-      slot.passive !== passive
-    ) {
+    let slot = previous?.find(
+      (old) =>
+        old.descriptor.slot === descriptor.slot &&
+        listensFor(old.descriptor, {
+          type: descriptor.type,
+          capture: isCapture(descriptor),
+          passive: isPassive(descriptor),
+        }),
+    );
+    if (slot === undefined) {
       if (root === undefined) root = rootFor(element);
-      if (slot !== undefined) removeEventSlot(element, slot);
       slot = {
-        capture,
-        callback: descriptor.callback,
+        descriptor,
         controller: null,
-        listener: null,
-        passive,
-        restore: descriptor.restore,
         restores: 0,
+        listener: null,
         root: null,
-        type: descriptor.type,
       };
       attachEventSlot(element, root, slot);
     } else {
-      slot.callback = descriptor.callback;
+      slot.descriptor = descriptor;
     }
-    next.set(descriptor.slot, slot);
+    next.push(slot);
   }
 
-  if (previous !== undefined) {
-    for (const slot of previous.values()) removeEventSlot(element, slot);
-  }
+  for (const slot of previous ?? [])
+    if (!next.includes(slot)) removeEventSlot(element, slot);
   eventSlots.set(element, next);
-  withBehavior.add(element);
+  markUnattached(element);
+}
+
+function isCapture(descriptor: EventDescriptor): boolean {
+  return descriptor.options?.capture === true;
+}
+
+function isPassive(descriptor: EventDescriptor): boolean {
+  return descriptor.options?.passive === true;
+}
+
+function listensFor(
+  descriptor: EventDescriptor,
+  { type, capture, passive }: ListenerKind,
+): boolean {
+  return (
+    descriptor.type === type &&
+    isCapture(descriptor) === capture &&
+    (passive === null || isPassive(descriptor) === passive)
+  );
 }
 
 export function attachElementEvents(element: Element): void {
@@ -210,15 +226,13 @@ export function attachElementEvents(element: Element): void {
   if (slots === undefined) return;
   const root = rootFor(element);
 
-  for (const slot of slots.values()) {
-    attachEventSlot(element, root, slot);
-  }
+  for (const slot of slots) attachEventSlot(element, root, slot);
 }
 
 export function detachElementEvents(element: Element): void {
   const slots = eventSlots.get(element);
   if (slots === undefined) return;
-  for (const slot of slots.values()) removeEventSlot(element, slot);
+  for (const slot of slots) removeEventSlot(element, slot);
   eventSlots.delete(element);
 }
 
@@ -244,7 +258,7 @@ export function registerPortalChild(
   const count = record.targets.get(target) ?? 0;
   record.targets.set(target, count + 1);
   if (count === 0)
-    for (const listener of record.listeners.values()) listen(target, listener);
+    for (const listener of record.listeners) listen(target, listener);
 }
 
 export function removePortalChild(child: Node): void {
@@ -257,8 +271,7 @@ export function removePortalChild(child: Node): void {
   if (count > 1) record.targets.set(target, count - 1);
   else {
     record.targets.delete(target);
-    for (const listener of record.listeners.values())
-      unlisten(target, listener);
+    for (const listener of record.listeners) unlisten(target, listener);
   }
 }
 
@@ -269,8 +282,7 @@ function removeEventSlot(element: Element, slot: EventSlot): void {
 
 function dispatchRootEvent(
   root: Container,
-  capture: boolean,
-  passive: boolean,
+  kind: ListenerKind,
   event: Event,
 ): void {
   const listenerTarget = event.currentTarget as Container;
@@ -279,13 +291,7 @@ function dispatchRootEvent(
   if (listenerTargetFor(event.target, root) !== listenerTarget) return;
   if (eventHydration?.guard(root, event) === "blocked") return;
 
-  const entries = extractDispatches(
-    root,
-    listenerTarget,
-    capture,
-    passive,
-    event,
-  );
+  const entries = extractDispatches(root, listenerTarget, kind, event);
   if (entries.length === 0) return;
 
   withPropagationState(event, false, (state) =>
@@ -296,7 +302,7 @@ function dispatchRootEvent(
 // Replays a queued event after selective hydration: the spent native event
 // no longer propagates, so one synthetic dispatch stands in for both phases
 // (`passive: null` matches every slot — no live root listener partitions
-// them by key here). The bubble phase extracts after capture handlers ran,
+// them here). The bubble phase extracts after capture handlers ran,
 // mirroring live DOM listener semantics; one propagation state spans both
 // phases, ignoring the spent event's stale cancelBubble.
 export function dispatchReplayedRootEvent(
@@ -304,11 +310,17 @@ export function dispatchReplayedRootEvent(
   listenerTarget: Container,
   event: Event,
 ): void {
+  const { type } = event;
   withPropagationState(event, true, (state) => {
     for (const capture of [true, false]) {
       invokeDispatches(
         root,
-        extractDispatches(root, listenerTarget, capture, null, event),
+        extractDispatches(
+          root,
+          listenerTarget,
+          { type, capture, passive: null },
+          event,
+        ),
         event,
         state,
       );
@@ -320,35 +332,22 @@ export function dispatchReplayedRootEvent(
 function extractDispatches(
   root: Container,
   listenerTarget: Container,
-  capture: boolean,
-  passive: boolean | null,
+  kind: ListenerKind,
   event: Event,
 ): DispatchEntry[] {
   const path = eventPath(root, listenerTarget, event);
   const entries: DispatchEntry[] = [];
-  const step = capture ? -1 : 1;
-  const type = event.type;
+  const step = kind.capture ? -1 : 1;
 
   for (
-    let index = capture ? path.length - 1 : 0;
+    let index = kind.capture ? path.length - 1 : 0;
     index >= 0 && index < path.length;
     index += step
   ) {
     const element = path[index];
-    const slots = eventSlots.get(element);
-    if (slots === undefined) continue;
-
-    for (const slot of slots.values()) {
-      if (
-        slot.root !== root ||
-        slot.type !== type ||
-        slot.capture !== capture ||
-        (passive !== null && slot.passive !== passive)
-      ) {
-        continue;
-      }
-
-      entries.push({ callback: slot.callback, element, slot });
+    for (const slot of eventSlots.get(element) ?? []) {
+      if (slot.root === root && listensFor(slot.descriptor, kind))
+        entries.push({ descriptor: slot.descriptor, element, slot });
     }
   }
 
@@ -374,7 +373,13 @@ function invokeDispatches(
     }
 
     try {
-      dispatchEventSlot(entry.slot, entry.element, entry.callback, root, event);
+      dispatchEventSlot(
+        entry.slot,
+        entry.element,
+        entry.descriptor,
+        root,
+        event,
+      );
     } catch (error) {
       // A delegated callback is a native listener: reporting its error must
       // not stop other listeners or turn event replay into a render failure.
@@ -390,13 +395,13 @@ function invokeDispatches(
 function dispatchEventSlot(
   slot: EventSlot,
   element: Element,
-  callback: EventCallback | undefined,
+  { callback, restore, type }: EventDescriptor,
   root: Container | null,
   event: Event,
 ): void {
   // Restoration is internal: it needs no signal, batch, or event priority.
   if (callback === undefined) {
-    scheduleRestore(slot, element);
+    scheduleRestore(slot, element, restore);
     return;
   }
 
@@ -407,7 +412,7 @@ function dispatchEventSlot(
   try {
     batch(() => {
       const invoke = () =>
-        runWithEventPriority(eventPriority(slot.type), () => {
+        runWithEventPriority(eventPriority(type), () => {
           if (event.currentTarget === element) {
             callback(event, signal);
           } else {
@@ -438,7 +443,9 @@ function attachEventSlot(
   root: Container | null,
   slot: EventSlot,
 ): void {
-  const { type, capture, passive } = slot;
+  const { type } = slot.descriptor;
+  const capture = isCapture(slot.descriptor);
+  const passive = isPassive(slot.descriptor);
 
   if (nonDelegatedEvents.has(type)) {
     // The root scopes dispatch (root.data.run and friends), same as the
@@ -448,7 +455,7 @@ function attachEventSlot(
     slot.root = root ?? slot.root;
     if (slot.listener !== null) return;
     slot.listener = (event) =>
-      dispatchEventSlot(slot, element, slot.callback, slot.root, event);
+      dispatchEventSlot(slot, element, slot.descriptor, slot.root, event);
     element.addEventListener(type, slot.listener, { capture, passive });
     return;
   }
@@ -458,21 +465,23 @@ function attachEventSlot(
   slot.root = root;
 
   const { listeners, targets } = containerRecords.get(root)!;
-  const key = `${type}:${capture}:${passive}`;
-  let entry = listeners.get(key);
+  let entry: RootListener | undefined;
+  for (const listener of listeners) {
+    if (listensFor(slot.descriptor, listener)) entry = listener;
+  }
   if (entry === undefined) {
     entry = {
       capture,
       count: 0,
-      listener: (event) => dispatchRootEvent(root, capture, passive, event),
+      listener: (event) => dispatchRootEvent(root, entry!, event),
       passive,
       release() {
-        listeners.delete(key);
+        listeners.delete(entry!);
         for (const target of targets.keys()) unlisten(target, entry!);
       },
       type,
     };
-    listeners.set(key, entry);
+    listeners.add(entry);
     for (const target of targets.keys()) listen(target, entry);
   }
   entry.count++;
@@ -483,7 +492,11 @@ function detachEventSlot(element: Element, slot: EventSlot): void {
   const { listener } = slot;
   slot.listener = slot.root = null;
   if (typeof listener === "function")
-    element.removeEventListener(slot.type, listener, slot.capture);
+    element.removeEventListener(
+      slot.descriptor.type,
+      listener,
+      isCapture(slot.descriptor),
+    );
   else if (listener !== null && --listener.count === 0) listener.release();
 }
 
