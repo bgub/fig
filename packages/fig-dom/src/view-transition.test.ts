@@ -26,6 +26,7 @@ import { act } from "./act.ts";
 import { renderToHtml } from "@bgub/fig-server";
 import { createRoot, hydrateRoot } from "./index.ts";
 import { hydrateElement } from "./props.ts";
+import { waitForHostTurns } from "./test-utils.ts";
 import { viewTransitionHostConfig } from "./view-transition.ts";
 import {
   enableViewTransitions,
@@ -224,6 +225,37 @@ describe("ViewTransition", () => {
       } else {
         Object.defineProperty(rootElement, "animate", previousAnimate);
       }
+      container.remove();
+    }
+  });
+
+  it("restores the styles of what a transition removed", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    let resolveReady!: () => void;
+    const ready = new Promise<void>((resolve) => (resolveReady = resolve));
+    const ownerDocument = document as unknown as MockViewTransitionDocument;
+    const previousStart = ownerDocument.startViewTransition;
+    ownerDocument.startViewTransition = ((input: MockViewTransitionInput) => {
+      (typeof input === "function" ? input : input.update)();
+      return { finished: ready, ready };
+    }) as MockViewTransitionDocument["startViewTransition"];
+    try {
+      const root = createRoot(container);
+      const card = createElement(
+        ViewTransition,
+        { name: "card", exit: "fade" },
+        createElement("div", { style: { viewTransitionName: "author" } }),
+      );
+      await act(() => root.render(card));
+      const element = container.querySelector("div")!;
+      await act(() => transition(() => root.render(null)));
+      expect(element.isConnected).toBe(false);
+      resolveReady();
+      await waitForHostTurns(2);
+      expect(element.style.viewTransitionName).toBe("author");
+    } finally {
+      ownerDocument.startViewTransition = previousStart;
       container.remove();
     }
   });

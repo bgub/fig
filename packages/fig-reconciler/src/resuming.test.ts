@@ -3602,4 +3602,160 @@ describe("paused-render resuming", () => {
     collectGarbage();
     expect(data.deref()).toBeUndefined();
   });
+
+  it("releases a removed tree while its state setter is still in use", async () => {
+    setFlagsFromString("--expose-gc");
+    const collectGarbage = runInNewContext("gc") as () => void;
+    const renderer = createRenderer(createTestHost());
+    let setCount!: StateSetter<number>;
+    const Counter = () => {
+      const [count, set] = useState(0);
+      setCount = set;
+      return createElement("p", null, count);
+    };
+    const container = new TestElement("root");
+    const root = renderer.createRoot(container);
+    const section = (() => {
+      renderer.flushSync(() =>
+        root.render(
+          createElement("section", null, createElement(Counter, null)),
+        ),
+      );
+      const element = container.childNodes[0];
+      renderer.flushSync(() => root.render(null));
+      return new WeakRef(element);
+    })();
+    await waitForHostTurns(2);
+    collectGarbage();
+    expect(section.deref()).toBeUndefined();
+    renderer.flushSync(() => setCount(1));
+    expect(container.childNodes).toEqual([]);
+  });
+
+  it("releases a removed tree when its commit throws", async () => {
+    setFlagsFromString("--expose-gc");
+    const collectGarbage = runInNewContext("gc") as () => void;
+    const renderer = createRenderer(createTestHost());
+    let setCount!: StateSetter<number>;
+    const Counter = () => {
+      const [count, set] = useState(0);
+      setCount = set;
+      return createElement("p", null, count);
+    };
+    const Throws = () => {
+      useBeforePaint(() => {
+        throw new Error("effect");
+      }, []);
+      return null;
+    };
+    const container = new TestElement("root");
+    const onUncaughtError = vi.fn();
+    const root = renderer.createRoot(container, { onUncaughtError });
+    const section = (() => {
+      renderer.flushSync(() =>
+        root.render(
+          createElement("section", null, createElement(Counter, null)),
+        ),
+      );
+      const element = container.childNodes[0];
+      try {
+        renderer.flushSync(() => root.render(createElement(Throws, null)));
+      } catch {
+        // Reported to onUncaughtError too.
+      }
+      return new WeakRef(element);
+    })();
+    await waitForHostTurns(2);
+    collectGarbage();
+    expect(onUncaughtError).toHaveBeenCalledOnce();
+    expect(section.deref()).toBeUndefined();
+    renderer.flushSync(() => setCount(1));
+    expect(container.childNodes).toEqual([]);
+  });
+
+  it("releases suspended content and state of a removed component", async () => {
+    setFlagsFromString("--expose-gc");
+    const collectGarbage = runInNewContext("gc") as () => void;
+    const renderer = createRenderer(createTestHost());
+    const never = new Promise<string>(() => {});
+    const held: StateSetter<number>[] = [];
+    const Holder = ({ data }: { data: object }) => {
+      held.push(useState(0)[1]);
+      useMemo(() => ({ data }), [data]);
+      return createElement("p", null, "ready");
+    };
+    const Waits = () => readPromise(never);
+    const container = new TestElement("root");
+    const root = renderer.createRoot(container);
+    const released = (() => {
+      const shown = { name: "shown" };
+      const suspended = { name: "suspended" };
+      renderer.flushSync(() =>
+        root.render([
+          createElement(Holder, { key: "shown", data: shown }),
+          createElement(
+            Suspense,
+            { key: "suspended", fallback: "wait" },
+            createElement(Holder, { data: suspended }),
+            createElement(Waits, null),
+          ),
+        ]),
+      );
+      expect(container.textContent).toBe("readywait");
+      renderer.flushSync(() => root.render(null));
+      return [new WeakRef(shown), new WeakRef(suspended)];
+    })();
+    await waitForHostTurns(2);
+    collectGarbage();
+    expect(released.map((ref) => ref.deref())).toEqual([undefined, undefined]);
+    renderer.flushSync(() => held.forEach((set) => set(1)));
+    expect(container.childNodes).toEqual([]);
+  });
+
+  it("releases a removed tree when removing its sibling throws", async () => {
+    setFlagsFromString("--expose-gc");
+    const collectGarbage = runInNewContext("gc") as () => void;
+    const host = createTestHost();
+    const removeChild = host.removeChild.bind(host);
+    let fails = false;
+    host.removeChild = (parent, child) => {
+      if (fails && child.textContent === "second") {
+        fails = false;
+        throw new Error("remove");
+      }
+      removeChild(parent, child);
+    };
+    const renderer = createRenderer(host);
+    let setCount!: StateSetter<number>;
+    const Holder = ({ data }: { data: object }) => {
+      setCount = useState(0)[1];
+      useMemo(() => ({ data }), [data]);
+      return createElement("p", null, "first");
+    };
+    const onUncaughtError = vi.fn();
+    const root = renderer.createRoot(new TestElement("root"), {
+      onUncaughtError,
+    });
+    const released = (() => {
+      const data = { name: "data" };
+      renderer.flushSync(() =>
+        root.render([
+          createElement(Holder, { key: "a", data }),
+          createElement("p", { key: "b" }, "second"),
+        ]),
+      );
+      fails = true;
+      try {
+        renderer.flushSync(() => root.render(null));
+      } catch {
+        // Reported to onUncaughtError too.
+      }
+      return new WeakRef(data);
+    })();
+    await waitForHostTurns(2);
+    collectGarbage();
+    expect(onUncaughtError).toHaveBeenCalled();
+    expect(released.deref()).toBeUndefined();
+    renderer.flushSync(() => setCount(1));
+  });
 });

@@ -176,7 +176,7 @@ A capturing boundary also takes over the data reads its discarded content was wa
 
 Fig never trusts a fiber identity captured from unfinished work. A render may restart, reuse a fiber in place, or discard it entirely.
 
-Deletion severs the removed subtree's parent links after cleanup. A late retry or stale setter then fails to find a root and becomes a no-op instead of scheduling phantom work.
+Deletion severs the removed subtree's links after cleanup. A late retry or stale setter then fails to find a root and becomes a no-op instead of scheduling phantom work. Its fiber is also emptied, so a setter that is still in use doesn't keep the removed tree, its host nodes, or the component's props and state in memory. This happens even when the commit throws.
 
 Render and commit paths still treat a missing root as an invariant violation. APIs callable after unmount must tolerate it.
 
