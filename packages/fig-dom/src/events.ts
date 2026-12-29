@@ -13,7 +13,7 @@ import {
   withCurrentTarget,
   withPropagationState,
 } from "./event-propagation.ts";
-import { isElementNode, markBehavior, parentOf } from "./tree.ts";
+import { isElementNode, parentOf } from "./tree.ts";
 
 /** Describes container. */
 export type Container = Document | DocumentFragment | Element;
@@ -188,7 +188,6 @@ export function updateEvents(
   for (const slot of previous ?? [])
     if (!next.includes(slot)) removeEventSlot(element, slot);
   eventSlots.set(element, next);
-  markBehavior(element);
 }
 
 function sameListener(a: ListenerKind, b: ListenerKind): boolean {
@@ -448,7 +447,9 @@ function attachEventSlot(
   const { listeners, targets } = containerRecords.get(root)!;
   let entry: RootListener | undefined;
   for (const listener of listeners) {
-    if (sameListener(slot.descriptor, listener)) entry = listener;
+    if (!sameListener(slot.descriptor, listener)) continue;
+    entry = listener;
+    break;
   }
   if (entry === undefined) {
     entry = {

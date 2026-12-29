@@ -934,6 +934,48 @@ describe("@bgub/fig-dom events", () => {
     },
   );
 
+  it("attaches in a new custom element that briefly had another parent", () => {
+    const calls: string[] = [];
+    const live = new Set<string>();
+    const { setAttribute } = FakeElement.prototype;
+    const spy = vi
+      .spyOn(FakeElement.prototype, "setAttribute")
+      .mockImplementation(function (this: FakeElement, name, value) {
+        setAttribute.call(this, name, value);
+        if (name === "data-move") new FakeElement("div").appendChild(this);
+      });
+    const props = (id: string) => ({
+      mix: on("click", () => calls.push(id)),
+      bind: (_element: Element, signal: AbortSignal) => {
+        live.add(id);
+        signal.addEventListener("abort", () => live.delete(id));
+      },
+    });
+    const container = new FakeElement("root");
+    const root = createRoot(container as unknown as Element);
+    flushSync(() =>
+      root.render(
+        createElement(
+          "div",
+          null,
+          createElement(
+            "x-move",
+            { "data-move": "", ...props("outer") },
+            createElement("button", props("inner")),
+          ),
+        ),
+      ),
+    );
+    spy.mockRestore();
+
+    expect([...live].sort()).toEqual(["inner", "outer"]);
+    const move = (container.childNodes[0] as FakeElement).childNodes[0];
+    ((move as FakeElement).childNodes[0] as FakeElement).dispatch("click");
+    expect(calls).toEqual(["inner", "outer"]);
+    flushSync(() => root.unmount());
+    expect(live.size).toBe(0);
+  });
+
   // A custom element may move its children around, before or after Fig updates
   // them. Fig moves them back with the next reorder.
   describe("in a child that a custom element took out", () => {

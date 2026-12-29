@@ -5285,6 +5285,9 @@ export function createRenderer<Container, Instance, TextInstance>(
         markHostSubtreeCommitted(node, false);
         return;
       }
+      // Before an update marks it as committed.
+      const isNew =
+        node.committedProps === null && isPreassembledHostSubtree(node);
       if (shouldCommitPlacementUpdate(node)) commitUpdate(node);
       const parent = hostParentFiber(node);
       host.insertBefore(
@@ -5297,7 +5300,7 @@ export function createRenderer<Container, Instance, TextInstance>(
               logicalParent: hostParent(parent, true),
             }
           : undefined,
-        node.committedProps === null && isPreassembledHostSubtree(node),
+        isNew,
       );
       markHostCommitted(node);
       if (isPreassembledHostSubtree(node)) {
@@ -5488,11 +5491,14 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function markHostSubtreeCommitted(parent: F, clearFlags: boolean): void {
     walkFiberForest(parent.child, (child) => {
+      // Not inserted yet: a portal's children have their own placement.
+      if (child.tag === PortalTag) return false;
       if (child.committedProps === null && isHoistedFiber(child)) {
         acquireHoistedInstance(child);
       }
       if (isHost(child)) markHostCommitted(child);
       if (clearFlags) clearTransientFlags(child);
+      return true;
     });
   }
 

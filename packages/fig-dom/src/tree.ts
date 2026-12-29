@@ -7,16 +7,14 @@ export const svgNamespace = "http://www.w3.org/2000/svg";
 // the DOM.
 const newBehavior = new WeakMap<Node, Element[]>();
 
-export function markBehavior(element: Element, child?: Element): void {
-  // One that is in the DOM attaches its own.
-  if (element.parentNode !== null) return;
-  let children = newBehavior.get(element);
-  if (children === undefined) newBehavior.set(element, (children = []));
-  if (child !== undefined) children.push(child);
+export function markBehavior(element: Element): void {
+  if (!newBehavior.has(element)) newBehavior.set(element, []);
 }
 
 export function appendBehavior(parent: Element, child: Node): void {
-  if (newBehavior.has(child)) markBehavior(parent, child as Element);
+  if (!newBehavior.has(child)) return;
+  markBehavior(parent);
+  newBehavior.get(parent)!.push(child as Element);
 }
 
 // Collects them, and tells whether they are all where Fig put them.

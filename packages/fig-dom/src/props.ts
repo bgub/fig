@@ -23,7 +23,12 @@ import {
   hydratedStyleNames,
   updateStyle,
 } from "./styles.ts";
-import { elementName, isEmptyPropValue, isHtmlElement } from "./tree.ts";
+import {
+  elementName,
+  isEmptyPropValue,
+  isHtmlElement,
+  markBehavior,
+} from "./tree.ts";
 
 declare const __FIG_DEV__: boolean | undefined;
 
@@ -120,6 +125,9 @@ export function updateElement(
   // after all props are applied, regardless of their authored/mixin order.
   if (previousProps.bind !== nextProps.bind)
     updateBind(element, nextProps.bind, options.assetOwner);
+
+  if (options.initial && (formControl || nextProps.mix || nextProps.bind))
+    markBehavior(element);
 }
 
 function applyProp(

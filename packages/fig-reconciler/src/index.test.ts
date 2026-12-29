@@ -2736,6 +2736,54 @@ describe("reconciler", () => {
     expect(liveInserts).toBe(1);
   });
 
+  it.each([true, false])(
+    "tells the host which insertions are new trees (finalizes: %s)",
+    (finalizes) => {
+      const inserted: string[] = [];
+      const { createRoot, flushSync } = createRenderer({
+        ...host,
+        finalizeInitialInstance: finalizes ? () => undefined : undefined,
+        insertBefore: (parent, child, before, _portal, isNew) => {
+          inserted.push(`${(child as TestElement).type} ${isNew}`);
+          parent.insertBefore(child, before);
+        },
+      });
+      const root = createRoot(new TestElement("root"));
+      const target = new TestElement("target");
+      const render = (...keys: string[]) => {
+        inserted.length = 0;
+        const content = createElement(
+          "section",
+          null,
+          createElement("b", null),
+        );
+        const children = keys.map((key) => createElement(key, { key }));
+        flushSync(() =>
+          root.render([
+            createElement(
+              "main",
+              { key: "main" },
+              createElement("p", null, createPortalNode(content, target)),
+            ),
+            ...children,
+          ]),
+        );
+        return inserted;
+      };
+
+      expect(render("i", "u")).toEqual([
+        "main true",
+        "section true",
+        "i true",
+        "u true",
+      ]);
+      expect(render("u", "i")).toEqual(["i false"]);
+      expect((target.childNodes[0] as TestElement).type).toBe("section");
+      flushSync(() => root.unmount());
+      expect(target.childNodes).toEqual([]);
+    },
+  );
+
   it("keeps explicit zero keys separate from positional children", () => {
     const { createRoot, flushSync } = createRenderer(host);
     const container = new TestElement("root");

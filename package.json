@@ -210,7 +210,7 @@
     {
       "name": "Fig DOM all exports with View Transitions",
       "path": "scripts/size-fixtures/fig-dom-all-view-transitions.mjs",
-      "limit": "45.8 kB"
+      "limit": "45.95 kB"
     },
     {
       "path": "packages/fig-reconciler/dist/index.js",
