@@ -7,8 +7,9 @@ import { createComposite } from "./composite.ts";
 
 it("registers production items without full-list scans and reads current DOM order on demand", () => {
   // Compile a separate production module graph; the normal Vitest config
-  // replaces __FIG_DEV__ with true. Bundling also supports Node versions
-  // without native TypeScript loading.
+  // replaces __FIG_DEV__ with true. Its aliases still apply, so this reads the
+  // other packages' source and needs no build. Bundling also supports Node
+  // versions without native TypeScript loading.
   const result = execFileSync(
     process.execPath,
     [
@@ -18,7 +19,7 @@ it("registers production items without full-list scans and reads current DOM ord
     import { Window } from "happy-dom";
     import { build } from "vite";
     const [bundle] = await build({
-      configFile: false,
+      configFile: ${JSON.stringify(resolve(import.meta.dirname, "../../../../vite.config.ts"))},
       logLevel: "silent",
       define: { __FIG_DEV__: "false" },
       build: {

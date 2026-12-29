@@ -5,33 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { before, describe, it } from "node:test";
+import { describe, it } from "node:test";
 
 const execFileAsync = promisify(execFile);
 const workspaceRoot = fileURLToPath(new URL("..", import.meta.url));
 
+// These tests read the packages' dist. Turbo builds it first (turbo.json): a
+// build started from here would rewrite it under the other running tests.
 void describe("bench-reconciler", () => {
-  // The benchmarks need this build too, and then find it in the cache. It can
-  // take most of a minute on a busy CI machine, so no test's timeout covers it.
-  before(async () => {
-    await execFileAsync(
-      "pnpm",
-      [
-        "exec",
-        "turbo",
-        "run",
-        "build",
-        "--filter=@bgub/fig-server...",
-        "--filter=@bgub/fig-reconciler...",
-      ],
-      {
-        cwd: workspaceRoot,
-        env: { ...process.env, NODE_ENV: "production" },
-        maxBuffer: 1024 * 1024 * 10,
-      },
-    );
-  });
-
   void it(
     "releases unmounted Suspense samples in both runtimes",
     { timeout: 60_000 },
@@ -57,9 +38,9 @@ void describe("bench-reconciler", () => {
 
       try {
         const { stdout } = await execFileAsync(
-          "pnpm",
+          process.execPath,
           [
-            "bench",
+            "benchmarks/reconciler.mjs",
             "--rows=4",
             "--samples=1",
             "--target-ms=1",
@@ -110,9 +91,9 @@ void describe("bench-reconciler", () => {
 
       try {
         await execFileAsync(
-          "pnpm",
+          process.execPath,
           [
-            "bench",
+            "benchmarks/reconciler.mjs",
             "--group=payload",
             "--scenario=nested",
             "--rows=4",
