@@ -11,6 +11,7 @@ import type {
   ViewTransitionProps,
   ViewTransitionSurface as PublicViewTransitionSurface,
 } from "@bgub/fig";
+import { abort } from "@bgub/fig/internal";
 import type {
   ReconcilerCommitResult,
   ReconcilerCommitCoordinator,
@@ -794,7 +795,7 @@ export function createViewTransitionCommitCoordinator<Container, Instance>(
             dispatchViewTransitionCallbacks(plan, controller.signal);
           }
         },
-        () => controller.abort(),
+        () => abort(controller),
       );
     },
   };

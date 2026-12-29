@@ -140,6 +140,7 @@ export {
   serializePayloadSet,
   type SerializedAssetResource,
 } from "./payload-format.ts";
+export { abort } from "./abort.ts";
 export {
   elementDelivery,
   wrappedClientComponent,

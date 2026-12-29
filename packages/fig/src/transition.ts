@@ -1,3 +1,4 @@
+import { abort } from "./abort.ts";
 import { getCurrentDataStore, withDataStore } from "./data.ts";
 import { isThenable } from "./thenables.ts";
 
@@ -86,7 +87,7 @@ export function runTransitionScope<T>(
   ): void => {
     if (settled) return;
     settled = true;
-    controller.abort();
+    abort(controller);
     onSettle?.(value, failed, asynchronous);
   };
   let result: T;

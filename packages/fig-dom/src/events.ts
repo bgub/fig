@@ -3,6 +3,7 @@ import {
   type HydrationTargetResult,
   runWithEventPriority,
 } from "@bgub/fig-reconciler";
+import { abort } from "@bgub/fig/internal";
 import type {
   ListenerKind,
   NativeEventDescriptor,
@@ -416,7 +417,7 @@ function dispatchEventSlot(
 }
 
 function abortEventSlot(slot: EventSlot): void {
-  slot.controller?.abort();
+  if (slot.controller !== null) abort(slot.controller);
   slot.controller = null;
 }
 
