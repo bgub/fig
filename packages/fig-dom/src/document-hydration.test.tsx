@@ -2,6 +2,7 @@
 import {
   assets,
   createElement,
+  type FigNode,
   meta,
   stylesheet,
   Suspense,
@@ -11,9 +12,9 @@ import {
   HYDRATION_SKIP_ATTRIBUTE,
   preventAssetResourceHoist,
 } from "@bgub/fig/internal";
-import { flushSync, hydrateRoot } from "./index.ts";
+import { createRoot, flushSync, hydrateRoot } from "./index.ts";
 import { waitForHostTurns } from "./test-utils.ts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 describe("document hydration", () => {
   afterEach(() => {
@@ -117,6 +118,70 @@ describe("document hydration", () => {
     expect(serverDocument.doctype?.name).toBe("html");
     expect(serverDocument.querySelector("main")?.textContent).toBe("Ready");
   });
+
+  it.each(["hello", ""])(
+    "keeps what an extension added to a body with the text %j",
+    (text) => {
+      const serverDocument = document.implementation.createHTMLDocument("");
+      serverDocument.body.innerHTML = `${text}<div id="extension"></div>`;
+      const extension = serverDocument.getElementById("extension");
+      const onRecoverableError = vi.fn();
+      const page = (children: string) =>
+        createElement(
+          "html",
+          null,
+          createElement("head", null),
+          createElement("body", null, children),
+        );
+
+      const root = flushSync(() =>
+        hydrateRoot(serverDocument, page(text), { onRecoverableError }),
+      );
+      expect(serverDocument.getElementById("extension")).toBe(extension);
+      if (text !== "") {
+        flushSync(() => root.render(page("bye")));
+        expect(serverDocument.body.textContent).toBe("bye");
+        expect(serverDocument.getElementById("extension")).toBe(extension);
+      }
+      expect(onRecoverableError).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([true, false])(
+    "updates and removes the only text of a body (hydrated: %s)",
+    (hydrated) => {
+      const target = document.implementation.createHTMLDocument("");
+      const page = (children: FigNode) =>
+        createElement(
+          "html",
+          null,
+          createElement("head", null),
+          createElement("body", null, children),
+        );
+      if (hydrated) target.body.innerHTML = "hello";
+      const root = flushSync(() => {
+        if (hydrated) return hydrateRoot(target, page("hello"));
+        const created = createRoot(target);
+        created.render(page("hello"));
+        return created;
+      });
+      expect(target.body.innerHTML).toBe("hello");
+      target.body.append(target.createElement("i"));
+      for (const [children, html] of [
+        ["bye", "bye"],
+        [createElement("b", null, "bold"), "<b>bold</b>"],
+        ["again", "again"],
+        ["", ""],
+        ["last", "last"],
+      ] as const) {
+        flushSync(() => root.render(page(children)));
+        expect(target.body.innerHTML.replace("<i></i>", "")).toBe(html);
+        expect(target.body.querySelector("i")).not.toBe(null);
+      }
+      flushSync(() => root.unmount());
+      expect(target.body.innerHTML.replace("<i></i>", "")).toBe("");
+    },
+  );
 
   it("hydrates a full document inside a completed Suspense boundary", async () => {
     const serverDocument = document.implementation.createHTMLDocument("");

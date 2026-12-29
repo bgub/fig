@@ -329,6 +329,8 @@ export interface HostConfig<Container, Instance, TextInstance> {
     type: string,
   ): boolean | void;
   setTextContent?(instance: Instance, text: string): void;
+  /** Whether hydration can use setTextContent without removing other nodes. */
+  hasOnlyText?(instance: Instance): boolean;
   getFirstHydratableChild?(
     parent: Parent<Container, Instance>,
     props?: Props,
@@ -443,7 +445,11 @@ export interface HostConfig<Container, Instance, TextInstance> {
     nextProps: Props,
     type: string,
   ): void;
-  commitHydratedInstance?(instance: Instance, nextProps: Props): void;
+  commitHydratedInstance?(
+    instance: Instance,
+    nextProps: Props,
+    type: string,
+  ): void;
   // The node, if it is an Activity template that names this owner or none. If the
   // owner is null, any template matches.
   getActivityBoundary?(
@@ -2320,8 +2326,8 @@ export function createRenderer<Container, Instance, TextInstance>(
         }
 
         // Text that becomes Text fibers is validated by the TextTag branch.
-        if (host.validateTextNesting && shouldUseHostTextContent(node, root)) {
-          const textContent = hostTextContent(children);
+        if (host.validateTextNesting && singleton === null) {
+          const textContent = directHostText(node);
           if (textContent !== null) {
             ancestors ??= hostAncestorTypes(node);
             ancestors.unshift(type);
@@ -2332,7 +2338,8 @@ export function createRenderer<Container, Instance, TextInstance>(
 
       if (!hoisted && tryHydrateInstance(node, root)) {
         if (singleton === node.stateNode) node.flags |= SingletonStaticFlag;
-        reconcileCurrentChildren(node, children, root);
+        if (!hydrateTextContent(node, root))
+          reconcileCurrentChildren(node, children, root);
         return;
       }
 
@@ -2346,9 +2353,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       }
 
       const nextChildren =
-        children === null || shouldUseHostTextContent(node, root)
-          ? null
-          : children;
+        children === null || directHostText(node) !== null ? null : children;
       if (nextChildren !== null || alternate?.child != null) {
         reconcileCurrentChildren(node, nextChildren, root);
       }
@@ -2578,11 +2583,36 @@ export function createRenderer<Container, Instance, TextInstance>(
   function tryHydrateText(node: F, root: R): boolean {
     if (!shouldHydrateFiber(root, node)) return false;
 
+    node.stateNode = claimText(
+      root,
+      node,
+      String(node.props.nodeValue),
+      node.return!,
+    );
+    record(root.attempt, node, UpdateFlag);
+    return true;
+  }
+
+  // The commit writes the text, because the server's can differ without a
+  // warning, and is empty while its boundary is hidden.
+  // Text next to nodes that Fig doesn't own gets a fiber instead, since setting
+  // the text content would remove them.
+  function hydrateTextContent(node: F, root: R): boolean {
+    const text = directHostText(node);
+    if (text === null || text === "") return false;
+    if (root.hydratingRawText !== node) {
+      if (host.hasOnlyText?.(node.stateNode as Instance) !== true) return false;
+      claimText(root, node, text, node);
+    }
+    node.flags |= TextContentFlag;
+    return true;
+  }
+
+  function claimText(root: R, node: F, text: string, parent: F): TextInstance {
     const hydratable = root.nextHydratableInstance;
-    const text = String(node.props.nodeValue);
     const suppressHydrationWarning =
-      (node.return?.tag === HostTag &&
-        node.return.props.suppressHydrationWarning === true) ||
+      (parent.tag === HostTag &&
+        parent.props.suppressHydrationWarning === true) ||
       (root.hydrationScope?.kind === "suspense" &&
         root.hydrationScope.state.wasPending);
 
@@ -2597,12 +2627,9 @@ export function createRenderer<Container, Instance, TextInstance>(
       throwHydrationMismatch(root, node, "text");
     }
 
-    node.stateNode = hydratable as TextInstance;
-    record(root.attempt, node, UpdateFlag);
     root.nextHydratableInstance =
       hydrationHost.getNextHydratableSibling(hydratable);
-
-    return true;
+    return hydratable as TextInstance;
   }
 
   // Whether the server rendered this part of the tree too.
@@ -2670,7 +2697,8 @@ export function createRenderer<Container, Instance, TextInstance>(
 
     if (root.hydratingRawText === node) {
       root.hydratingRawText = null;
-      const text = collectRawText(node.child);
+      const text =
+        hostTextContent(node.props.children) ?? collectRawText(node.child);
       const suppress =
         node.props.suppressHydrationWarning === true ||
         (scope.kind === "suspense" && scope.state.wasPending);
@@ -2678,28 +2706,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       if (text === null || !host.canHydrateRawText!(instance, text, suppress)) {
         throwHydrationMismatch(root, node, "text");
       }
-      const single =
-        node.child !== null &&
-        node.child.tag === TextTag &&
-        node.child.sibling === null
-          ? node.child
-          : null;
-      const first =
-        single !== null
-          ? hydrationHost.getFirstHydratableChild(instance)
-          : null;
-      if (
-        single !== null &&
-        first !== null &&
-        hydrationHost.getNextHydratableSibling(first) === null &&
-        hydrationHost.canHydrateTextInstance(first, text, true)
-      ) {
-        single.stateNode = first as TextInstance;
-        single.flags &= ~PlacementFlag;
-        record(root.attempt, single, UpdateFlag);
-      } else {
-        node.flags |= TextContentFlag;
-      }
+      node.flags |= TextContentFlag;
     } else if (
       root.nextHydratableInstance !== null &&
       !(
@@ -2837,26 +2844,20 @@ export function createRenderer<Container, Instance, TextInstance>(
       : context.defaultValue;
   }
 
-  function shouldUseHostTextContent(node: F, root: R): boolean {
-    return (
-      host.setTextContent !== undefined &&
-      // A host in a portal, or one created out-of-band during hydration
-      // (hoisted instance), renders fresh: its text must replace any server
-      // content wholesale rather than match against it.
-      (!isHydrating(root) || hydrationBypassedHost(node)) &&
-      // Hydration adopted the text as a child fiber (it had to match the
-      // server's text node); keep that shape on re-renders. Collapsing to
-      // textContent would delete the adopted fiber and rewrite identical
-      // text — flag noise that reads as a real mutation (and made view
-      // transitions animate the first post-hydration commit).
-      !adoptedSingleTextChild(node) &&
-      hostTextContent(node.props.children) !== null
-    );
+  function directHostText(node: F): string | null {
+    return host.setTextContent !== undefined &&
+      !keepsTextFiber(node, node.alternate?.child ?? node.child)
+      ? hostTextContent(node.props.children)
+      : null;
   }
 
-  function adoptedSingleTextChild(node: F): boolean {
-    const child = node.alternate?.child ?? node.child;
-    return child !== null && child.tag === TextTag && child.sibling === null;
+  // Singletons can have nodes that Fig doesn't own, so their text always gets a
+  // fiber. Other hosts whose only child is text only have one if they hydrated.
+  function keepsTextFiber(node: F, child: F | null): boolean {
+    return (
+      isSingletonFiber(node) ||
+      (child !== null && child.tag === TextTag && child.sibling === null)
+    );
   }
 
   function hydrationBypassedHost(node: F): boolean {
@@ -4618,17 +4619,11 @@ export function createRenderer<Container, Instance, TextInstance>(
   }
 
   function hostTextContentChanged(current: F, next: Props): boolean {
-    // Compare with the last rendered children, not committedProps: replacing a
-    // hydration-adopted text needs no host update, so committedProps can still
-    // hold text that is long gone.
     const previous = current.props;
     if (previous.children === next.children && current.child === null)
       return false;
-    if (hasUnsafeHTML(next)) return false;
-    // Hydration-adopted single-text children keep their fiber shape: the
-    // text fiber owns updates (commitTextUpdate). Setting textContent here
-    // would replace the very node that fiber points at.
-    if (adoptedSingleTextChild(current)) return false;
+    if (hasUnsafeHTML(next) || keepsTextFiber(current, current.child))
+      return false;
 
     const previousText = hostTextContent(previous.children);
     const nextText = hostTextContent(next.children);
@@ -5450,10 +5445,17 @@ export function createRenderer<Container, Instance, TextInstance>(
       (node.flags & HydrationFlag) !== 0 &&
       host.commitHydratedInstance !== undefined
     ) {
-      host.commitHydratedInstance(node.stateNode as Instance, node.props);
       if ((node.flags & TextContentFlag) !== 0) {
-        host.setTextContent?.(node.stateNode as Instance, "");
+        host.setTextContent?.(
+          node.stateNode as Instance,
+          hostTextContent(node.props.children) ?? "",
+        );
       }
+      host.commitHydratedInstance(
+        node.stateNode as Instance,
+        node.props,
+        node.type as string,
+      );
     } else {
       const previousProps = previousCommittedProps(node);
 

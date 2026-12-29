@@ -30,7 +30,7 @@ Dehydrated Suspense and Activity boundaries capture their canonical `useId` path
 
 Server HTML that has not hydrated moves as a unit. When an update moves a dehydrated boundary, the commit moves everything from the Suspense start marker through its end marker, or the Activity `<template>`. If the same commit also hydrates the boundary, it does that after the move, in the new place. A dehydrated boundary that stays is an insertion point: new siblings before it go before its first marker or its `<template>`.
 
-Single-text host children hydrate as text fibers and keep that shape. Fig does not collapse them into a `textContent` shortcut on the next update, because doing so would replace identical DOM and create a fake mutation for view transitions. Whether a host's text changed is decided against its last rendered children, not its last committed props: replacing the hydrated text fiber needs no host update, so the committed props may still hold that text.
+A host whose children are only text hydrates without a text fiber, the same as when it mounts on the client. The exceptions are a document's `html`, `head`, and `body`, and a host whose element also has other nodes, such as a skipped script or what an extension added. Their text gets a fiber, so that updates leave those nodes alone. The text is checked against the server's text node when the host claims its element. The commit writes the text to that node in place, which changes nothing when it is equal, so a view transition does not see a fake mutation.
 
 ## Event Replay
 
