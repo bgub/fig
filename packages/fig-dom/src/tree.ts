@@ -5,6 +5,7 @@ export const svgNamespace = "http://www.w3.org/2000/svg";
 export function visitElementSubtree(
   node: Node,
   visitor: (element: Element) => void,
+  subtrees?: WeakSet<Node>,
 ): void {
   if (!isElementNode(node)) return;
 
@@ -12,19 +13,29 @@ export function visitElementSubtree(
   // Snapshot the entire original element set before the first callback so a
   // callback cannot hide a later descendant by mutating its parent first.
   const elements: Element[] = [];
-  collectElementSubtree(node, elements);
+  collectElementSubtree(node, elements, subtrees);
   for (const element of elements) {
     visitor(element);
   }
 }
 
-function collectElementSubtree(node: Element, elements: Element[]): void {
+function collectElementSubtree(
+  node: Element,
+  elements: Element[],
+  subtrees?: WeakSet<Node>,
+): void {
+  if (subtrees?.has(node) === false) return;
   elements.push(node);
 
   for (let child = node.firstChild; child !== null; child = child.nextSibling) {
-    if (isElementNode(child)) collectElementSubtree(child, elements);
+    if (isElementNode(child)) collectElementSubtree(child, elements, subtrees);
   }
 }
+
+// New elements that have events or binds, or contain some. Most have neither, so
+// attaching a new tree only has to look at these. An element that is already in
+// the document attaches its own when it gets them.
+export const withBehavior = new WeakSet<Node>();
 
 export function isElementNode(node: unknown): node is Element {
   return node != null && (node as { nodeType?: unknown }).nodeType === 1;

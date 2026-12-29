@@ -13,7 +13,7 @@ import {
   withCurrentTarget,
   withPropagationState,
 } from "./event-propagation.ts";
-import { isElementNode, parentOf } from "./tree.ts";
+import { isElementNode, parentOf, withBehavior } from "./tree.ts";
 
 /** Describes container. */
 export type Container = Document | DocumentFragment | Element;
@@ -202,6 +202,7 @@ export function updateEvents(
     for (const slot of previous.values()) removeEventSlot(element, slot);
   }
   eventSlots.set(element, next);
+  withBehavior.add(element);
 }
 
 export function attachElementEvents(element: Element): void {

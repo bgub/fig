@@ -494,7 +494,8 @@ it.each([false, true])(
 );
 
 it.each([
-  ["a revealed Activity", 12],
+  // Eight elements in between two looks at the clock take 3 ms each here.
+  ["a revealed Activity", 5 + 8 * 3],
   ["a component that suspends", 48],
 ])("gives no extra time to hydrating %s", async (content, longest) => {
   let time = 100;

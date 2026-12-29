@@ -7,6 +7,7 @@ const javascriptProtocol =
 /** Replace script URLs before writing a host attribute or escaping it for HTML. */
 export function sanitizeUrlAttribute(name: string, value: string): string {
   if (
+    value.includes(":") &&
     /^(href|src|action|formaction|xlink:href)$/i.test(name) &&
     javascriptProtocol.test(value)
   ) {

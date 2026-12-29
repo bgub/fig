@@ -459,5 +459,5 @@ function reserved(name: string): boolean {
 }
 
 function event(name: string): boolean {
-  return /^on[A-Z]/.test(name);
+  return name.startsWith("on") && /^on[A-Z]/.test(name);
 }
