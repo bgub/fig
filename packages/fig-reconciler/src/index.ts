@@ -1194,8 +1194,10 @@ export function createRenderer<Container, Instance, TextInstance>(
     if (commitCoordinator === coordinator) return;
     if (commitCoordinator !== null) {
       throw new Error(
-        `Cannot install commit coordinator "${coordinator.name}": commit ` +
-          `coordination is already owned by "${commitCoordinator.name}".`,
+        __DEV__
+          ? `Cannot install commit coordinator "${coordinator.name}": commit ` +
+              `coordination is already owned by "${commitCoordinator.name}".`
+          : "Commit coordination is already owned.",
       );
     }
     commitCoordinator = coordinator;
@@ -4677,7 +4679,9 @@ export function createRenderer<Container, Instance, TextInstance>(
     function captureFinished(): void {
       if (!settled)
         throw new Error(
-          "A commit coordinator cannot finish capture before running the mutation transaction.",
+          __DEV__
+            ? "A commit coordinator cannot finish capture before running the mutation transaction."
+            : "Invalid commit result.",
         );
       released = true;
       if (!deferred || root.pendingCapture !== interrupt) return;
@@ -4703,7 +4707,9 @@ export function createRenderer<Container, Instance, TextInstance>(
       runMutation(afterMutation) {
         if (started)
           throw new Error(
-            "A commit coordinator may run its mutation transaction only once.",
+            __DEV__
+              ? "A commit coordinator may run its mutation transaction only once."
+              : "Invalid commit result.",
           );
         started = true;
         if (abandoned) {
