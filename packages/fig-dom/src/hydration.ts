@@ -101,7 +101,8 @@ export function attachHydration(): void {
     getNextHydratableSibling: (node: Element | TextLike) =>
       nextHydratableNode(node.nextSibling as HydrationNode | null),
     canHydrateInstance: (node: Element | TextLike, type: string) =>
-      isElementNode(node) && elementName(node) === lowerCaseName(type),
+      (node as Element).localName === type ||
+      (isElementNode(node) && elementName(node) === lowerCaseName(type)),
     canHydrateTextInstance: (
       node: Element | TextLike,
       text: string,
@@ -119,9 +120,9 @@ export function attachHydration(): void {
     // an unmatched tail instead of clearing the document and its stylesheets.
     canRetainHydrationTail: (instance: Element) =>
       isDocumentShellName(elementName(instance)),
-    commitHydratedInstance: (element: Element, props: Props) => {
+    commitHydratedInstance: (element: Element, props: Props, type: string) => {
       restoreServerDisplay(element);
-      hydrateElement(element, props);
+      hydrateElement(element, props, type);
     },
     setDehydratedSuspenseVisibility,
     getActivityBoundary: (node: Element | TextLike, owner: string | null) => {
@@ -378,9 +379,8 @@ function hydratableFirstChild(
   if (props !== undefined) {
     if (!isEmptyPropValue(props.unsafeHTML)) return null;
     if (
-      isElementNode(parent) &&
-      elementName(parent) === "textarea" &&
-      (props.value !== undefined || props.defaultValue !== undefined)
+      (props.value !== undefined || props.defaultValue !== undefined) &&
+      elementName(parent as Element) === "textarea"
     ) {
       return null;
     }
@@ -402,13 +402,14 @@ function nextHydratableNode(
   node: HydrationNode | null,
 ): Element | TextLike | null {
   let current = node;
-  while (
-    current !== null &&
-    ((current.nodeType === 8 && current.nodeValue === TEXT_SEPARATOR_DATA) ||
-      current.nodeType === 10 ||
-      (isElementNode(current) &&
-        current.getAttribute(HYDRATION_SKIP_ATTRIBUTE) !== null))
-  ) {
+  while (current !== null) {
+    const type = current.nodeType;
+    const skipped =
+      type === 1
+        ? (current as Element).getAttribute(HYDRATION_SKIP_ATTRIBUTE) !== null
+        : type === 10 ||
+          (type === 8 && current.nodeValue === TEXT_SEPARATOR_DATA);
+    if (!skipped) break;
     current = current.nextSibling as HydrationNode | null;
   }
   return current as Element | TextLike | null;
@@ -423,9 +424,9 @@ function matchesRawText(
   text: string | null,
   suppressHydrationWarning?: boolean,
 ): boolean {
-  if (!isHtmlElement(instance)) return false;
   const type = elementName(instance);
   if (type !== "script" && type !== "style") return false;
+  if (!isHtmlElement(instance)) return false;
   if (text === null) return true;
   if (suppressHydrationWarning === true) return true;
   // HTML parsers normalize line breaks, and raw text has no escape for them.

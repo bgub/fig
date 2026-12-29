@@ -113,13 +113,15 @@ const hiddenDisplays = new WeakMap<
   }
 >();
 const hiddenBoundaries = new WeakSet<Node>();
+// Hiding server content is rare, and a WeakMap is slow to ask about each node.
+let hasHidden = false;
 
 export function serverText(node: Node): string | null {
-  return hiddenText.get(node) ?? node.nodeValue;
+  return (hasHidden ? hiddenText.get(node) : undefined) ?? node.nodeValue;
 }
 
 export function restoreServerDisplay(element: Element): void {
-  const saved = hiddenDisplays.get(element);
+  const saved = hasHidden ? hiddenDisplays.get(element) : undefined;
   if (saved === undefined) return;
   hiddenDisplays.delete(element);
   const { style } = element as HTMLElement;
@@ -132,8 +134,10 @@ export function setDehydratedSuspenseVisibility(
   hidden: boolean,
 ): void {
   if (start.parentNode === null || start.parentNode !== end.parentNode) return;
-  if (hidden) hiddenBoundaries.add(start);
-  else if (!hiddenBoundaries.delete(start)) return;
+  if (hidden) {
+    hasHidden = true;
+    hiddenBoundaries.add(start);
+  } else if (!hiddenBoundaries.delete(start)) return;
 
   for (
     let node = start.nextSibling;

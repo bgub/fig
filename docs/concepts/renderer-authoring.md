@@ -41,7 +41,7 @@ The hoisted update hook owns the complete update, including text. If it returns 
 
 ## Hydration Capabilities
 
-General host hydration requires methods for finding hydratable children and siblings, adopting element and text instances, and clearing the container. `commitHydratedInstance` is optional.
+General host hydration requires methods for finding hydratable children and siblings, adopting element and text instances, and clearing the container. `commitHydratedInstance(instance, props, type)` is optional. So is `hasOnlyText(instance)`, which returns whether an instance has nothing but one text node. Fig then hydrates its text with `setTextContent` instead of a text fiber.
 
 Suspense hydration adds a complete group for:
 

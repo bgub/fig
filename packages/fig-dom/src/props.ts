@@ -269,7 +269,11 @@ function reactChangeUsesInputEvent(type: string, props: Props): boolean {
   );
 }
 
-export function hydrateElement(element: Element, nextProps: Props): void {
+export function hydrateElement(
+  element: Element,
+  nextProps: Props,
+  type: string = element.localName,
+): void {
   // Snapshot before the update applies: updateElement writes the client
   // style prop into the same declaration and runs the bind callback (which
   // may set attributes), so a post-update enumeration could not tell
@@ -283,7 +287,7 @@ export function hydrateElement(element: Element, nextProps: Props): void {
       hydratedStyles.length > 0 && serverStyles.length === 0;
     const serverAttributes = attributeNames(element);
 
-    setInitialProps(element, element.localName, nextProps, hydratingUpdate);
+    setInitialProps(element, type, nextProps, hydratingUpdate);
 
     if (nextProps.suppressHydrationWarning !== true) {
       warnExtraHydratedAttributes(
@@ -297,7 +301,7 @@ export function hydrateElement(element: Element, nextProps: Props): void {
     return;
   }
 
-  setInitialProps(element, element.localName, nextProps, hydratingUpdate);
+  setInitialProps(element, type, nextProps, hydratingUpdate);
 }
 
 // Server-only attributes and styles are preserved (extensions and internal

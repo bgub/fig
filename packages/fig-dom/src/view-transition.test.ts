@@ -1461,7 +1461,7 @@ describe("ViewTransition", () => {
     }
   });
 
-  it("updates hydrated single-text content through its kept text fiber", async () => {
+  it("updates hydrated text in place", async () => {
     const container = document.createElement("div");
     container.innerHTML = "<section>First</section>";
     document.body.append(container);

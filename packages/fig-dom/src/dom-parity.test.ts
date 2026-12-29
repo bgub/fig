@@ -102,6 +102,36 @@ describe("DOM hydration parity", () => {
     },
   );
 
+  it.each([
+    ["after", 'hello<i data-fig-hydration-skip=""></i>'],
+    ["before", '<i data-fig-hydration-skip=""></i>hello'],
+    ["a separator of", "<!--,-->hello<!--,-->"],
+  ])("keeps the node %s hydrated text", (_name, content) => {
+    const container = document.createElement("div");
+    container.innerHTML = `<p>${content}</p>`;
+    const nodes = [...container.firstChild!.childNodes];
+    let root!: FigRoot;
+    flushSync(() => {
+      root = hydrateRoot(container, h("p", null, "hello"));
+    });
+    roots.push(root);
+    expect([...container.firstChild!.childNodes]).toEqual(nodes);
+    flushSync(() => root.render(h("p", null, "bye")));
+    expect([...container.firstChild!.childNodes]).toEqual(nodes);
+    expect(container.innerHTML).toBe(
+      `<p>${content.replace("hello", "bye")}</p>`,
+    );
+  });
+
+  it("keeps the default value of a hydrated textarea with an empty child", () => {
+    const container = document.createElement("div");
+    container.innerHTML = "<textarea>hello</textarea>";
+    flushSync(() =>
+      roots.push(hydrateRoot(container, h("textarea", { value: "hello" }, ""))),
+    );
+    expect(container.querySelector("textarea")!.defaultValue).toBe("hello");
+  });
+
   it("replaces hydrated text without updating unchanged props", () => {
     const container = document.createElement("div");
     container.innerHTML = '<select><option value="a">hello</option></select>';
@@ -121,37 +151,23 @@ describe("DOM hydration parity", () => {
     expect(setAttribute).not.toHaveBeenCalled();
   });
 
-  it("does not animate when a portal joins hydrated text", async () => {
+  it("keeps hydrated text when a portal joins and leaves it", () => {
     const container = document.createElement("div");
     const target = document.createElement("div");
     document.body.append(container, target);
     container.innerHTML = "<p>hello</p>";
-    const start = vi.fn((update: () => void) => {
-      update();
-      return { finished: Promise.resolve(), ready: Promise.resolve() };
+    let root!: FigRoot;
+    flushSync(() => {
+      root = hydrateRoot(container, h("p", null, "hello"));
     });
-    Object.defineProperty(document, "startViewTransition", {
-      configurable: true,
-      value: start,
-    });
-    try {
-      const app = (children: FigNode) =>
-        h(ViewTransition, { name: "box" }, h("p", null, children));
-      let root!: FigRoot;
-      flushSync(() => {
-        root = hydrateRoot(container, app("hello"));
-      });
-      roots.push(root);
-      await act(() =>
-        transition(() =>
-          root.render(app(["hello", createPortal(b("modal"), target)])),
-        ),
-      );
-      expect(target.innerHTML).toBe("<b>modal</b>");
-      expect(start).not.toHaveBeenCalled();
-    } finally {
-      Reflect.deleteProperty(document, "startViewTransition");
-    }
+    roots.push(root);
+    const portal = createPortal(b("modal"), target);
+    flushSync(() => root.render(h("p", null, ["hello", portal])));
+    expect(container.innerHTML).toBe("<p>hello</p>");
+    expect(target.innerHTML).toBe("<b>modal</b>");
+    flushSync(() => root.render(h("p", null, "hello")));
+    expect(container.innerHTML).toBe("<p>hello</p>");
+    expect(target.innerHTML).toBe("");
   });
 
   for (const [name, headHtml, loaders] of [

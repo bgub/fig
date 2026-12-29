@@ -103,6 +103,7 @@ export const hostConfig: HostConfig<Container, Element, TextLike> = {
     else if (instance.firstChild !== null || text !== "")
       instance.textContent = text;
   },
+  hasOnlyText,
   resolveSingletonInstance: documentSingleton,
   acquireSingletonInstance: (instance, props) => {
     removeAttributes(instance);
