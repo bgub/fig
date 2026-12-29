@@ -4,6 +4,7 @@ import {
   runWithEventPriority,
 } from "@bgub/fig-reconciler";
 import type {
+  ListenerKind,
   NativeEventDescriptor,
   RestoreDescriptor,
 } from "./event-descriptor.ts";
@@ -22,8 +23,8 @@ type RootRun = <T>(callback: () => T) => T;
 type EventDescriptor = NativeEventDescriptor | RestoreDescriptor;
 
 interface EventSlot {
-  // From the latest render. An update can only replace it with one that listens
-  // for the same event in the same way.
+  // From the latest render. An update only replaces it with one that needs the
+  // same listener.
   descriptor: EventDescriptor;
   controller: AbortController | null;
   // Counts scheduled restorations; only the latest one runs.
@@ -43,18 +44,10 @@ interface DispatchEntry {
   slot: EventSlot;
 }
 
-interface ListenerKind {
-  capture: boolean;
-  // null stands for both.
-  passive: boolean | null;
-  type: string;
-}
-
 // Doubles as its own listener options.
 interface RootListener extends ListenerKind {
   count: number;
   listener: EventListener;
-  passive: boolean;
   release(this: void): void;
 }
 
@@ -171,15 +164,11 @@ export function updateEvents(
   let root: Container | null | undefined;
 
   for (const descriptor of descriptors) {
-    let slot = previous?.find(
-      (old) =>
-        old.descriptor.slot === descriptor.slot &&
-        listensFor(old.descriptor, {
-          type: descriptor.type,
-          capture: isCapture(descriptor),
-          passive: isPassive(descriptor),
-        }),
-    );
+    let slot = previous?.find((old) => old.descriptor.slot === descriptor.slot);
+    if (slot !== undefined && !sameListener(slot.descriptor, descriptor)) {
+      removeEventSlot(element, slot);
+      slot = undefined;
+    }
     if (slot === undefined) {
       if (root === undefined) root = rootFor(element);
       slot = {
@@ -202,22 +191,9 @@ export function updateEvents(
   markUnattached(element);
 }
 
-function isCapture(descriptor: EventDescriptor): boolean {
-  return descriptor.options?.capture === true;
-}
-
-function isPassive(descriptor: EventDescriptor): boolean {
-  return descriptor.options?.passive === true;
-}
-
-function listensFor(
-  descriptor: EventDescriptor,
-  { type, capture, passive }: ListenerKind,
-): boolean {
+function sameListener(a: ListenerKind, b: ListenerKind): boolean {
   return (
-    descriptor.type === type &&
-    isCapture(descriptor) === capture &&
-    (passive === null || isPassive(descriptor) === passive)
+    a.type === b.type && a.capture === b.capture && a.passive === b.passive
   );
 }
 
@@ -282,7 +258,7 @@ function removeEventSlot(element: Element, slot: EventSlot): void {
 
 function dispatchRootEvent(
   root: Container,
-  kind: ListenerKind,
+  { capture, passive }: ListenerKind,
   event: Event,
 ): void {
   const listenerTarget = event.currentTarget as Container;
@@ -291,7 +267,13 @@ function dispatchRootEvent(
   if (listenerTargetFor(event.target, root) !== listenerTarget) return;
   if (eventHydration?.guard(root, event) === "blocked") return;
 
-  const entries = extractDispatches(root, listenerTarget, kind, event);
+  const entries = extractDispatches(
+    root,
+    listenerTarget,
+    capture,
+    passive,
+    event,
+  );
   if (entries.length === 0) return;
 
   withPropagationState(event, false, (state) =>
@@ -310,17 +292,11 @@ export function dispatchReplayedRootEvent(
   listenerTarget: Container,
   event: Event,
 ): void {
-  const { type } = event;
   withPropagationState(event, true, (state) => {
     for (const capture of [true, false]) {
       invokeDispatches(
         root,
-        extractDispatches(
-          root,
-          listenerTarget,
-          { type, capture, passive: null },
-          event,
-        ),
+        extractDispatches(root, listenerTarget, capture, null, event),
         event,
         state,
       );
@@ -332,22 +308,29 @@ export function dispatchReplayedRootEvent(
 function extractDispatches(
   root: Container,
   listenerTarget: Container,
-  kind: ListenerKind,
+  capture: boolean,
+  passive: boolean | null,
   event: Event,
 ): DispatchEntry[] {
   const path = eventPath(root, listenerTarget, event);
   const entries: DispatchEntry[] = [];
-  const step = kind.capture ? -1 : 1;
+  const step = capture ? -1 : 1;
 
   for (
-    let index = kind.capture ? path.length - 1 : 0;
+    let index = capture ? path.length - 1 : 0;
     index >= 0 && index < path.length;
     index += step
   ) {
     const element = path[index];
     for (const slot of eventSlots.get(element) ?? []) {
-      if (slot.root === root && listensFor(slot.descriptor, kind))
-        entries.push({ descriptor: slot.descriptor, element, slot });
+      const { descriptor } = slot;
+      if (
+        slot.root === root &&
+        descriptor.type === event.type &&
+        descriptor.capture === capture &&
+        (passive === null || descriptor.passive === passive)
+      )
+        entries.push({ descriptor, element, slot });
     }
   }
 
@@ -443,9 +426,7 @@ function attachEventSlot(
   root: Container | null,
   slot: EventSlot,
 ): void {
-  const { type } = slot.descriptor;
-  const capture = isCapture(slot.descriptor);
-  const passive = isPassive(slot.descriptor);
+  const { type, capture, passive } = slot.descriptor;
 
   if (nonDelegatedEvents.has(type)) {
     // The root scopes dispatch (root.data.run and friends), same as the
@@ -467,7 +448,7 @@ function attachEventSlot(
   const { listeners, targets } = containerRecords.get(root)!;
   let entry: RootListener | undefined;
   for (const listener of listeners) {
-    if (listensFor(slot.descriptor, listener)) entry = listener;
+    if (sameListener(slot.descriptor, listener)) entry = listener;
   }
   if (entry === undefined) {
     entry = {
@@ -495,7 +476,7 @@ function detachEventSlot(element: Element, slot: EventSlot): void {
     element.removeEventListener(
       slot.descriptor.type,
       listener,
-      isCapture(slot.descriptor),
+      slot.descriptor.capture,
     );
   else if (listener !== null && --listener.count === 0) listener.release();
 }

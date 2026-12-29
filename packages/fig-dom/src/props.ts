@@ -132,8 +132,8 @@ function applyProp(
   options: HostUpdateOptions & { assetOwner?: AssetResourceOwner },
 ): void {
   if (name === "mix" || name === "bind") return;
-  const previous = previousProps[name];
-  const next = nextProps[name];
+  const previous = ownProp(previousProps, name);
+  const next = ownProp(nextProps, name);
 
   if (name === "unsafeHTML") {
     if (options.hydrating === true) unsafeHTMLValue(next);
@@ -178,6 +178,10 @@ function applyProp(
       next,
       options.hydrating,
     );
+}
+
+function ownProp(props: Props, name: string): unknown {
+  return Object.hasOwn(props, name) ? props[name] : undefined;
 }
 
 // Dev-only, deduped by key: silently dropping a prop the author clearly

@@ -4624,7 +4624,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     for (const key in previous) {
       if (key === "children" || !Object.hasOwn(previous, key)) continue;
       previousCount += 1;
-      if (previous[key] !== next[key] || !(key in next)) return true;
+      if (previous[key] !== next[key] || !Object.hasOwn(next, key)) return true;
     }
 
     let nextCount = 0;

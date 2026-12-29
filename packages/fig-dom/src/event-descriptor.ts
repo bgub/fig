@@ -14,20 +14,25 @@ export type EventCallback<E extends Event = Event> = (
   signal: AbortSignal,
 ) => void;
 
-export interface NativeEventDescriptor<E extends Event = Event> {
-  readonly slot: string;
+/** Which listener an event needs. */
+export interface ListenerKind {
   readonly type: string;
+  readonly capture: boolean;
+  readonly passive: boolean;
+}
+
+export interface NativeEventDescriptor<
+  E extends Event = Event,
+> extends ListenerKind {
+  readonly slot: string;
   readonly callback: EventCallback<E>;
-  readonly options?: EventOptions;
   readonly restore?: undefined;
 }
 
 /** Resets a controlled element after its handlers have seen an edit. */
-export interface RestoreDescriptor {
+export interface RestoreDescriptor extends ListenerKind {
   readonly slot: string;
-  readonly type: string;
   readonly callback?: undefined;
-  readonly options?: undefined;
   readonly restore: (element: Element) => void;
 }
 
@@ -63,7 +68,8 @@ function getEventMixin() {
       }
       descriptors.push({
         callback,
-        options,
+        capture: options?.capture === true,
+        passive: options?.passive === true,
         slot: mixinSlot(context),
         type,
       });

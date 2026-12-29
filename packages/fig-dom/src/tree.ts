@@ -7,22 +7,25 @@ export const svgNamespace = "http://www.w3.org/2000/svg";
 // the DOM. An element that is already there attaches its own when it gets them.
 const unattached = new WeakMap<Node, Element[]>();
 
-export function markUnattached(element: Element): Element[] {
+export function markUnattached(element: Element, child?: Element): void {
+  if (element.parentNode !== null) return;
   let children = unattached.get(element);
   if (children === undefined) unattached.set(element, (children = []));
-  return children;
+  if (child !== undefined) children.push(child);
 }
 
 export function appendUnattached(parent: Element, child: Node): void {
-  if (unattached.has(child)) markUnattached(parent).push(child as Element);
+  if (unattached.has(child)) markUnattached(parent, child as Element);
 }
 
+// A custom element may take out children as it connects. They stay marked until
+// they are inserted again.
 export function takeUnattached(
   node: Node,
   elements: Element[] = [],
 ): Element[] {
   const children = unattached.get(node);
-  if (children !== undefined) {
+  if (children !== undefined && node.parentNode !== null) {
     unattached.delete(node);
     elements.push(node as Element);
     for (const child of children) takeUnattached(child, elements);

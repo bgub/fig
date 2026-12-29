@@ -43,7 +43,7 @@
     },
     {
       "path": "packages/fig-dom/dist/index.js",
-      "limit": "42.5 kB"
+      "limit": "42.6 kB"
     },
     {
       "path": "packages/fig-headless/dist/accordion.js",
@@ -200,7 +200,7 @@
     {
       "name": "Fig DOM createRoot without View Transitions",
       "path": "scripts/size-fixtures/fig-dom-base.mjs",
-      "limit": "31.3 kB"
+      "limit": "31.4 kB"
     },
     {
       "name": "Fig DOM createRoot with View Transitions",
