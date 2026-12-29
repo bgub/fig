@@ -65,7 +65,7 @@ The `data` handle belongs to this request. Passing `dataStore` adopts a store po
 
 Data read inside Suspense boundaries streams by default: each reveal is preceded by a `d` operation carrying the rows its content read (see [Suspense Streaming](./suspense-streaming.md#streamed-data)). `streamData: false` disables it; `streamData: { filter }` excludes entries an adapter transports another way. `takeData()` returns the settled entries not yet delivered or scheduled, honoring that filter, and marks them delivered. Call it where the document places its hydration snapshot, before the client bootstrap. It leaves out the shell reads' opted-in `transfer` dependencies, which stream after the shell behind markers the renderer places ahead of it ([data.md](./data.md#transfer-rules)). `getData()` still returns the full snapshot.
 
-`renderToHtml` buffers the exact streamed output after `allReady`, including reveal scripts. It is useful for response caching and snapshots, but it is not React's settled `renderToString`.
+`renderToHtml` returns the exact output that a stream consumer which keeps up receives, including reveal scripts, once all work is done. It is useful for response caching and snapshots, but it is not React's settled `renderToString`.
 
 Function components may return promises. The renderer invokes the component once, retains that promise as a child slot, and resumes the slot through normal streaming when it resolves.
 

@@ -4,7 +4,11 @@
  * @module
  */
 import type { FigNode } from "@bgub/fig";
-import { createServerRenderRequest } from "./renderer.ts";
+import {
+  createServerRenderRequest,
+  renderedHead,
+  renderHtml,
+} from "./renderer.ts";
 import type {
   ServerDocumentRenderResult,
   ServerFragmentRenderResult,
@@ -48,8 +52,8 @@ export function renderToDocumentStream(
 }
 
 /**
- * The streamed output, buffered: awaits `allReady` and concatenates exactly
- * the bytes a streaming client would have received — including the inline
+ * The streamed output, buffered: awaits `allReady` and returns exactly what a
+ * streaming client that keeps up would have received — including the inline
  * streaming runtime and boundary-reveal scripts when the tree suspends past
  * the shell. Right for caching responses and snapshotting wire output; it is
  * NOT React's `renderToString` (use `prerender` for settled, script-free
@@ -59,9 +63,7 @@ export async function renderToHtml(
   node: FigNode,
   options: ServerRenderOptions = {},
 ): Promise<string> {
-  const result = renderToStream(node, options);
-  await result.allReady;
-  return readStreamToString(result.stream);
+  return (await renderHtml(node, options)).html;
 }
 
 /** Document-mode {@link renderToHtml}: the streamed document, buffered. */
@@ -69,9 +71,7 @@ export async function renderToDocumentHtml(
   node: FigNode,
   options: ServerRenderOptions = {},
 ): Promise<string> {
-  const result = renderToDocumentStream(node, options);
-  await result.allReady;
-  return readStreamToString(result.stream);
+  return (await renderHtml(node, options, { document: true })).html;
 }
 
 /**
@@ -83,33 +83,16 @@ export async function prerender(
   options: ServerPrerenderOptions = {},
 ): Promise<ServerPrerenderResult> {
   const document = options.document === true;
-  const result = createServerRenderRequest(node, options, {
+  const { html, request } = await renderHtml(node, options, {
     document,
     prerender: true,
   });
 
-  await result.allReady;
-  const html = await readStreamToString(result.stream);
-
   return {
-    data: result.getData(),
-    head: document ? "" : result.getHead(),
+    data: request.dataStore.snapshot(),
+    head: document ? "" : renderedHead(request),
     html,
   };
-}
-
-async function readStreamToString(
-  stream: ReadableStream<Uint8Array>,
-): Promise<string> {
-  const reader = stream.getReader();
-  const textDecoder = new TextDecoder();
-  let output = "";
-
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return output + textDecoder.decode();
-    output += textDecoder.decode(value, { stream: true });
-  }
 }
 
 export type {

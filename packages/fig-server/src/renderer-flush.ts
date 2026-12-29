@@ -24,8 +24,12 @@ import {
   writeRuntime as writeProtocolRuntime,
   writeScript as writeProtocolScript,
 } from "./protocol.ts";
-import type { Request, Segment, SuspenseBoundary } from "./renderer.ts";
-import { streamFlowBlocked } from "./shared.ts";
+import type {
+  HtmlOutput,
+  Request,
+  Segment,
+  SuspenseBoundary,
+} from "./renderer.ts";
 
 export const documentHeadMarker = Symbol("fig.document-head");
 export const shellDataMarkersSlot = Symbol("fig.shell-data-markers-slot");
@@ -41,11 +45,10 @@ export type SegmentChunk =
   | { value: string };
 
 const RUNTIME_REF = "__figSSR";
-const textEncoder = new TextEncoder();
 
 export function flushCompletedQueues(request: Request): void {
-  const controller = request.controller;
-  if (controller === null || request.status === "closed") return;
+  const { output } = request;
+  if (output === null || request.status === "closed") return;
   if (request.pendingRootTasks > 0) return;
   if (request.prerender && request.abortableTasks.size > 0) return;
   if (request.flushing) return;
@@ -65,7 +68,7 @@ export function flushCompletedQueues(request: Request): void {
       // The document's snapshot (`takeData()`) delivers the shell's reads.
       request.pendingDataKeys?.clear();
       writeDataRows(request, request.shellDataRows.splice(0));
-      flushWriteBuffer(request, controller);
+      flushWriteBuffer(request, output);
     }
 
     // Stop at the first blocked drain; the stream's pull handler re-enters
@@ -73,26 +76,26 @@ export function flushCompletedQueues(request: Request): void {
     if (
       !drainBoundaryQueue(
         request,
-        controller,
+        output,
         request.clientRenderedBoundaries,
         flushClientRenderedBoundary,
       ) &&
       !drainBoundaryQueue(
         request,
-        controller,
+        output,
         request.completedBoundaries,
         flushCompletedBoundary,
       )
     ) {
       drainBoundaryQueue(
         request,
-        controller,
+        output,
         request.partialBoundaries,
         flushPartialBoundary,
       );
     }
 
-    flushWriteBuffer(request, controller);
+    flushWriteBuffer(request, output);
   } finally {
     request.flushing = false;
   }
@@ -109,10 +112,10 @@ export function flushCompletedQueues(request: Request): void {
     try {
       request.dispose();
     } catch (error) {
-      controller.error(error);
+      output.error(error);
       return;
     }
-    controller.close();
+    output.close();
   }
 }
 
@@ -654,12 +657,12 @@ function flushClientRenderedBoundary(
 // markup.
 function drainBoundaryQueue(
   request: Request,
-  controller: ReadableStreamDefaultController<Uint8Array>,
+  output: HtmlOutput,
   queue: Set<SuspenseBoundary>,
   flush: (request: Request, boundary: SuspenseBoundary) => void,
 ): boolean {
   for (;;) {
-    if (streamFlowBlocked(controller)) return true;
+    if (output.blocked()) return true;
     const first = queue.values().next();
     if (first.done === true) return false;
     flush(request, first.value);
@@ -667,7 +670,7 @@ function drainBoundaryQueue(
     // One encoded enqueue per drained boundary: keeps chunk boundaries at
     // meaningful stream points (consumers interleave companion content per
     // chunk) while still coalescing the per-attribute writes within.
-    flushWriteBuffer(request, controller);
+    flushWriteBuffer(request, output);
   }
 }
 
@@ -720,12 +723,9 @@ function writeChunk(
   );
 }
 
-function flushWriteBuffer(
-  request: Request,
-  controller: ReadableStreamDefaultController<Uint8Array>,
-): void {
+function flushWriteBuffer(request: Request, output: HtmlOutput): void {
   if (request.writeBuffer === "") return;
-  controller.enqueue(textEncoder.encode(request.writeBuffer));
+  output.write(request.writeBuffer);
   request.writeBuffer = "";
 }
 
