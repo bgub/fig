@@ -3108,6 +3108,58 @@ describe("promised transfer forms", () => {
       store.dispose();
     }
   });
+
+  it("evicts an abandoned preloaded pending load after speculative readData", async () => {
+    vi.useFakeTimers();
+    const signals: AbortSignal[] = [];
+    const resource = dataResource<[string], string>({
+      key: (id) => ["preload-speculative", id],
+      load: (_id, { signal }) => {
+        signals.push(signal);
+        return new Promise<string>(() => undefined);
+      },
+    });
+    const store = createRendererDataStore<object, null>({
+      getLane: () => null,
+      preloadRetentionMs: 100,
+      schedule: () => undefined,
+    });
+    try {
+      // Case 1: speculative render is abandoned before preloadRetentionMs elapses;
+      // the preload timer must remain armed and evict the unclaimed load.
+      store.preloadData(resource, "before-expiry");
+      const reads1: FigDataReads = new Map();
+      expect(() =>
+        store.readData(resource, ["before-expiry"], reads1),
+      ).toThrow();
+      store.releaseDataReads(reads1);
+      await vi.advanceTimersByTimeAsync(99);
+      expect(signals[0]?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signals[0]?.aborted).toBe(true);
+      expect(signals[0]?.reason).toBe("evicted");
+      expect(store.inspectDataEntries()).toEqual([]);
+
+      // Case 2: preloadRetentionMs elapses while the speculative render still
+      // holds the entry; once abandoned, the orphaned load must be evicted.
+      store.preloadData(resource, "after-expiry");
+      const reads2: FigDataReads = new Map();
+      expect(() =>
+        store.readData(resource, ["after-expiry"], reads2),
+      ).toThrow();
+      await vi.advanceTimersByTimeAsync(150);
+      expect(signals[1]?.aborted).toBe(false);
+
+      store.releaseDataReads(reads2);
+      await Promise.resolve();
+      expect(signals[1]?.aborted).toBe(true);
+      expect(signals[1]?.reason).toBe("evicted");
+      expect(store.inspectDataEntries()).toEqual([]);
+    } finally {
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
 });
 
 function waitForNextMacrotask(): Promise<void> {

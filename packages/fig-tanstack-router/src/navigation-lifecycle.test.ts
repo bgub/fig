@@ -182,6 +182,37 @@ describe("navigation broker", () => {
     expect(cancelInner).not.toHaveBeenCalled();
     unregister();
   });
+
+  it("skips a blocker unregistered while an earlier async blocker is awaiting", async () => {
+    const router = makeRouter();
+    let releaseFirst!: () => void;
+    const firstPending = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const unregisterFirst = registerNavigationBlocker(router, {
+      blockerFn: async () => {
+        await firstPending;
+        return false;
+      },
+      enableBeforeUnload: () => true,
+    });
+    const secondBlocker = vi.fn(() => true);
+    const unregisterSecond = registerNavigationBlocker(router, {
+      blockerFn: secondBlocker,
+      enableBeforeUnload: () => true,
+    });
+    const cancel = vi.fn();
+
+    runNavigationAttempt(router, cancel, () => router.history.push("/next"));
+    unregisterSecond();
+    releaseFirst();
+    await waitForPath(router, "/next");
+
+    expect(secondBlocker).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
+    expect(router.history.location.pathname).toBe("/next");
+    unregisterFirst();
+  });
 });
 
 function makeRouter() {

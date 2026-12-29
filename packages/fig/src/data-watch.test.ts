@@ -1710,4 +1710,62 @@ describe("data store review regressions", () => {
       store.dispose();
     }
   });
+
+  it("stops a push-only watch after async watch.fail() while held by a render read or subscriber", async () => {
+    const store = clientStore();
+    const { contexts, resource } = watched<string>();
+    const reads: FigDataReads = new Map();
+    const boundary = {};
+    const failure = new Error("stream error");
+    try {
+      // 1) Held by a speculative render read.
+      expect(() => store.readData(resource, ["render-held"], reads)).toThrow();
+      await flushMicrotasks();
+      expect(contexts).toHaveLength(1);
+      expect(contexts[0]?.signal.aborted).toBe(false);
+
+      contexts[0]!.fail(failure);
+      await flushMicrotasks();
+      expect(contexts[0]?.signal.aborted).toBe(true);
+      expect(contexts[0]?.signal.reason).toBe("released");
+      expect(store.inspectDataEntries()[0]).toMatchObject({
+        error: failure,
+        status: "rejected",
+      });
+      expect(store.inspectDataEntries()[0]?.watching).toBeUndefined();
+
+      // Late publish on the stopped watch must be ignored.
+      contexts[0]!.publish("stale-after-fail");
+      expect(store.inspectDataEntries()[0]).toMatchObject({
+        error: failure,
+        status: "rejected",
+      });
+      store.releaseDataReads(reads);
+
+      // 2) Held by a committed fallback subscriber.
+      const subReads: FigDataReads = new Map();
+      expect(() => store.readData(resource, ["sub-held"], subReads)).toThrow();
+      store.commitDataDependencies(boundary, subReads);
+      await flushMicrotasks();
+      expect(contexts).toHaveLength(2);
+      expect(contexts[1]?.signal.aborted).toBe(false);
+
+      contexts[1]!.fail(failure);
+      await flushMicrotasks();
+      expect(contexts[1]?.signal.aborted).toBe(true);
+      expect(contexts[1]?.signal.reason).toBe("released");
+      contexts[1]!.publish("stale-after-sub-fail");
+      expect(
+        store
+          .inspectDataEntries()
+          .find((e) => e.canonicalKey === '["watched","sub-held"]'),
+      ).toMatchObject({
+        error: failure,
+        status: "rejected",
+      });
+      store.releaseDataOwner(boundary);
+    } finally {
+      store.dispose();
+    }
+  });
 });
