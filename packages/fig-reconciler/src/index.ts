@@ -629,6 +629,7 @@ interface Hook<S = any> {
 // Shared by fibers with no hooks. A render allocates its own array on
 // the first write and may reuse the entire previous array on a clean pass.
 const NoHooks: readonly Hook[] = [];
+const NoProps: Props = {};
 
 // What hooks record on the fiber that renders them.
 const HookFlags =
@@ -4767,6 +4768,7 @@ export function createRenderer<Container, Instance, TextInstance>(
 
   function publishCommit(root: R, finishedWork: F): void {
     const hasDeletions = hasAnyFlag(finishedWork, DeletionFlag);
+    const deleted: F[] = [];
     const mutate = () => {
       try {
         const recoveringHydration = root.clearContainerBeforeCommit;
@@ -4774,7 +4776,7 @@ export function createRenderer<Container, Instance, TextInstance>(
           hydrationHost.clearContainer(root.container);
         }
         if (hasDeletions) {
-          commitDeletions(root);
+          commitDeletions(root, deleted);
         }
         if (__DEV__) assertDeletionCommitParity(finishedWork);
         if (!recoveringHydration) {
@@ -4893,6 +4895,7 @@ export function createRenderer<Container, Instance, TextInstance>(
         if (__DEV__) assertCaughtBoundaryErrorParity(root.current.child);
       } finally {
         scheduleReactiveEffects(root);
+        deleted.forEach(unlinkFibers);
       }
       if (__DEV__ && root.devtools) {
         emitDevtoolsCommit(host, root);
@@ -5106,10 +5109,10 @@ export function createRenderer<Container, Instance, TextInstance>(
       }
     }
 
-    root.current.stateNode = null;
     if (root.current.alternate !== null) {
       root.current.alternate.stateNode = null;
     }
+    unlinkFibers(root.current);
     const current = createRootFiber(root);
     current.memoizedProps = current.props;
     current.committedProps = current.props;
@@ -5553,7 +5556,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     );
   }
 
-  function commitDeletions(root: R): void {
+  function commitDeletions(root: R, deleted: F[]): void {
     const needsData = hasDataReads || root.hiddenStates.size > 0;
     for (const cursor of root.attempt.commitIndex) {
       if (cursor.deletions === null) continue;
@@ -5564,18 +5567,43 @@ export function createRenderer<Container, Instance, TextInstance>(
         if (needsData || hasAnyFlag(child, LiveHookStaticFlag)) {
           walkFiberSubtreePostOrder(
             child,
-            (deleted) =>
-              needsData || (deleted.subtreeFlags & LiveHookStaticFlag) !== 0,
-            (deleted) => {
-              if (needsData) deleteFiberDataOwner(deleted, root);
-              abortFiberHooks(deleted, false);
+            (node) =>
+              needsData || (node.subtreeFlags & LiveHookStaticFlag) !== 0,
+            (node) => {
+              if (needsData) deleteFiberDataOwner(node, root);
+              abortFiberHooks(node, false);
             },
           );
         }
         child.return = null;
         remove(child, parent);
+        deleted.push(child);
       }
       cursor.deletions = null;
+    }
+  }
+
+  // Code that still holds a state setter keeps its component's fiber, and an
+  // unsettled promise keeps its boundary's. This empties the fibers, so they
+  // don't keep the removed tree or its data in memory.
+  function unlinkFibers(top: F): void {
+    const nodes = [top];
+    for (let node = nodes.pop(); node !== undefined; node = nodes.pop()) {
+      const state = fiberSuspenseState(node);
+      for (let { child } = node; child !== null; child = child.sibling)
+        nodes.push(child);
+      if (state?.kind === "fallback") {
+        let child = state.primaryChild;
+        for (; child !== null; child = child.sibling) nodes.push(child);
+      }
+      node.return = node.child = node.sibling = node.alternate = null;
+      node.stateNode = node.boundaryState = node.hiddenPrimaryChild = null;
+      node.memoizedState = NoHooks;
+      node.effects = node.contextDependencies = null;
+      // A view transition still restores the hosts and calls onTransition.
+      if (node.tag === HostTag || node.tag === ViewTransitionTag) continue;
+      node.props = NoProps;
+      node.memoizedProps = node.committedProps = null;
     }
   }
 
