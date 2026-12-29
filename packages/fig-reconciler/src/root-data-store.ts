@@ -43,6 +43,8 @@ export function createRootDataStore(host: FigDataStoreHost): FigDataStore {
 
     inner = factory(host);
     buffered = null;
+    // Clear `pending` after installing `inner` so replay is non-reentrant;
+    // callbacks fired during replay observe the live store directly.
     if (pending !== null) {
       const ops = pending;
       pending = null;

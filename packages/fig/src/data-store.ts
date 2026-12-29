@@ -100,6 +100,8 @@ interface PendingLoad<T> {
   // Errors rejected by streamed holes inside this load's value; allocated
   // lazily on first attribution.
   errors?: WeakSet<object>;
+  // Set when this pending load's preload timer fired while held by a retainer.
+  expired?: boolean;
   promise: Promise<DataRefreshResult<T>>;
   resolve: (result: DataRefreshResult<T>) => void;
   watch?: true;
@@ -297,7 +299,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
     if (
       entry.pending !== null &&
       !entryHasValue(entry) &&
-      (!entry.isPreloadTimer || entry.pending.watch === true) &&
+      !entry.isPreloadTimer &&
       !isHeld(entry)
     ) {
       evictEntry(entry, "evicted");
@@ -870,7 +872,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
     if (
       entry.watchSource === null &&
       entry.watchController === null &&
-      (entry.pending === null || entryHasValue(entry))
+      !entry.pending?.expired
     ) {
       return;
     }
@@ -909,7 +911,14 @@ export function createRendererDataStore<Owner extends object, Lane>(
     else if (!wanted && entry.watchController !== null) {
       stopWatch(entry, "released");
     }
-    if (!wanted) abortOrphanedLoad(entry);
+    const pending = entry.pending;
+    if (
+      pending !== null &&
+      !isHeld(entry) &&
+      ((!wanted && pending.watch === true) || pending.expired)
+    ) {
+      evictEntry(entry, "evicted");
+    }
   }
 
   function holdDataRead(reads: FigDataReads, canonicalKey: string): void {
@@ -1198,6 +1207,9 @@ export function createRendererDataStore<Owner extends object, Lane>(
     entry.timer = scheduleStoreTimer(() => {
       entry.timer = null;
       entry.isPreloadTimer = false;
+      if (entry.pending !== null && !entryHasValue(entry)) {
+        entry.pending.expired = true;
+      }
       // At most one applies: a pending entry is never inactive.
       scheduleInactiveCleanup(entry);
       abortOrphanedLoad(entry);
@@ -1368,6 +1380,7 @@ function clearTimer<Owner extends object>(
   entry: Entry<Owner>,
   clearPreload = false,
 ): void {
+  if (clearPreload && entry.pending !== null) entry.pending.expired = false;
   if (entry.timer === null || (entry.isPreloadTimer && !clearPreload)) return;
   clearTimeout(entry.timer);
   entry.timer = null;

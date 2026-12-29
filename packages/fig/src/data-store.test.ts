@@ -3155,9 +3155,49 @@ describe("promised transfer forms", () => {
       expect(signals[1]?.aborted).toBe(true);
       expect(signals[1]?.reason).toBe("evicted");
       expect(store.inspectDataEntries()).toEqual([]);
+
+      // Case 3: dropping a speculative read without a preload must not cancel
+      // an ordinary in-flight loader.
+      const reads3: FigDataReads = new Map();
+      expect(() => store.readData(resource, ["ordinary"], reads3)).toThrow();
+      store.releaseDataReads(reads3);
+      await Promise.resolve();
+      expect(signals[2]?.aborted).toBe(false);
+      expect(
+        store
+          .inspectDataEntries()
+          .some((e) => e.canonicalKey === '["preload-speculative","ordinary"]'),
+      ).toBe(true);
     } finally {
       store.dispose();
       vi.useRealTimers();
+    }
+  });
+
+  it("keeps an infinite-retention preload alive when a speculative read is dropped", async () => {
+    let signal: AbortSignal | undefined;
+    const resource = dataResource<[], string>({
+      key: () => ["infinite-preload-speculative"],
+      load: ({ signal: loadSignal }) => {
+        signal = loadSignal;
+        return new Promise<string>(() => undefined);
+      },
+    });
+    const store = createRendererDataStore<object, null>({
+      getLane: () => null,
+      preloadRetentionMs: Number.POSITIVE_INFINITY,
+      schedule: () => undefined,
+    });
+    try {
+      store.preloadData(resource);
+      const reads: FigDataReads = new Map();
+      expect(() => store.readData(resource, [], reads)).toThrow();
+      store.releaseDataReads(reads);
+      await Promise.resolve();
+      expect(signal?.aborted).toBe(false);
+      expect(store.inspectDataEntries()).toHaveLength(1);
+    } finally {
+      store.dispose();
     }
   });
 });
