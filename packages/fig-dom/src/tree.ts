@@ -1,42 +1,15 @@
+import { lowerCaseName } from "@bgub/fig/internal";
+
 export const htmlNamespace = "http://www.w3.org/1999/xhtml";
 export const mathNamespace = "http://www.w3.org/1998/Math/MathML";
 export const svgNamespace = "http://www.w3.org/2000/svg";
-
-// New elements that have events or binds, or contain some, with their children
-// that do. Most have neither, so inserting a new tree doesn't look for them in
-// the DOM.
-const newBehavior = new WeakMap<Node, Element[]>();
-
-export function markBehavior(element: Element): void {
-  if (!newBehavior.has(element)) newBehavior.set(element, []);
-}
-
-export function appendBehavior(parent: Element, child: Node): void {
-  if (!newBehavior.has(child)) return;
-  markBehavior(parent);
-  newBehavior.get(parent)!.push(child as Element);
-}
-
-// Collects them, and tells whether they are all where Fig put them.
-export function takeBehavior(node: Node, elements: Element[]): boolean {
-  const children = newBehavior.get(node);
-  if (children === undefined) return true;
-  newBehavior.delete(node);
-  elements.push(node as Element);
-  let inPlace = true;
-  for (const child of children) {
-    if (!takeBehavior(child, elements) || child.parentNode !== node)
-      inPlace = false;
-  }
-  return inPlace;
-}
 
 export function isElementNode(node: unknown): node is Element {
   return node != null && (node as { nodeType?: unknown }).nodeType === 1;
 }
 
 export function elementName(element: Element): string {
-  return element.localName.toLowerCase();
+  return lowerCaseName(element.localName);
 }
 
 export function isHtmlElement(element: Element): boolean {

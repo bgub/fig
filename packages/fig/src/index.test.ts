@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   assets,
   clientReference,
@@ -66,6 +66,16 @@ describe("@bgub/fig", () => {
 
     expect(element.key).toBe("id");
     expect(element.props).toEqual({});
+  });
+
+  it("ignores a key that a spread would not copy", () => {
+    const getKey = vi.fn(() => "hidden");
+    const config = Object.defineProperty({ id: "a" }, "key", { get: getKey });
+    const element = createElement("div", config);
+
+    expect(element.key).toBe(null);
+    expect(element.props).toEqual({ id: "a" });
+    expect(getKey).not.toHaveBeenCalled();
   });
 
   it("accepts primitive configs from JavaScript callers", () => {

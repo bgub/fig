@@ -31,7 +31,7 @@ Mixins are pure render-time functions. They cannot call hooks or read verbs, sub
 
 State belongs in a component. Event and DOM-node lifetimes belong in returned `on()` behavior or the element's `bind` prop.
 
-A mixin cannot return `children`, `key`, or `unsafeHTML`, so it cannot restructure the host tree. Fig stops after 1,024 descriptors and reports an error, which catches recursive mixin expansion.
+A mixin cannot return `children`, `key`, or `unsafeHTML`, so it cannot restructure the host tree. Fig stops after 1,024 descriptors and reports an error, which catches recursive mixin expansion. A `mix` with only `on()` cannot expand, so it has no limit.
 
 ## Components Decide Where `mix` Goes
 

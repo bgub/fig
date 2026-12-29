@@ -4,6 +4,7 @@ import {
   EARLY_EVENT_HANDLER_PROPERTY,
   EARLY_EVENT_QUEUE_PROPERTY,
   escapeRawText,
+  lowerCaseName,
   HYDRATION_SKIP_ATTRIBUTE,
   REPLAYABLE_EVENT_TYPES,
   TEXT_SEPARATOR_DATA,
@@ -100,7 +101,7 @@ export function attachHydration(): void {
     getNextHydratableSibling: (node: Element | TextLike) =>
       nextHydratableNode(node.nextSibling as HydrationNode | null),
     canHydrateInstance: (node: Element | TextLike, type: string) =>
-      isElementNode(node) && elementName(node) === type.toLowerCase(),
+      isElementNode(node) && elementName(node) === lowerCaseName(type),
     canHydrateTextInstance: (
       node: Element | TextLike,
       text: string,

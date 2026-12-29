@@ -250,18 +250,24 @@ export function createElement<P extends Props>(
       children?: FigNode;
     };
   } else {
-    if (Object.prototype.propertyIsEnumerable.call(config, "key")) {
+    // The second check is slow, and most elements don't need it.
+    if (
+      Object.hasOwn(config, "key") &&
+      Object.prototype.propertyIsEnumerable.call(config, "key")
+    ) {
       // Destructure `key` via object rest so keyed elements stay in V8 fast
       // properties mode (no `delete props.key`) while preserving exact own
       // enumerable string/symbol spread semantics and safe `__proto__` handling.
       const { key: rawKey, ...rest } = config;
       key = rawKey ?? null;
       props = rest as P & { children?: FigNode };
+      if (arguments.length > 2) props.children = children;
     } else {
-      props = { ...config } as P & { children?: FigNode };
+      // Adding the children afterwards takes more memory.
+      props = (
+        arguments.length > 2 ? { ...config, children } : { ...config }
+      ) as P & { children?: FigNode };
     }
-
-    if (arguments.length > 2) props.children = children;
     if (typeof type === "string" && "mix" in props)
       props = resolveHostMix(type, props);
   }

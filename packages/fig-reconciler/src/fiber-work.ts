@@ -67,6 +67,9 @@ export const WorkFiberFlag = 1 << 23;
 // fiber's list is unchanged and in the same places.
 export const PartialChildrenFlag = 1 << 24;
 
+// A new host asked to be passed to attachNewTree.
+export const AttachFlag = 1 << 25;
+
 export type Flag = number;
 
 export const MutationMask =
@@ -78,6 +81,7 @@ export const HostUpdateMask = UpdateFlag | TextContentFlag;
 // descendant work.
 const SubtreeMaskedFlags =
   AssetFlag |
+  AttachFlag |
   CommitIndexedFlag |
   DataDependencyFlag |
   HostUpdateMask |

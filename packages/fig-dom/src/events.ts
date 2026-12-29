@@ -76,6 +76,7 @@ export interface EventHydrationHooks {
 // Only a direct child identifies which logical branch an event came from.
 const portalChildren = new WeakMap<EventTarget, PortalChild>();
 const eventSlots = new WeakMap<Element, EventSlot[]>();
+const noSlots: readonly EventSlot[] = [];
 const containerRecords = new WeakMap<Container, ContainerRecord>();
 
 const wordSet = (words: string): Set<string> => new Set(words.split(" "));
@@ -154,18 +155,25 @@ export function unregisterRoot(container: Container): void {
 export function updateEvents(
   element: Element,
   descriptors: readonly EventDescriptor[],
+  root?: Container | null,
 ): void {
   if (descriptors.length === 0) {
     detachElementEvents(element);
     return;
   }
 
-  const previous = eventSlots.get(element);
-  const next: EventSlot[] = [];
-  let root: Container | null | undefined;
+  const previous = eventSlots.get(element) ?? noSlots;
+  // Its exact size: an array that grows reserves room for many more.
+  // oxlint-disable-next-line unicorn/no-new-array
+  const next = new Array<EventSlot>(descriptors.length);
+  let kept = 0;
 
-  for (const descriptor of descriptors) {
-    let slot = previous?.find((old) => old.descriptor.slot === descriptor.slot);
+  for (let index = 0; index < next.length; index += 1) {
+    const descriptor = descriptors[index];
+    // They rarely move.
+    let slot: EventSlot | undefined = previous[index];
+    if (slot?.descriptor.slot !== descriptor.slot)
+      slot = previous.find((old) => old.descriptor.slot === descriptor.slot);
     if (slot !== undefined && !sameListener(slot.descriptor, descriptor)) {
       removeEventSlot(element, slot);
       slot = undefined;
@@ -182,11 +190,13 @@ export function updateEvents(
       attachEventSlot(element, root, slot);
     } else {
       slot.descriptor = descriptor;
+      if (slot === previous[index]) kept += 1;
     }
-    next.push(slot);
+    next[index] = slot;
   }
 
-  for (const slot of previous ?? [])
+  if (kept === previous.length && kept === next.length) return;
+  for (const slot of previous)
     if (!next.includes(slot)) removeEventSlot(element, slot);
   eventSlots.set(element, next);
 }
@@ -197,10 +207,13 @@ function sameListener(a: ListenerKind, b: ListenerKind): boolean {
   );
 }
 
-export function attachElementEvents(element: Element): void {
+export function attachElementEvents(
+  element: Element,
+  root?: Container | null,
+): void {
   const slots = eventSlots.get(element);
   if (slots === undefined) return;
-  const root = rootFor(element);
+  if (root === undefined) root = rootFor(element);
 
   for (const slot of slots) attachEventSlot(element, root, slot);
 }
@@ -212,7 +225,7 @@ export function detachElementEvents(element: Element): void {
   eventSlots.delete(element);
 }
 
-function rootFor(node: Element): Container | null {
+export function rootFor(node: Element): Container | null {
   for (let current: Node | null = node; current; current = parentOf(current)) {
     if (current !== node && containerRecords.has(current as Container))
       return current as Container;
@@ -322,7 +335,7 @@ function extractDispatches(
     index += step
   ) {
     const element = path[index];
-    for (const slot of eventSlots.get(element) ?? []) {
+    for (const slot of eventSlots.get(element) ?? noSlots) {
       const { descriptor } = slot;
       if (
         slot.root === root &&

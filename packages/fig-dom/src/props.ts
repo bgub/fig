@@ -1,6 +1,7 @@
 import type { AssetResourceOwner } from "@bgub/fig-reconciler";
 import type { Props } from "@bgub/fig";
 import {
+  lowerCaseName,
   sanitizeUrlAttribute,
   VIEW_TRANSITION_CLASS_ATTRIBUTE,
   VIEW_TRANSITION_NAME_ATTRIBUTE,
@@ -12,6 +13,7 @@ import {
   controlEvents,
   type HostUpdateOptions,
   hydratedFormAttributeName,
+  isFormControl,
   isFormProp,
   optionMatchesInheritedSelectValue,
   updateFormControl,
@@ -23,12 +25,7 @@ import {
   hydratedStyleNames,
   updateStyle,
 } from "./styles.ts";
-import {
-  elementName,
-  isEmptyPropValue,
-  isHtmlElement,
-  markBehavior,
-} from "./tree.ts";
+import { elementName, isEmptyPropValue, isHtmlElement } from "./tree.ts";
 
 declare const __FIG_DEV__: boolean | undefined;
 
@@ -36,25 +33,63 @@ const __DEV__ = typeof __FIG_DEV__ === "boolean" ? __FIG_DEV__ : false;
 
 const xlinkNamespace = "http://www.w3.org/1999/xlink";
 
+type UpdateOptions = HostUpdateOptions & {
+  assetOwner?: AssetResourceOwner;
+  // Null for an element that isn't inserted yet, which saves looking for it.
+  root?: null;
+};
+
+export const noProps: Props = {};
+const noOptions: UpdateOptions = {};
+const hydratingUpdate: UpdateOptions = { hydrating: true };
 const inputFormProps = ["defaultValue", "defaultChecked", "value", "checked"];
 
 function isOrderedInputProp(name: string, regroup: boolean): boolean {
   return name === "type" || isFormProp(name) || (regroup && name === "name");
 }
 
+/**
+ * Sets the props of an element that had none, which is faster than an update.
+ * Returns whether the element can need attaching once it is inserted.
+ */
+export function setInitialProps(
+  element: Element,
+  hostType: string,
+  props: Props,
+  options: UpdateOptions,
+): boolean {
+  const type = lowerCaseName(hostType);
+  const formControl = isFormControl(type);
+  if (formControl || type === "option" || type === "optgroup") {
+    updateElement(element, noProps, props, options, type);
+    return formControl || Boolean(props.mix) || !isEmptyPropValue(props.bind);
+  }
+  const { bind, mix } = props;
+  const mixed = Boolean(mix);
+  if (mixed)
+    updateEvents(element, eventDescriptorsFromProps(props), options.root);
+  for (const name in props) {
+    if (Object.hasOwn(props, name))
+      applyProp(element, type, name, undefined, props[name], props, options);
+  }
+  // Last, as in updateElement.
+  if (bind !== undefined) updateBind(element, bind, options.assetOwner);
+  return mixed || !isEmptyPropValue(bind);
+}
+
 export function updateElement(
   element: Element,
   previousProps: Props,
   nextProps: Props,
-  options: HostUpdateOptions & { assetOwner?: AssetResourceOwner } = {},
+  options: UpdateOptions = noOptions,
+  // The renderer knows it, and reading it from the element is slow.
+  hostType: string = element.localName,
 ): void {
-  const type = elementName(element);
-  const html = isHtmlElement(element);
-  const input = html && type === "input";
-  const formControl =
-    input || (html && (type === "textarea" || type === "select"));
+  const type = lowerCaseName(hostType);
+  const formControl = isFormControl(type) && isHtmlElement(element);
+  const input = formControl && type === "input";
   if (!formControl && ("mix" in previousProps || "mix" in nextProps)) {
-    updateEvents(element, eventDescriptorsFromProps(nextProps));
+    updateEvents(element, eventDescriptorsFromProps(nextProps), options.root);
   }
 
   // Joining a radio group while still checked clears the selected peer.
@@ -78,7 +113,9 @@ export function updateElement(
   for (const name in previousProps) {
     if (input && isOrderedInputProp(name, regroup)) continue;
     if (!Object.hasOwn(previousProps, name)) continue;
-    applyProp(element, type, html, name, previousProps, nextProps, options);
+    const previous = previousProps[name];
+    const next = ownProp(nextProps, name);
+    applyProp(element, type, name, previous, next, nextProps, options);
   }
 
   for (const name in nextProps) {
@@ -86,7 +123,8 @@ export function updateElement(
     if (!Object.hasOwn(nextProps, name) || Object.hasOwn(previousProps, name)) {
       continue;
     }
-    applyProp(element, type, html, name, previousProps, nextProps, options);
+    const next = nextProps[name];
+    applyProp(element, type, name, undefined, next, nextProps, options);
   }
 
   if (input) {
@@ -95,7 +133,8 @@ export function updateElement(
         Object.hasOwn(nextProps, name) ||
         Object.hasOwn(previousProps, name)
       ) {
-        applyProp(element, type, html, name, previousProps, nextProps, options);
+        const next = ownProp(nextProps, name);
+        applyProp(element, type, name, undefined, next, nextProps, options);
       }
     }
   }
@@ -114,6 +153,7 @@ export function updateElement(
         nextProps,
         eventDescriptorsFromProps(nextProps),
       ),
+      options.root,
     );
   }
   // Only option updates (value/text) can change which option a parent
@@ -125,36 +165,18 @@ export function updateElement(
   // after all props are applied, regardless of their authored/mixin order.
   if (previousProps.bind !== nextProps.bind)
     updateBind(element, nextProps.bind, options.assetOwner);
-
-  if (options.initial && (formControl || nextProps.mix || nextProps.bind))
-    markBehavior(element);
 }
 
 function applyProp(
   element: Element,
   type: string,
-  html: boolean,
   name: string,
-  previousProps: Props,
+  previous: unknown,
+  next: unknown,
   nextProps: Props,
-  options: HostUpdateOptions & { assetOwner?: AssetResourceOwner },
+  options: UpdateOptions,
 ): void {
-  if (name === "mix" || name === "bind") return;
-  const previous = ownProp(previousProps, name);
-  const next = ownProp(nextProps, name);
-
-  if (name === "unsafeHTML") {
-    if (options.hydrating === true) unsafeHTMLValue(next);
-    else if (previous !== next) setUnsafeHTML(element, next);
-    return;
-  }
-
-  if (reserved(name)) {
-    if (__DEV__ && event(name)) {
-      warnDroppedProp(name, eventPropWarning(name, type, nextProps));
-    }
-    return;
-  }
+  if (name === "children" || name === "mix" || name === "bind") return;
 
   if (isFormProp(name)) {
     if (
@@ -177,12 +199,17 @@ function applyProp(
     return;
   }
 
-  if (previous === next) return;
-  if (name === "style") updateStyle(element, previous, next);
+  if (__DEV__ && event(name))
+    warnDroppedProp(name, eventPropWarning(name, type, nextProps));
+  if (previous === next || reserved(name)) return;
+  if (name === "unsafeHTML") {
+    if (options.hydrating === true) unsafeHTMLValue(next);
+    else setUnsafeHTML(element, next);
+  } else if (name === "style") updateStyle(element, previous, next);
   else
     setAttribute(
       element,
-      hostAttributeName(name, html),
+      hostAttributeName(name, element),
       next,
       options.hydrating,
     );
@@ -256,7 +283,7 @@ export function hydrateElement(element: Element, nextProps: Props): void {
       hydratedStyles.length > 0 && serverStyles.length === 0;
     const serverAttributes = attributeNames(element);
 
-    updateElement(element, {}, nextProps, { hydrating: true });
+    setInitialProps(element, element.localName, nextProps, hydratingUpdate);
 
     if (nextProps.suppressHydrationWarning !== true) {
       warnExtraHydratedAttributes(
@@ -270,7 +297,7 @@ export function hydrateElement(element: Element, nextProps: Props): void {
     return;
   }
 
-  updateElement(element, {}, nextProps, { hydrating: true });
+  setInitialProps(element, element.localName, nextProps, hydratingUpdate);
 }
 
 // Server-only attributes and styles are preserved (extensions and internal
@@ -287,7 +314,6 @@ function warnExtraHydratedAttributes(
 
   const expectedAttributes = new Set<string>();
   const type = elementName(element);
-  const html = isHtmlElement(element);
 
   for (const name of Object.keys(nextProps)) {
     if (
@@ -299,7 +325,7 @@ function warnExtraHydratedAttributes(
       continue;
     }
 
-    const attribute = hydratedAttributeName(type, name, html);
+    const attribute = hydratedAttributeName(element, type, name);
     if (attribute !== null) expectedAttributes.add(attribute);
   }
 
@@ -312,7 +338,7 @@ function warnExtraHydratedAttributes(
 
   const extra: string[] = [];
   for (const name of serverAttributes) {
-    const attribute = hostAttributeName(name, html);
+    const attribute = hostAttributeName(name, element);
     if (attribute.startsWith("data-fig-")) continue;
     if (ignoreStyleAttribute && attribute === "style") continue;
     if (!expectedAttributes.has(attribute)) extra.push(name);
@@ -372,12 +398,12 @@ function annotatedViewTransitionStyle(element: Element, name: string): boolean {
 }
 
 function hydratedAttributeName(
+  element: Element,
   type: string,
   name: string,
-  html: boolean,
 ): string | null {
   const formName = hydratedFormAttributeName(type, name);
-  return formName === undefined ? hostAttributeName(name, html) : formName;
+  return formName === undefined ? hostAttributeName(name, element) : formName;
 }
 
 function attributeNames(element: Element): string[] {
@@ -412,8 +438,10 @@ function unsafeHTMLValue(value: unknown): string | null {
   throw new Error("The unsafeHTML prop must be a string.");
 }
 
-function hostAttributeName(name: string, html: boolean): string {
-  return html ? name.toLowerCase() : name;
+function hostAttributeName(name: string, element: Element): string {
+  const lower = lowerCaseName(name);
+  // Most names are in lower case already, and reading the namespace is slow.
+  return name === lower || isHtmlElement(element) ? lower : name;
 }
 
 export function setAttribute(

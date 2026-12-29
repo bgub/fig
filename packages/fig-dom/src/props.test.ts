@@ -345,6 +345,8 @@ describe("@bgub/fig-dom props", () => {
             onGotPointerCapture: () => undefined,
             onLostPointerCapture: () => undefined,
             onCapture: () => undefined,
+            // An optional handler that wasn't passed.
+            onMouseOver: undefined,
           } as unknown as Record<string, unknown>),
         ),
       );
@@ -363,6 +365,7 @@ describe("@bgub/fig-dom props", () => {
         expect.stringContaining('mix={on("lostpointercapture", handler)}'),
         // A bare "onCapture" prop must not strip down to an empty name.
         expect.stringContaining('mix={on("capture", handler)}'),
+        expect.stringContaining('mix={on("mouseover", handler)}'),
       ]),
     );
   });

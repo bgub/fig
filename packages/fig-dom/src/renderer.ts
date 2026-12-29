@@ -1,5 +1,6 @@
 import type { Props } from "@bgub/fig";
 import {
+  lowerCaseName,
   isAssetHost,
   validateInstanceNesting,
   validateTextNesting,
@@ -28,13 +29,12 @@ import {
 import { preserveFocus } from "./focus.ts";
 import {
   shouldRestoreControlledFormState,
-  updateParentSelect,
+  updateInsertedOption,
 } from "./form-controls.ts";
 import { insertDomNode } from "./placement.ts";
-import { updateElement } from "./props.ts";
+import { noProps, setInitialProps, updateElement } from "./props.ts";
 import { configureDomRefreshScheduler } from "./refresh-internal.ts";
 import {
-  appendBehavior,
   elementName,
   htmlNamespace,
   isElementNode,
@@ -58,8 +58,8 @@ export function isDocumentShellName(name: string): boolean {
   return name === "html" || name === "head" || name === "body";
 }
 
-const noProps: Props = {};
 const initialUpdate = { initial: true };
+const newInstance = { initial: true, root: null };
 
 export const hostConfig: HostConfig<Container, Element, TextLike> = {
   createInstance: createDomElement,
@@ -86,23 +86,19 @@ export const hostConfig: HostConfig<Container, Element, TextLike> = {
     isElementNode(container) ? elementName(container) : null,
   appendInitialChild: (parent, child) => {
     parent.appendChild(child);
-    appendBehavior(parent, child);
     // Render-phase assembly: the select is not live yet, so applying its
-    // default to options that assemble after it is always safe. Only
-    // option-bearing children can change a selection.
-    if (isElementNode(child) && optionLike(child)) {
-      updateParentSelect(child, true);
-    }
+    // default to options that assemble after it is always safe.
+    updateInsertedOption(child, true);
   },
-  finalizeInitialInstance: (instance, props) =>
-    updateElement(instance, noProps, props, initialUpdate),
+  finalizeInitialInstance: (instance, props, type) =>
+    setInitialProps(instance, type, props, newInstance),
   setTextContent: (instance, text) => {
     if (instance.textContent !== text) instance.textContent = text;
   },
   resolveSingletonInstance: documentSingleton,
   acquireSingletonInstance: (instance, props) => {
     removeAttributes(instance);
-    updateElement(instance, noProps, props, initialUpdate);
+    setInitialProps(instance, instance.localName, props, initialUpdate);
   },
   releaseSingletonInstance: (instance, props) => {
     updateElement(instance, props, noProps);
@@ -129,17 +125,19 @@ export const hostConfig: HostConfig<Container, Element, TextLike> = {
   },
   insertBefore: (parent, child, before, portal, isNew) => {
     if (portal) registerPortalChild(parent, child, portal);
-    insertDomNode(parent, child, before);
+    if (isNew) parent.insertBefore(child, before);
+    else insertDomNode(parent, child, before);
     // Live insertion: re-assert a controlled select's value, but never
     // re-apply an uncontrolled default — the user owns the live selection
     // (defaults are mount-time only, matching React).
-    if (isElementNode(child) && optionLike(child)) updateParentSelect(child);
-    if (isNew) attachNewTree(child);
-    else attachSubtree(child);
+    updateInsertedOption(child);
+    if (!isNew) attachSubtree(child);
   },
+  attachNewTree,
   removeChild: removeDomChild,
   commitTextUpdate: setTextNodeValue,
-  commitUpdate: updateElement,
+  commitUpdate: (instance, previousProps, props, type) =>
+    updateElement(instance, previousProps, props, undefined, type),
   hideInstance: (instance) => {
     suspendBind(instance);
     (instance as HTMLElement).style.setProperty("display", "none", "important");
@@ -185,7 +183,7 @@ function createDomElement(
       : document.createElementNS(namespace, type);
   if (
     namespace === mathNamespace &&
-    type.toLowerCase() === "annotation-xml" &&
+    lowerCaseName(type) === "annotation-xml" &&
     typeof props.encoding === "string"
   ) {
     element.setAttribute("encoding", props.encoding);
@@ -197,7 +195,7 @@ function documentSingleton(
   type: string,
   parent: Container | Element,
 ): Element | null {
-  const name = type.toLowerCase();
+  const name = lowerCaseName(type);
   if (!isDocumentShellName(name)) return null;
   if (isDocumentContainer(parent)) {
     return name === "html" ? parent.documentElement : null;
@@ -251,14 +249,14 @@ const htmlIntegrationEncodingPattern =
   /^(text\/html|application\/xhtml\+xml)$/i;
 
 function namespaceFor(type: string, parent: Container | Element): string {
-  const normalizedType = type.toLowerCase();
+  const normalizedType = lowerCaseName(type);
   if (normalizedType === "svg") return svgNamespace;
   if (normalizedType === "math") return mathNamespace;
-  if (!isElementNode(parent)) return htmlNamespace;
 
-  const parentNamespace = parent.namespaceURI ?? htmlNamespace;
+  // Documents and fragments have none.
+  const parentNamespace = (parent as Element).namespaceURI ?? htmlNamespace;
   if (parentNamespace === htmlNamespace) return htmlNamespace;
-  const parentName = elementName(parent);
+  const parentName = elementName(parent as Element);
   if (parentNamespace === svgNamespace) {
     return parentName === "foreignobject" ||
       parentName === "desc" ||
@@ -280,16 +278,13 @@ function namespaceFor(type: string, parent: Container | Element): string {
     }
     if (
       parentName === "annotation-xml" &&
-      htmlIntegrationEncodingPattern.test(parent.getAttribute("encoding") ?? "")
+      htmlIntegrationEncodingPattern.test(
+        (parent as Element).getAttribute("encoding") ?? "",
+      )
     ) {
       return htmlNamespace;
     }
     return mathNamespace;
   }
   return parentNamespace;
-}
-
-function optionLike(element: Element): boolean {
-  const name = elementName(element);
-  return name === "option" || name === "optgroup";
 }
