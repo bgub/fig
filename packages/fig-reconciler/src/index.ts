@@ -37,7 +37,6 @@ import {
   collectChildren,
   attachDataStore,
   dataResourceKeysForError,
-  elementDelivery,
   type FigDataStore,
   type FigDataReads,
   isPortal,
@@ -681,7 +680,6 @@ interface ComponentResult {
   attemptId: number;
   type: unknown;
   props: Props;
-  previousProps: Props | null;
   previousHooks: readonly Hook[] | null;
   hooks: readonly Hook[];
   contexts: ContextDependency[] | null;
@@ -691,18 +689,10 @@ interface ComponentResult {
   children: FigNode;
 }
 
-// Keyed by the props of a component and, if it has mounted, its permanent fiber.
-// If its parent renders again and passes others, compareElements also stores the
-// result under those.
+// Keyed by the permanent fiber, or by the props of a component that mounts:
+// a parent that keeps its result passes the same object again. One that renders
+// again makes new objects, and the results of the old ones can be collected.
 type ComponentResults = WeakMap<object, ComponentResult>;
-
-interface SavedResults {
-  results: ComponentResults;
-  // The most fibers that an interrupted attempt began, and whether the last one
-  // got no further than those before it.
-  furthest: number;
-  stalled: boolean;
-}
 
 interface EffectInstance extends RunInstance {
   pending: Effect | null;
@@ -1054,14 +1044,8 @@ interface FiberRoot<Container, Instance, TextInstance>
   fullChildren: boolean;
   // Results of unfinished attempts by their lanes, and the ones that this
   // attempt can reuse. It adds to the first.
-  savedResults: Map<Lanes, SavedResults>;
+  savedResults: Map<Lanes, ComponentResults>;
   results: ComponentResults[] | null;
-  // How many fibers this attempt has begun. If the last one got no further than
-  // those before it, the first rebuildSteps are for catching up with them, and
-  // kept has the ones among them that kept results lead to.
-  steps: number;
-  rebuildSteps: number;
-  kept: Set<Fiber<Container, Instance, TextInstance>> | null;
   // Updates dispatched during that attempt. Marking their fibers waits for its
   // outcome: the attempt must neither re-render them nor owe their lanes, and a
   // committed reveal changes the lane of updates in a hidden Activity.
@@ -1203,9 +1187,6 @@ export function createRenderer<Container, Instance, TextInstance>(
   let hookIndex = 0;
   let localIdCounter = 0;
   let renderingData: DataRead[] | null = null;
-  // How long this turn has rebuilt the tree, and when that was last counted.
-  let rebuildTime = 0;
-  let lastTime = 0;
 
   function installCommitCoordinator(
     coordinator: ReconcilerCommitCoordinator<Container, Instance>,
@@ -1413,9 +1394,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       fullChildren: false,
       savedResults: new Map(),
       results: null,
-      steps: 0,
-      rebuildSteps: 0,
-      kept: null,
       interleaved: [],
       hydrationScope: null,
       hydrationParent: null,
@@ -1962,13 +1940,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       nextLanes !== NoLanes &&
       nextLanes !== root.renderLanes
     ) {
-      // Revealing an Activity can have added the offscreen lane.
-      const saved = root.savedResults.get(root.renderLanes & ~OffscreenLane);
-      if (saved !== undefined) {
-        // Trying again right away is no use if catching up did not help.
-        saved.stalled = root.rebuildSteps === 0 && root.steps <= saved.furthest;
-        saved.furthest = Math.max(saved.furthest, root.steps);
-      }
       resetRootWork(root);
     }
 
@@ -1976,13 +1947,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       root.renderLanes = nextLanes;
       root.attemptId += 1;
       root.results = resultsFor(root, nextLanes);
-      root.steps = root.rebuildSteps = 0;
-      const saved = root.savedResults.get(nextLanes);
-      if (saved?.stalled) {
-        saved.stalled = false;
-        root.rebuildSteps = saved.furthest;
-        root.kept = new Set();
-      }
       root.changedContextMask = 0;
       root.fullChildren =
         commitCoordinator?.viewTransitions === true &&
@@ -2002,42 +1966,14 @@ export function createRenderer<Container, Instance, TextInstance>(
       mode === "concurrent" &&
       !isSyncLane(getHighestPriorityLane(root.renderLanes));
     let wip: F | null = root.wip;
-    let steps = root.steps;
-    // Rebuilding the tree from kept results can take longer than the time until
-    // the next interruption, and then no attempt ever finishes. So the time that
-    // it takes to catch up doesn't count, and as much again may go to new work.
-    rebuildTime = 0;
-    let ranComponent = true;
     while (wip !== null) {
-      // Reading the clock takes about as long as creating an element.
-      if (
-        canYield &&
-        shouldYieldToHost(2 * rebuildTime, ranComponent || (steps & 7) === 0)
-      )
-        break;
-      steps += 1;
-      ranComponent = wip.tag === FunctionTag;
-      if (root.kept !== null) {
-        if (steps > root.rebuildSteps) root.kept = null;
-        else lastTime = now();
-      }
+      if (canYield && shouldYieldToHost()) break;
       try {
         begin(root, wip);
       } catch (error) {
         wip = handleThrownValue(root, wip, error);
         continue;
       }
-      // A component is only kept with its own result. Hydration keeps nothing,
-      // and the fallback of an error is made again.
-      if (
-        root.kept !== null &&
-        wip.tag !== FunctionTag &&
-        root.hydrationScope === null &&
-        fiberErrorBoundaryState(wip) === null &&
-        root.kept.has(wip.return!)
-      )
-        root.kept.add(wip);
-      countRebuildTime(root, wip);
       // Completion can climb past boundaries that belong to the leaf.
       wip =
         (wip.flags & AdoptedFlag) === 0 && wip.child !== null
@@ -2046,10 +1982,7 @@ export function createRenderer<Container, Instance, TextInstance>(
     }
     root.wip = wip;
 
-    if (wip === null) {
-      root.kept = null;
-    } else {
-      root.steps = steps;
+    if (wip !== null) {
       clearRootCallback(root);
       scheduleRoot(root);
       return;
@@ -2063,15 +1996,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       return;
 
     finishAndCommit(root, !interruptedCapture);
-  }
-
-  // Only the time of what kept results lead to is for rebuilding. The rest
-  // could take any amount of time again in each attempt.
-  function countRebuildTime(root: R, node: F): void {
-    if (root.kept === null) return;
-    const time = now();
-    if (root.kept.has(node)) rebuildTime += time - lastTime;
-    lastTime = time;
   }
 
   function finishAndCommit(root: R, coordinate: boolean): void {
@@ -2150,7 +2074,6 @@ export function createRenderer<Container, Instance, TextInstance>(
   function resetRootWork(root: R): Lanes {
     root.wip = null;
     root.finishedWork = null;
-    root.kept = null;
     root.results = null;
     root.renderLanes = NoLanes;
     root.coalescedReadyLanes = NoLanes;
@@ -2234,7 +2157,6 @@ export function createRenderer<Container, Instance, TextInstance>(
     let next: F | null = node;
     while (next !== null) {
       complete(root, next);
-      countRebuildTime(root, next);
       if (next.sibling !== null) return next.sibling;
       next = next.return;
     }
@@ -2906,7 +2828,6 @@ export function createRenderer<Container, Instance, TextInstance>(
       node.type = resolveLatestType(node.type) as F["type"];
     const result = reuseResult(node, root);
     if (result !== null) {
-      root.kept?.add(node);
       reconcileCurrentChildren(node, result.children, root);
       return;
     }
@@ -2947,12 +2868,8 @@ export function createRenderer<Container, Instance, TextInstance>(
         throw hookOrderError("fewer");
       }
       node.memoizedState = wipHooks ?? (hookIndex > 0 ? currentHooks : NoHooks);
-      if (root.results !== null) {
-        const earlier = findResult(root.results, node.alternate ?? node.props);
-        if (earlier !== undefined && earlier.attemptId !== root.attemptId)
-          compareElements(root.results, earlier.children, rendered);
+      if (root.results !== null)
         saveResult(root.results[0], node, root, rendered);
-      }
       reconcileCurrentChildren(node, rendered, root);
     } finally {
       if (__DEV__) renderingRefreshedFiber = false;
@@ -2981,16 +2898,12 @@ export function createRenderer<Container, Instance, TextInstance>(
       return null;
     const { savedResults } = root;
     let own = savedResults.get(lanes);
-    if (own === undefined)
-      savedResults.set(
-        lanes,
-        (own = { results: new WeakMap(), furthest: 0, stalled: false }),
-      );
-    const results = [own.results];
+    if (own === undefined) savedResults.set(lanes, (own = new WeakMap()));
+    const results = [own];
     if (savedResults.size > 1 && includesOnlyTransitions(lanes)) {
       for (const [savedLanes, saved] of savedResults) {
         if (saved !== own && (savedLanes & ~lanes) === NoLanes)
-          results.push(saved.results);
+          results.push(saved);
       }
     }
     return results;
@@ -3012,11 +2925,10 @@ export function createRenderer<Container, Instance, TextInstance>(
       node.memoizedState.some(hasOptimisticUpdate)
     )
       return;
-    const result: ComponentResult = {
+    results.set(alternate ?? node.props, {
       attemptId: root.attemptId,
       type: node.type,
       props: node.props,
-      previousProps: alternate && alternate.props,
       previousHooks: alternate && alternate.memoizedState,
       hooks: node.memoizedState,
       contexts: node.contextDependencies,
@@ -3024,96 +2936,7 @@ export function createRenderer<Container, Instance, TextInstance>(
       flags: node.flags & HookFlags,
       effects: node.effects,
       children,
-    };
-    results.set(node.props, result);
-    if (alternate !== null) results.set(alternate, result);
-  }
-
-  function findResult(
-    saved: ComponentResults[],
-    key: object,
-  ): ComponentResult | undefined {
-    for (const results of saved) {
-      const result = results.get(key);
-      if (result !== undefined) return result;
-    }
-    return undefined;
-  }
-
-  // A component that runs again makes new elements. This lets the components
-  // among them find their earlier results: one with equal props takes it, and
-  // otherwise its own elements are compared once it has run. Without results it
-  // only tells whether they are equal.
-  function compareElements(
-    saved: ComponentResults[] | null,
-    previous: FigNode,
-    next: FigNode,
-    depth = 0,
-  ): boolean {
-    if (Object.is(previous, next)) return true;
-    // Taking an equal element for a new one only costs time.
-    if (depth > 500) return false;
-    if (Array.isArray(previous) && Array.isArray(next)) {
-      let equal = previous.length === next.length;
-      let keyed: Map<Key | null, FigNode> | undefined;
-      // Unlike the array methods, this does not skip holes.
-      for (let index = 0; index < next.length; index += 1) {
-        if (saved === null && !equal) return false;
-        const key = elementKey(next[index]);
-        let earlier = previous[index];
-        if (key !== null && key !== elementKey(earlier)) {
-          keyed ??= new Map(
-            Array.from(previous, (item) => [elementKey(item), item]),
-          );
-          earlier = keyed.get(key);
-          equal = false;
-        }
-        if (!compareElements(saved, earlier, next[index], depth + 1))
-          equal = false;
-      }
-      return equal;
-    }
-    if (
-      !isValidElement(previous) ||
-      !isValidElement(next) ||
-      previous.type !== next.type ||
-      previous.key !== next.key
-    )
-      return false;
-
-    const { props } = next;
-    const previousProps = previous.props;
-    if (previousProps === props) return true;
-    const names = Reflect.ownKeys(props) as string[];
-    const isComponent = tagFor(next) === FunctionTag;
-    let equal =
-      names.length === Reflect.ownKeys(previousProps).length &&
-      names.every(
-        (name) =>
-          Object.hasOwn(previousProps, name) &&
-          (name === "children" || Object.is(previousProps[name], props[name])),
-      ) &&
-      // Another decode of a payload brings its own assets.
-      elementDelivery.get(previousProps) === elementDelivery.get(props);
-    // What a component does with its children shows once it has run. If it keeps
-    // its result, that still has the previous ones.
-    if (equal || (!isComponent && saved !== null))
-      equal =
-        compareElements(
-          isComponent ? null : saved,
-          previousProps.children,
-          props.children,
-          depth + 1,
-        ) && equal;
-    if (isComponent && saved !== null) {
-      const earlier = findResult(saved, previousProps);
-      if (earlier !== undefined) {
-        // It may still be from before other props that did not get rendered.
-        if (equal && earlier.props === previousProps) earlier.props = props;
-        saved[0].set(props, earlier);
-      }
-    }
-    return equal;
+    });
   }
 
   // Gives the fiber the result of an earlier attempt if nothing it read has
@@ -3121,20 +2944,21 @@ export function createRenderer<Container, Instance, TextInstance>(
   function reuseResult(node: F, root: R): ComponentResult | null {
     if (root.results === null || root.hydrationScope !== null) return null;
     const { alternate } = node;
-    const result = findResult(root.results, alternate ?? node.props);
+    const key = alternate ?? node.props;
+    let result: ComponentResult | undefined;
+    for (const results of root.results)
+      if ((result = results.get(key)) !== undefined) break;
     if (
       result === undefined ||
       result.attemptId === root.attemptId ||
       result.type !== node.type ||
       result.props !== node.props ||
-      // A commit in between rendered it again, so do not go back.
-      result.previousProps !== (alternate && alternate.props) ||
       result.previousHooks !== (alternate && alternate.memoizedState) ||
       result.contexts?.some(
         ({ context, memoizedValue }) =>
           !Object.is(currentContextValue(root, context), memoizedValue),
       ) ||
-      result.hooks.some((hook) => hookChanged(hook, result.effects)) ||
+      result.hooks.some((hook) => hookChanged(hook, result!.effects)) ||
       (result.data !== null && !readSameData(node, root, result.data))
     )
       return null;
@@ -6333,8 +6157,6 @@ export function createRenderer<Container, Instance, TextInstance>(
     boundary: F,
     retryLanes = NoLanes,
   ): void {
-    // What it shows instead is new work.
-    root.kept?.delete(boundary);
     const checkpoint = boundary.renderCheckpoint!;
     const commitIndex = root.attempt.commitIndex;
     for (let i = checkpoint.work; i < commitIndex.length; i += 1) {
@@ -7999,10 +7821,6 @@ function sameChildKey<Container, Instance, TextInstance>(
 
 function childRawKey(child: NormalizedChild): Key | null {
   return isValidElement(child) || isPortal(child) ? child.key : null;
-}
-
-function elementKey(node: FigNode): Key | null {
-  return isValidElement(node) ? node.key : null;
 }
 
 function duplicateKeyError(key: string | number): Error {

@@ -390,12 +390,14 @@ async function run(seed: number): Promise<number> {
   const oracle = createApp(world, () => undefined, true, oracleLog);
   const oracleStore = createDataStore();
   oracleStore.hydrate([{ key: ["tree-fuzz"], value: world.data }]);
-  const oracleRoot = createRenderer(host).createRoot(expected, {
+  const oracleRenderer = createRenderer(host);
+  const oracleRoot = oracleRenderer.createRoot(expected, {
     dataStore: oracleStore,
   });
-  const oracleRenderer = renderer;
-  oracleRenderer.flushSync(() => undefined);
-  oracleRoot.render(h(oracle.Node, { id: rootId }));
+  renderer.flushSync(() => undefined);
+  oracleRenderer.flushSync(() =>
+    oracleRoot.render(h(oracle.Node, { id: rootId })),
+  );
   await waitForHostTurns(12);
   expect(container.serialize(), `seed ${seed}`).toBe(expected.serialize());
   const live = (map: Map<string, number>) =>
