@@ -3502,7 +3502,8 @@ describe("paused-render resuming", () => {
       const { turn } = await catchUp(createElement(Large, { key: "l" }), 12);
       const longest = await turn();
       expect(longest).toBeGreaterThan(60);
-      expect(longest).toBeLessThanOrEqual(2 * 60 + 6);
+      // Each turn before took 8 ms, from one look at the clock to the next.
+      expect(longest).toBeLessThanOrEqual(2 * 12 * 8 + 5 + 8);
     });
 
     it("yields normally in the turn after a paint", async () => {

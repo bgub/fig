@@ -38,6 +38,7 @@ import {
   isElementNode,
   mathNamespace,
   svgNamespace,
+  withBehavior,
 } from "./tree.ts";
 
 export type TextLike = Text | Comment;
@@ -55,6 +56,9 @@ export function isDocumentContainer(
 export function isDocumentShellName(name: string): boolean {
   return name === "html" || name === "head" || name === "body";
 }
+
+const noProps: Props = {};
+const initialUpdate = { initial: true };
 
 export const hostConfig: HostConfig<Container, Element, TextLike> = {
   createInstance: createDomElement,
@@ -81,6 +85,7 @@ export const hostConfig: HostConfig<Container, Element, TextLike> = {
     isElementNode(container) ? elementName(container) : null,
   appendInitialChild: (parent, child) => {
     parent.appendChild(child);
+    if (withBehavior.has(child)) withBehavior.add(parent);
     // Render-phase assembly: the select is not live yet, so applying its
     // default to options that assemble after it is always safe. Only
     // option-bearing children can change a selection.
@@ -89,14 +94,14 @@ export const hostConfig: HostConfig<Container, Element, TextLike> = {
     }
   },
   finalizeInitialInstance: (instance, props) =>
-    updateElement(instance, {}, props, { initial: true }),
+    updateElement(instance, noProps, props, initialUpdate),
   setTextContent: (instance, text) => {
     if (instance.textContent !== text) instance.textContent = text;
   },
   resolveSingletonInstance: documentSingleton,
   acquireSingletonInstance: (instance, props) => {
     removeAttributes(instance);
-    updateElement(instance, {}, props, { initial: true });
+    updateElement(instance, noProps, props, initialUpdate);
   },
   releaseSingletonInstance: (instance, props) => {
     updateElement(instance, props, {});
@@ -191,6 +196,7 @@ function documentSingleton(
   parent: Container | Element,
 ): Element | null {
   const name = type.toLowerCase();
+  if (!isDocumentShellName(name)) return null;
   if (isDocumentContainer(parent)) {
     return name === "html" ? parent.documentElement : null;
   }
@@ -249,6 +255,7 @@ function namespaceFor(type: string, parent: Container | Element): string {
   if (!isElementNode(parent)) return htmlNamespace;
 
   const parentNamespace = parent.namespaceURI ?? htmlNamespace;
+  if (parentNamespace === htmlNamespace) return htmlNamespace;
   const parentName = elementName(parent);
   if (parentNamespace === svgNamespace) {
     return parentName === "foreignobject" ||

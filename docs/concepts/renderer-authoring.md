@@ -99,7 +99,7 @@ When the View Transition mutation result includes `cancelTransition: true`, the 
 
 ## Scheduler
 
-The scheduler is internal. It runs work across macrotasks with five priority levels and starvation timeouts. Lane expiration handles aging at the update level; the scheduler's yield budget slices individual tasks.
+The scheduler is internal. It runs work across macrotasks with five priority levels and starvation timeouts. Lane expiration handles aging at the update level; the scheduler's yield budget slices individual tasks. Reading the clock takes about as long as creating an element, so the render loop only does that after each component and each eighth fiber. A requested paint stops it right away.
 
 It prefers `setImmediate`, then a lazily created browser `MessageChannel`, then `setTimeout`. Commit calls `requestPaint()` so the scheduler yields after visible mutations. A task may return a continuation callback to resume later.
 

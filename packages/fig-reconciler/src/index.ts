@@ -1985,9 +1985,16 @@ export function createRenderer<Container, Instance, TextInstance>(
     // the next interruption, and then no attempt ever finishes. So the time that
     // it takes to catch up doesn't count, and as much again may go to new work.
     rebuildTime = 0;
+    let ranComponent = true;
     while (wip !== null) {
-      if (canYield && shouldYieldToHost(2 * rebuildTime)) break;
+      // Reading the clock takes about as long as creating an element.
+      if (
+        canYield &&
+        shouldYieldToHost(2 * rebuildTime, ranComponent || (steps & 7) === 0)
+      )
+        break;
       steps += 1;
+      ranComponent = wip.tag === FunctionTag;
       if (root.kept !== null) {
         if (steps > root.rebuildSteps) root.kept = null;
         else lastTime = now();
