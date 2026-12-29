@@ -2,6 +2,7 @@ import type { Props } from "@bgub/fig";
 import {
   explicitStyleName,
   hyphenateStyleName,
+  isAssetHost,
   isPortal,
   sanitizeUrlAttribute,
   warnNumericStyle,
@@ -42,9 +43,32 @@ const voidElements = new Set([
 const attributeNamePattern = /[\s"'<>/=]/;
 const tagNamePattern = /^[A-Za-z][A-Za-z0-9:._-]*$/;
 const validationCacheLimit = 512;
-const validTagNames = new Set<string>();
+const tags = new Map<string, Tag>();
 const validAttributeNames = new Set<string>();
 const styleNameCache = new Map<string, string>();
+
+interface Tag {
+  isAssetHost: boolean;
+  isVoid: boolean;
+  lowerCaseName: string;
+}
+
+/** What rendering has to know about a tag. Throws if its name is not valid. */
+export function tagFor(type: string): Tag {
+  let tag = tags.get(type);
+  if (tag === undefined) {
+    if (!tagNamePattern.test(type)) {
+      throw new Error(`Invalid HTML tag name "${type}".`);
+    }
+    tag = {
+      isAssetHost: isAssetHost(type),
+      isVoid: voidElements.has(type),
+      lowerCaseName: type.toLowerCase(),
+    };
+    if (tags.size < validationCacheLimit) tags.set(type, tag);
+  }
+  return tag;
+}
 
 export function writeText(value: string, sink: HtmlSink): void {
   sink.write(escapeText(value));
@@ -56,16 +80,11 @@ export function writeElementStart(
   sink: HtmlSink,
   selectProps: Props | null = null,
 ): void {
-  validateTagName(type);
   sink.write(`<${type}${serializeAttributes(type, props, selectProps)}>`);
 }
 
 export function writeElementEnd(type: string, sink: HtmlSink): void {
   sink.write(`</${type}>`);
-}
-
-export function isVoidElement(type: string): boolean {
-  return voidElements.has(type);
 }
 
 export function hasRenderableChild(node: unknown): boolean {
@@ -270,14 +289,6 @@ function styleName(name: string): string {
     styleNameCache.set(name, converted);
   }
   return converted;
-}
-
-function validateTagName(name: string): void {
-  if (validTagNames.has(name)) return;
-  if (!tagNamePattern.test(name)) {
-    throw new Error(`Invalid HTML tag name "${name}".`);
-  }
-  if (validTagNames.size < validationCacheLimit) validTagNames.add(name);
 }
 
 function validateAttributeName(name: string): void {

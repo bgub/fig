@@ -25,7 +25,6 @@ import {
   escapeRawText,
   invalidChildError,
   isActivity,
-  isAssetHost,
   isAssets,
   isClientReference,
   isContext,
@@ -58,8 +57,8 @@ import {
   escapeText,
   formTextContent,
   hasRenderableChild,
-  isVoidElement,
   unsafeHTMLContent,
+  tagFor,
   writeElementEnd,
   writeElementStart,
   writeText,
@@ -101,6 +100,7 @@ import {
   noLane,
   noop,
   serverErrorPayload,
+  streamFlowBlocked,
   streamHighWaterMark,
   withContextValue,
 } from "./shared.ts";
@@ -126,7 +126,7 @@ export interface Request {
   allReady: Deferred<void>;
   cleanupAbortListener: (() => void) | null;
   completedBoundaries: Set<SuspenseBoundary>;
-  controller: ReadableStreamDefaultController<Uint8Array> | null;
+  output: HtmlOutput | null;
   dataStore: DataStore;
   // Keys read by segments flushed since the last data operation; they stream
   // with the next reveal. Null when data streaming is disabled.
@@ -237,6 +237,15 @@ interface Task {
   node: FigNode;
 }
 
+/** Where flushed HTML goes: a stream of bytes or a string. */
+export interface HtmlOutput {
+  /** Whether completed boundaries have to wait for the consumer. */
+  blocked(): boolean;
+  write(html: string): void;
+  close(): void;
+  error(error: unknown): void;
+}
+
 export interface Segment {
   boundary: SuspenseBoundary | null;
   children: Segment[];
@@ -246,6 +255,9 @@ export interface Segment {
   id: number | null;
   index: number;
   insertionContext: InsertionContext;
+  // Text written before this chunk index cannot be added to: a child comes
+  // after it.
+  joinFrom: number;
   // True when the trailing edge of everything written so far — including the
   // inherited parent position for spawned segments — is document text. The
   // next text write must lead with TEXT_SEPARATOR so the browser's parser
@@ -308,13 +320,19 @@ interface BrowserBailout {
 // TEXT_SEPARATOR_DATA protocol constant that fig-dom's hydration cursor
 // skips (and only that; suspense markers use the fig:suspense prefixes).
 const TEXT_SEPARATOR = `<!--${TEXT_SEPARATOR_DATA}-->`;
+const textEncoder = new TextEncoder();
 let nextRuntimeId = 0;
 
-export function createServerRenderRequest(
+interface RenderMode {
+  document?: boolean;
+  prerender?: boolean;
+}
+
+function startRender(
   node: FigNode,
   options: ServerRenderOptions,
-  mode?: { document?: boolean; prerender?: boolean },
-): ServerFragmentRenderResult {
+  mode?: RenderMode,
+): Request {
   throwIfAborted(options.signal);
 
   const identifierPrefix = options.identifierPrefix ?? "";
@@ -342,7 +360,7 @@ export function createServerRenderRequest(
     allReady,
     cleanupAbortListener: null,
     completedBoundaries: new Set(),
-    controller: null,
+    output: null,
     dataStore,
     pendingDataKeys:
       mode?.prerender === true || options.streamData === false
@@ -415,31 +433,6 @@ export function createServerRenderRequest(
   });
   pingTask(rootTask);
 
-  const stream = new ReadableStream<Uint8Array>(
-    {
-      start(streamController) {
-        request.controller = streamController;
-        flushCompletedQueues(request);
-      },
-      pull() {
-        // The consumer drained below the high-water mark: resume flushing
-        // whatever completed while the flow was blocked.
-        flushCompletedQueues(request);
-      },
-      cancel(reason) {
-        // The consumer is gone: drop the sink before aborting so the abort
-        // pass does not enqueue into (or close) a cancelled stream.
-        request.controller = null;
-        request.writeBuffer = "";
-        abort(request, reason);
-        request.status = "closed";
-      },
-    },
-    new ByteLengthQueuingStrategy({
-      highWaterMark: streamHighWaterMark(options.highWaterMark),
-    }),
-  );
-
   if (options.signal !== undefined) {
     const signal = options.signal;
     const abortListener = () => abort(request, signal.reason);
@@ -450,9 +443,69 @@ export function createServerRenderRequest(
     };
   }
 
+  return request;
+}
+
+/** Renders to a string without a stream in between. */
+export async function renderHtml(
+  node: FigNode,
+  options: ServerRenderOptions,
+  mode?: RenderMode,
+): Promise<{ html: string; request: Request }> {
+  const request = startRender(node, options, mode);
+  const finished = deferred<void>();
+  let html = "";
+  request.output = {
+    blocked: () => false,
+    write(chunk) {
+      html += chunk;
+    },
+    close: () => finished.resolve(),
+    error: finished.reject,
+  };
+  await finished.promise;
+  return { html, request };
+}
+
+export function createServerRenderRequest(
+  node: FigNode,
+  options: ServerRenderOptions,
+  mode?: RenderMode,
+): ServerFragmentRenderResult {
+  const request = startRender(node, options, mode);
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      start(controller) {
+        request.output = {
+          blocked: () => streamFlowBlocked(controller),
+          write: (html) => controller.enqueue(textEncoder.encode(html)),
+          close: () => controller.close(),
+          error: (error) => controller.error(error),
+        };
+        flushCompletedQueues(request);
+      },
+      pull() {
+        // The consumer drained below the high-water mark: resume flushing
+        // whatever completed while the flow was blocked.
+        flushCompletedQueues(request);
+      },
+      cancel(reason) {
+        // The consumer is gone: drop the sink before aborting so the abort
+        // pass does not enqueue into (or close) a cancelled stream.
+        request.output = null;
+        request.writeBuffer = "";
+        abort(request, reason);
+        request.status = "closed";
+      },
+    },
+    new ByteLengthQueuingStrategy({
+      highWaterMark: streamHighWaterMark(options.highWaterMark),
+    }),
+  );
+
   return {
     abort: (reason?: unknown) => abort(request, reason),
-    allReady: allReady.promise,
+    allReady: request.allReady.promise,
     contentType: "text/html; charset=utf-8",
     data: request.dataStore,
     getData: () => request.dataStore.snapshot(),
@@ -469,16 +522,18 @@ export function createServerRenderRequest(
       }
       return formatPreloadHeader(snapshot.preloadHeader.entries, headerOptions);
     },
-    getHead: () => {
-      const snapshot = request.headSnapshot;
-      return snapshot === null
-        ? request.assetRegistry.headHtml()
-        : snapshot.preamble + snapshot.metadata;
-    },
-    headReady: headReady.promise,
-    shellReady: shellReady.promise,
+    getHead: () => renderedHead(request),
+    headReady: request.headReady.promise,
+    shellReady: request.shellReady.promise,
     stream,
   };
+}
+
+export function renderedHead(request: Request): string {
+  const snapshot = request.headSnapshot;
+  return snapshot === null
+    ? request.assetRegistry.headHtml()
+    : snapshot.preamble + snapshot.metadata;
 }
 
 function createTask(
@@ -531,17 +586,17 @@ function forkFrame(
 
 function createSegment(
   index: number,
-  boundary: SuspenseBoundary | null = null,
   insertionContext: InsertionContext = "html",
 ): Segment {
   return {
-    boundary,
+    boundary: null,
     children: [],
     chunks: [],
     dataKeys: null,
     id: null,
     index,
     insertionContext,
+    joinFrom: 0,
     lastPushedText: false,
     parentFlushed: false,
     assetResources: [],
@@ -549,6 +604,17 @@ function createSegment(
     textEmbedded: false,
     write: writeSegmentChunk,
   };
+}
+
+function addChildSegment(
+  parent: Segment,
+  insertionContext: InsertionContext,
+): Segment {
+  const index = parent.chunks.length;
+  const segment = createSegment(index, insertionContext);
+  parent.children.push(segment);
+  parent.joinFrom = index;
+  return segment;
 }
 
 function writeRequestChunk(this: Request, chunk: string): void {
@@ -567,7 +633,16 @@ function writeSegmentChunk(this: Segment, chunk: SegmentChunk): void {
   // Every non-text write (tags, comments, scripts) breaks text adjacency;
   // renderNode's text path re-marks the flag after writing text.
   this.lastPushedText = false;
-  this.chunks.push(chunk);
+  const { chunks } = this;
+  const last = chunks.length - 1;
+  // One long string costs less than an array of short ones.
+  if (
+    last >= this.joinFrom &&
+    typeof chunk === "string" &&
+    typeof chunks[last] === "string"
+  )
+    chunks[last] += chunk;
+  else chunks.push(chunk);
 }
 
 function performWork(request: Request): void {
@@ -826,6 +901,12 @@ function renderElementKind(element: FigElement, frame: RenderFrame): void {
     return;
   }
 
+  // Most components have no brand, so they skip the checks for one.
+  if (typeof type === "function" && !("$$typeof" in type)) {
+    renderFunctionComponent(type, element.props, frame);
+    return;
+  }
+
   if (isContext(type)) {
     renderContextProvider(type, element.props, frame);
     return;
@@ -996,11 +1077,10 @@ function renderAutomaticImagePreload(
 
 function renderSuspense(props: Props, frame: RenderFrame): void {
   consumePendingLeadingNewline(frame);
-  const contentSegment = createSegment(0, null, frame.insertionContext);
+  const contentSegment = createSegment(0, frame.insertionContext);
   const parentSegment = frame.segment;
-  const boundarySegment = createSegment(
-    parentSegment.chunks.length,
-    null,
+  const boundarySegment = addChildSegment(
+    parentSegment,
     frame.insertionContext,
   );
   const boundary: SuspenseBoundary = {
@@ -1018,7 +1098,6 @@ function renderSuspense(props: Props, frame: RenderFrame): void {
     status: "pending",
   };
   boundarySegment.boundary = boundary;
-  parentSegment.children.push(boundarySegment);
   // The boundary always flushes comment markers around its content, so text
   // on either side of it never merges; no separators needed at this seam.
   parentSegment.lastPushedText = false;
@@ -1140,9 +1219,14 @@ function renderHostElement(
   props: Props,
   frame: RenderFrame,
 ): void {
-  const normalizedType = type.toLowerCase();
+  const tag = tagFor(type);
+  const normalizedType = tag.lowerCaseName;
   const namespace = hostNamespaceFor(normalizedType, frame.insertionContext);
-  if (namespace === "html" && renderHostAsset(normalizedType, props, frame)) {
+  if (
+    tag.isAssetHost &&
+    namespace === "html" &&
+    renderHostAsset(normalizedType, props, frame)
+  ) {
     return;
   }
 
@@ -1161,7 +1245,7 @@ function renderHostElement(
   }
   if (isDocumentHead) frame.request.documentHasHead = true;
 
-  const isVoid = namespace === "html" && isVoidElement(type);
+  const isVoid = namespace === "html" && tag.isVoid;
   const unsafeHTML = unsafeHTMLContent(props);
 
   // hasRenderableChild is an O(children) scan; only the error checks need it.
@@ -1295,7 +1379,6 @@ function renderHostAsset(
   props: Props,
   frame: RenderFrame,
 ): boolean {
-  if (!isAssetHost(normalizedType)) return false;
   const resource = assetResourceFromHostProps(normalizedType, props);
   if (resource === null) return false;
 
@@ -1334,15 +1417,10 @@ function spawnSuspendedTask(
   // text-embedded (so completeSegmentText appends a trailing separator when
   // it ends in text). The parent's cursor resets — the seam is now owned by
   // the spawned segment.
-  const segment = createSegment(
-    frame.segment.chunks.length,
-    null,
-    frame.insertionContext,
-  );
+  const segment = addChildSegment(frame.segment, frame.insertionContext);
   segment.lastPushedText = frame.segment.lastPushedText;
   segment.textEmbedded = true;
   frame.segment.lastPushedText = false;
-  frame.segment.children.push(segment);
 
   const task = createTask(node, forkFrame(frame, segment), childIndexBase);
   const ping = () => pingTask(task);
@@ -1618,7 +1696,7 @@ function fatalError(request: Request, error: unknown): void {
   request.headReady.reject(error);
   request.shellReady.reject(error);
   request.allReady.reject(error);
-  request.controller?.error(error);
+  request.output?.error(error);
 }
 
 function finishRootShell(request: Request): void {
