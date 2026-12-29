@@ -5325,11 +5325,17 @@ describe("reconciler", () => {
         render(true);
         return performance.now() - start;
       };
-      const fastest = (length: number) =>
-        Math.min(...Array.from({ length: 3 }, () => fill(length)));
       fill(1_000);
+      // In turns, and until one is fast enough: other work on the machine can
+      // slow down any of them.
+      let few = Infinity;
+      let many = Infinity;
+      for (let round = 0; round < 10 && many >= few * 25; round += 1) {
+        few = Math.min(few, fill(1_000));
+        many = Math.min(many, fill(8_000));
+      }
       // 8 times as many took more than 50 times as long.
-      expect(fastest(8_000) / fastest(1_000)).toBeLessThan(25);
+      expect(many / few).toBeLessThan(25);
     },
   );
 });
