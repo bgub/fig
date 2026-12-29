@@ -1,142 +1,105 @@
 core:changelogs:
-  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: minor\n  \"@bgub/fig-server\":\n    type: minor\n  \"@bgub/fig-reconciler\":\n    type: minor\n  \"@bgub/fig-dom\":\n    type: minor\n---\n\n## Ids in styled server payloads\n\n- Fix `useId` returning different ids on the server and in the browser when a payload part or a client component declares a stylesheet or another delivery asset.\n- Keep content mounted when a payload refresh adds or drops a stylesheet.\n- Keep the state of a client component with assets when its payload refreshes and `resolveClientReference` is a plain function that returns the component directly.\n- `decodePayloadStream` now always resolves to an element that holds the payload's assets, with the rendered content as its children. Render the result instead of reading its `type` or `props`.\n- The same applies to a promise in a prop that resolves to an element. Other promised data keeps its shape. Before, server rendering replaced it with an assets element if an element inside it was styled.\n\nDeploy the server and browser packages together and invalidate cached Payload responses. The internal wire encoding has changed. Fig DOM now expects `codec=json3` and rejects responses labeled `codec=json2` before decoding.\n"
-    filename: payload-use-id.md
+  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Faster effect updates\n\n- Aborting the signal of an effect, event, transition, action, or `bind` callback no longer records a new stack trace. In Chrome, running 1,000 effects again takes about 40% less time.\n"
+    filename: faster-aborts.md
     v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## Permanent fibers and partial children\n\n- Keep one permanent fiber per mounted node and use temporary fibers only for the nodes a render visits, instead of keeping two fiber trees.\n- Leave out children without work when a parent bails out or re-renders the same list.\n- Fix view transitions that captured an untouched boundary under the name, class, and surfaces of an older render.\n"
-    filename: permanent-fibers.md
+  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## Faster first renders\n\n- Open large pages about 15 to 20% faster. New elements without events or binds are no longer visited a second time, and Fig looks at the clock and the document less often while it creates elements.\n"
+    filename: faster-mount.md
     v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## Suspended updates with a deferred value\n\n- Fix rendering forever when an urgent and a normal update both suspended without a `Suspense` boundary and a component used `useDeferredValue`.\n"
-    filename: deferred-suspend-loop.md
+  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Faster mounting, updates, events, and removals\n\n- Keep event-only `mix={on(...)}` descriptors lazy instead of resolving them into a new props object for every element, and store each element's listeners in an exact-sized array.\n- Pass host element types from the reconciler to `finalizeInitialInstance` and `commitUpdate` instead of reading `localName` and `namespaceURI` from the DOM, and cache lower-cased tag/attribute names (bounded to 512 entries).\n- Apply initial props directly instead of diffing against empty props, look up each prop once during updates, and check for a `key` prop faster in `createElement`.\n- Collect newly mounted hosts that need attachment during commit (`finalizeInitialInstance` returning `true` + optional `attachNewTree` hook on `HostConfig`) and walk only element children when attaching or detaching live subtrees.\n"
+    filename: faster-mounting-and-events.md
     v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## Hidden Activity next to suspended content\n\n- Fix a hidden `Activity` that behaved as if it were visible after its `Suspense` boundary waited on first load. Its components subscribed to external stores, and their stable events received a live signal.\n- Fix the development crash that emptied the page the next time such an `Activity` rendered.\n- Fix an element that lost its children when it was first shown, if an earlier attempt that suspended had rendered it with `unsafeHTML`.\n- Fix urgent updates that arrived late in an `Activity` that became visible while another one around it was still hidden.\n"
-    filename: hidden-activity-retry.md
+  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n  \"@bgub/fig-tanstack-router\":\n    type: patch\n---\n\n## Fix protocol edge cases in data store, view transitions, and router blockers\n\n- `@bgub/fig-reconciler`: preserve pre-install `hydrate`, `hydrateMissing`, `awaitTransferForms`, `releaseTransferForms`, `invalidateDataKey`, and `invalidateDataPrefix` ordering in `createRootDataStore` instead of dropping pre-install invalidations.\n- `@bgub/fig-dom`: re-check the document view-transition lock inside `commitViewTransition`'s `run()` so multiple commits chained behind the same active transition serialize instead of running concurrently.\n- `@bgub/fig`: stop a watch after `watch.fail()` rejects a value-less entry (including push-only watches held by a render read or subscriber) instead of leaving the watch controller live.\n- `@bgub/fig`: keep preload retention timers armed across speculative `readData` until commit and evict orphaned pending loads when speculative retainers are released after expiry.\n- `@bgub/fig-tanstack-router`: skip navigation blockers that were unregistered while an earlier async blocker was awaiting.\n"
+    filename: fix-fudokit-protocol-bugs.md
     v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig-dom\":\n    type: patch\n  \"@bgub/fig-server\":\n    type: patch\n---\n\n## Embedded content loading twice\n\n- Fix `iframe`, `object`, `embed`, `img` and `video` elements in server HTML loading a second time when they hydrated. Hydration no longer writes attributes that already have the right value.\n\n## Windows line breaks in server-rendered text\n\n- Fix a hydration mismatch, and a full client render, when text contained a carriage return (`\\r\\n`), as text submitted from a `<textarea>` does. Browsers turn a raw carriage return in HTML into a line feed, so the server now escapes it.\n"
-    filename: hydrated-embeds.md
+  - content: "---\npackages:\n  \"@bgub/fig\":\n    type: patch\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n  \"@bgub/fig-server\":\n    type: patch\n---\n\n## Less memory for new elements\n\n- Open large pages about 5 to 10% faster, with about 12% less memory to clean up afterwards. Elements with event handlers gain the most.\n"
+    filename: less-mount-memory.md
     v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## Keep content that replaces hydrated text\n\n- Fix elements that were hydrated with only text and lost their content on a later update, after that text was replaced with elements or removed.\n"
-    filename: hydrated-text-to-elements.md
+  - content: "---\npackages:\n  \"@bgub/fig-dom\":\n    type: patch\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Faster hydration\n\n- Hydration reads each server element fewer times, and handles an element whose children are only text the same way as one that mounts on the client. Hydration takes about 7% less time, and later updates to a hydrated page about 20% less.\n- Custom renderers receive the element's `type` as the third argument to `commitHydratedInstance`, and can add `hasOnlyText(instance)` to hydrate text without a text fiber.\n- Show the text of a `body` whose only child is text when it mounts on the client.\n"
+    filename: faster-hydration.md
     v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## Suspense fallbacks stay mounted while waiting\n\n- Fix a `Suspense` that rebuilt its fallback whenever its first content suspended again, such as when the first of two slow components was ready or the parent re-rendered. Spinners restarted, and inputs in the fallback lost their text and focus.\n"
-    filename: keep-waiting-fallback.md
+  - content: "---\npackages:\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## Faster text updates\n\n- Update an element's single text node in place instead of replacing it via `textContent`.\n"
+    filename: faster-text-updates.md
     v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## Reordering content that has not hydrated\n\n- Fix a new item landing after a `Suspense` boundary that was still waiting to hydrate, when it was inserted before it.\n- Fix a `Suspense` boundary that kept its old place when it was moved while waiting to hydrate.\n- Fix server-rendered content of a hidden `Activity` that got lost, repeated or left in its `<template>` when the `Activity` was shown and moved in the same update.\n- Custom renderers that hydrate `Suspense` can add `insertDehydratedSuspenseBoundary` to support these moves.\n"
-    filename: moved-server-content.md
+  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## Content that appears in many empty components\n\n- Fix an update that got much slower the more neighboring components went from rendering nothing to rendering an element. With 8,000 of them, it takes 7 ms instead of 168.\n"
+    filename: linear-placement.md
     v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## ViewTransition inside a moved element\n\n- Fix a `ViewTransition` that played its enter animation instead of moving, when an element around it was reordered and the content between them did not change.\n"
-    filename: moved-view-transition.md
+  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Release removed trees\n\n- Code that still holds a state setter of a removed component no longer keeps the whole removed tree, its DOM and its data in memory. Neither does a promise that a removed `Suspense` still waits for.\n"
+    filename: release-removed-trees.md
     v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n  \"@bgub/fig-server\":\n    type: patch\n---\n\n## Hidden Activity inside a visible one\n\n- Fix the hydration mismatch when a hidden `Activity` came first inside a visible one, or right after a visible one that rendered nothing. The visible `Activity` took the hidden one's server HTML.\n"
-    filename: nested-activity-hydration.md
-    v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## Nested Suspense in content that was never shown\n\n- Fix a development crash that emptied the page when a nested `Suspense` suspended in the update that first revealed its outer boundary.\n- Fix a transition that kept the outer fallback on screen in that case. The content now appears, with the nested boundary's fallback.\n"
-    filename: nested-suspense-capture.md
-    v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## Portals during hydration\n\n- Fix portals that render while the page hydrates. Their content tried to match the page's server HTML, so Fig threw that HTML away and rendered on the client. A hidden `Activity` in a portal could also take the server HTML of one in the page.\n- Fix a blank page or leftover server HTML when a component in a hidden `Activity` threw or suspended as the `Activity` was first revealed, and a boundary inside it caught that.\n- Fix leftover server HTML when a component threw or suspended during hydration after its boundary's content had matched part of the page.\n"
-    filename: portal-hydration.md
-    v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## Resumable renders\n\n- When a render is interrupted, suspends, or read a value that changed, keep the components that already finished and only run the others again.\n- Fix hot refresh bringing back the old version of a new component whose render or view transition was not finished.\n"
-    filename: resumable-renders.md
-    v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## Hydration that waits\n\n- Fix the server HTML disappearing while the root waited to hydrate, or to recover from a mismatch, and other work arrived: a streamed `Suspense` boundary completed, an `Activity` that the server hid was visible on the client, a component called its state setter early, or `root.render` received another element.\n- Fix rendering forever when such an `Activity` hydrated while an update without a `Suspense` boundary was suspended.\n"
-    filename: shell-hydration-lanes.md
-    v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## Items slide away from an inserted item\n\n- `ViewTransition` items now slide to their new place when a sibling is inserted next to them, as they already did for removals and reorders. Before, they jumped.\n- Fix the whole page fading, and the next transition waiting for it, when a sibling was removed and no `ViewTransition` moved.\n- Start transitions in long lists much sooner. Items that move from more than a screen away no longer slide; if they land in view, they fade in there.\n"
-    filename: slide-around-inserted-items.md
-    v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n  \"@bgub/fig-dom\":\n    type: patch\n---\n\n## ViewTransition next to suspended content\n\n- Fix a crash that emptied the page when a `ViewTransition` came after a component or promise that suspended in the same `Suspense` boundary.\n- A `ViewTransition` that was waiting with the rest of its boundary now enters when the content is revealed. It was treated as an update, or as an exit if the same render removed it.\n- A `ViewTransition` in an `Activity` that became hidden before the content was revealed no longer animates, or takes the name of one that leaves.\n"
-    filename: view-transition-retry.md
-    v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig-reconciler\":\n    type: patch\n---\n\n## Empty Suspense boundaries\n\n- Fix the hydration mismatch when a `Suspense` boundary rendered nothing on the server.\n"
-    filename: empty-suspense-hydration.md
-    v: 0.0.0
-  - content: "---\npackages:\n  \"@bgub/fig-server\":\n    type: patch\n---\n\n## Late content in a hidden Activity\n\n- Fix streamed content that never reached its place in a hidden `Activity`. A nested hidden `Activity` stayed on its fallback after a reveal, and content that suspended without its own `Suspense` boundary went missing.\n"
-    filename: late-hidden-activity-content.md
+  - content: "---\npackages:\n  \"@bgub/fig-server\":\n    type: patch\n---\n\n## Faster server rendering\n\n- Rendering to HTML takes about 30% less time. Tags are looked up once, and neighboring markup is joined as it is written. `renderToHtml`, `renderToDocumentHtml` and `prerender` build their string directly instead of encoding it to bytes and decoding it again.\n"
+    filename: faster-server-render.md
     v: 0.0.0
 core:packages:
   - changelogIds:
-      - payload-use-id.md
-      - permanent-fibers.md
+      - faster-aborts.md
+      - faster-mount.md
+      - faster-mounting-and-events.md
+      - fix-fudokit-protocol-bugs.md
+      - less-mount-memory.md
     id: npm:@bgub/fig
-    updated: true
-  - changelogIds:
-      - deferred-suspend-loop.md
-      - hidden-activity-retry.md
-      - hydrated-embeds.md
-      - hydrated-text-to-elements.md
-      - keep-waiting-fallback.md
-      - moved-server-content.md
-      - moved-view-transition.md
-      - nested-activity-hydration.md
-      - nested-suspense-capture.md
-      - payload-use-id.md
-      - permanent-fibers.md
-      - portal-hydration.md
-      - resumable-renders.md
-      - shell-hydration-lanes.md
-      - slide-around-inserted-items.md
-      - view-transition-retry.md
-    id: npm:@bgub/fig-dom
-    updated: true
-  - changelogIds:
-      - deferred-suspend-loop.md
-      - empty-suspense-hydration.md
-      - hidden-activity-retry.md
-      - hydrated-text-to-elements.md
-      - keep-waiting-fallback.md
-      - moved-server-content.md
-      - moved-view-transition.md
-      - nested-activity-hydration.md
-      - nested-suspense-capture.md
-      - payload-use-id.md
-      - permanent-fibers.md
-      - portal-hydration.md
-      - resumable-renders.md
-      - shell-hydration-lanes.md
-      - slide-around-inserted-items.md
-      - view-transition-retry.md
-    id: npm:@bgub/fig-reconciler
     updated: true
   - id: npm:@bgub/fig-headless
     updated: false
+  - changelogIds:
+      - faster-aborts.md
+      - faster-hydration.md
+      - faster-mount.md
+      - faster-mounting-and-events.md
+      - faster-text-updates.md
+      - fix-fudokit-protocol-bugs.md
+      - less-mount-memory.md
+      - linear-placement.md
+    id: npm:@bgub/fig-dom
+    updated: true
+  - changelogIds:
+      - faster-aborts.md
+      - faster-hydration.md
+      - faster-mount.md
+      - faster-mounting-and-events.md
+      - fix-fudokit-protocol-bugs.md
+      - less-mount-memory.md
+      - linear-placement.md
+      - release-removed-trees.md
+    id: npm:@bgub/fig-reconciler
+    updated: true
   - id: npm:@bgub/fig-refresh
     updated: false
   - changelogIds:
-      - hydrated-embeds.md
-      - late-hidden-activity-content.md
-      - nested-activity-hydration.md
-      - payload-use-id.md
+      - faster-server-render.md
+      - less-mount-memory.md
     id: npm:@bgub/fig-server
     updated: true
-  - id: npm:@bgub/fig-tanstack-router
-    updated: false
   - id: npm:@bgub/fig-tanstack-db
     updated: false
-  - id: npm:@bgub/fig-tanstack-start
-    updated: false
+  - changelogIds:
+      - fix-fudokit-protocol-bugs.md
+    id: npm:@bgub/fig-tanstack-router
+    updated: true
   - id: npm:@bgub/fig-vite
     updated: false
+  - id: npm:@bgub/fig-tanstack-start
+    updated: true
 npm:packages:
   - distTag: latest
     id: npm:@bgub/fig
+  - distTag: alpha
+    id: npm:@bgub/fig-headless
   - distTag: latest
     id: npm:@bgub/fig-dom
   - distTag: latest
     id: npm:@bgub/fig-reconciler
-  - distTag: alpha
-    id: npm:@bgub/fig-headless
   - distTag: latest
     id: npm:@bgub/fig-refresh
   - distTag: latest
     id: npm:@bgub/fig-server
   - distTag: latest
-    id: npm:@bgub/fig-tanstack-router
-  - distTag: latest
     id: npm:@bgub/fig-tanstack-db
   - distTag: latest
-    id: npm:@bgub/fig-tanstack-start
+    id: npm:@bgub/fig-tanstack-router
   - distTag: latest
     id: npm:@bgub/fig-vite
+  - distTag: latest
+    id: npm:@bgub/fig-tanstack-start
   - id: npm:@bgub/fig-demo-client
   - id: npm:@bgub/fig-demo-payload
   - id: npm:@bgub/fig-demo-ssr

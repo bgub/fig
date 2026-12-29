@@ -1,3 +1,13 @@
+## @bgub/fig-server@2.4.1
+
+### Faster server rendering
+
+- Rendering to HTML takes about 30% less time. Tags are looked up once, and neighboring markup is joined as it is written. `renderToHtml`, `renderToDocumentHtml` and `prerender` build their string directly instead of encoding it to bytes and decoding it again.
+
+### Less memory for new elements
+
+- Open large pages about 5 to 10% faster, with about 12% less memory to clean up afterwards. Elements with event handlers gain the most.
+
 ## @bgub/fig-server@2.4.0
 
 ### Embedded content loading twice

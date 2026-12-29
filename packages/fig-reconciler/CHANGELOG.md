@@ -1,3 +1,46 @@
+## @bgub/fig-reconciler@2.4.1
+
+### Faster effect updates
+
+- Aborting the signal of an effect, event, transition, action, or `bind` callback no longer records a new stack trace. In Chrome, running 1,000 effects again takes about 40% less time.
+
+### Faster hydration
+
+- Hydration reads each server element fewer times, and handles an element whose children are only text the same way as one that mounts on the client. Hydration takes about 7% less time, and later updates to a hydrated page about 20% less.
+- Custom renderers receive the element's `type` as the third argument to `commitHydratedInstance`, and can add `hasOnlyText(instance)` to hydrate text without a text fiber.
+- Show the text of a `body` whose only child is text when it mounts on the client.
+
+### Faster first renders
+
+- Open large pages about 15 to 20% faster. New elements without events or binds are no longer visited a second time, and Fig looks at the clock and the document less often while it creates elements.
+
+### Faster mounting, updates, events, and removals
+
+- Keep event-only `mix={on(...)}` descriptors lazy instead of resolving them into a new props object for every element, and store each element's listeners in an exact-sized array.
+- Pass host element types from the reconciler to `finalizeInitialInstance` and `commitUpdate` instead of reading `localName` and `namespaceURI` from the DOM, and cache lower-cased tag/attribute names (bounded to 512 entries).
+- Apply initial props directly instead of diffing against empty props, look up each prop once during updates, and check for a `key` prop faster in `createElement`.
+- Collect newly mounted hosts that need attachment during commit (`finalizeInitialInstance` returning `true` + optional `attachNewTree` hook on `HostConfig`) and walk only element children when attaching or detaching live subtrees.
+
+### Fix protocol edge cases in data store, view transitions, and router blockers
+
+- `@bgub/fig-reconciler`: preserve pre-install `hydrate`, `hydrateMissing`, `awaitTransferForms`, `releaseTransferForms`, `invalidateDataKey`, and `invalidateDataPrefix` ordering in `createRootDataStore` instead of dropping pre-install invalidations.
+- `@bgub/fig-dom`: re-check the document view-transition lock inside `commitViewTransition`'s `run()` so multiple commits chained behind the same active transition serialize instead of running concurrently.
+- `@bgub/fig`: stop a watch after `watch.fail()` rejects a value-less entry (including push-only watches held by a render read or subscriber) instead of leaving the watch controller live.
+- `@bgub/fig`: keep preload retention timers armed across speculative `readData` until commit and evict orphaned pending loads when speculative retainers are released after expiry.
+- `@bgub/fig-tanstack-router`: skip navigation blockers that were unregistered while an earlier async blocker was awaiting.
+
+### Less memory for new elements
+
+- Open large pages about 5 to 10% faster, with about 12% less memory to clean up afterwards. Elements with event handlers gain the most.
+
+### Content that appears in many empty components
+
+- Fix an update that got much slower the more neighboring components went from rendering nothing to rendering an element. With 8,000 of them, it takes 7 ms instead of 168.
+
+### Release removed trees
+
+- Code that still holds a state setter of a removed component no longer keeps the whole removed tree, its DOM and its data in memory. Neither does a promise that a removed `Suspense` still waits for.
+
 ## @bgub/fig-reconciler@2.4.0
 
 ### Suspended updates with a deferred value
