@@ -5305,8 +5305,6 @@ describe("reconciler", () => {
     ["before another group", true],
   ])(
     "places content in many empty components in linear time (%s)",
-    // Other tests that run at the same time can slow down one of the two.
-    { retry: 2 },
     (_name, grouped) => {
       const { createRoot, flushSync } = createRenderer(host);
       const Item = ({ shown }: { shown: boolean }) =>

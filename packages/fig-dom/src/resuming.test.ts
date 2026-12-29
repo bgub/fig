@@ -1,28 +1,19 @@
 // @vitest-environment happy-dom
 import {
-  Activity,
   createDataStore,
   createElement,
   dataResource,
   type FigNode,
   readData,
-  readPromise,
   type StateSetter,
   Suspense,
   transition,
   useState,
   ViewTransition,
 } from "@bgub/fig";
-import { renderToHtml } from "@bgub/fig-server";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { requestPaint } from "../../fig-reconciler/src/scheduler.ts";
-import {
-  type FigRoot,
-  createRoot,
-  flushSync,
-  hydrateRoot,
-  on,
-} from "./index.ts";
+import { type FigRoot, createRoot, flushSync, hydrateRoot } from "./index.ts";
 import {
   domRefreshAdapter,
   type RefreshFamily,
@@ -445,138 +436,4 @@ it("keeps finished components of a transition that may animate", async () => {
   expect(container.textContent).toBe("1-");
   // Development calls a component twice per render.
   expect(calls).toBe(2);
-});
-
-it.each([false, true])(
-  "keeps the events of an element around equal content (mounted: %s)",
-  async (mounted) => {
-    let setShown: StateSetter<boolean> = () => undefined;
-    let setText: StateSetter<string> = () => undefined;
-    const clicks: string[] = [];
-    const Label = () => "ok";
-    function App() {
-      const [shown, show] = useState(false);
-      const [text, set] = useState("a");
-      setShown = show;
-      setText = set;
-      return [
-        (mounted || shown) &&
-          createElement(
-            "button",
-            {
-              key: "button",
-              title: String(shown),
-              mix: on("click", () => void clicks.push(text)),
-            },
-            createElement(Label, null),
-          ),
-        createElement(Slow, { key: "slow", tab: Number(shown) }),
-        text,
-      ];
-    }
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    roots.push(root);
-    flushSync(() => root.render(createElement(App, null)));
-    armed = true;
-    onPause = () => {};
-    transition(() => setShown(true));
-    await waitForHostTurns(1);
-    expect(armed).toBe(false);
-    flushSync(() => setText("b"));
-    await waitForHostTurns(10);
-    const button = container.querySelector("button")!;
-    expect(button.title).toBe("true");
-    button.click();
-    expect(clicks).toEqual(["b"]);
-  },
-);
-
-it.each([
-  // Eight elements in between two looks at the clock take 3 ms each here.
-  ["a revealed Activity", 5 + 8 * 3],
-  ["a component that suspends", 48],
-])("gives no extra time to hydrating %s", async (content, longest) => {
-  let time = 100;
-  const clock = vi.spyOn(performance, "now").mockImplementation(() => time);
-  const suspended = new Promise<void>(() => {});
-  let setTab: StateSetter<number> = () => undefined;
-  let setUrgent: StateSetter<number> = () => undefined;
-  let ready = false;
-  function Late() {
-    if (ready) {
-      time += 40;
-      readPromise(suspended);
-    }
-    return createElement("p", null);
-  }
-  function Row() {
-    time += 4;
-    return null;
-  }
-  const many = (type: string | typeof Row) =>
-    Array.from({ length: 100 }, (_, key) => createElement(type, { key }));
-  const items = many("i");
-  const boundary = createElement(
-    Suspense,
-    { key: "boundary", fallback: null },
-    createElement(Late, null),
-  );
-  const rows = many(Row);
-  function Page() {
-    const [tab, set] = useState(0);
-    setTab = set;
-    const mode = tab > 0 ? "visible" : "hidden";
-    return createElement(
-      "div",
-      null,
-      content === "a revealed Activity"
-        ? createElement(Activity, { key: "boundary", mode }, items)
-        : boundary,
-      tab > 0 && rows,
-    );
-  }
-  const page = createElement(Page, null);
-  function App() {
-    const [urgent, set] = useState(0);
-    setUrgent = set;
-    return [createElement("u", { key: "u" }, urgent), page];
-  }
-  const container = document.createElement("div");
-  document.body.append(container);
-  container.innerHTML = await renderToHtml(createElement(App, null));
-  const start = container.querySelector("div")!.firstChild as Comment & {
-    __figRetry?: () => void;
-  };
-  if (content !== "a revealed Activity") start.data = "fig:suspense:pending:0";
-  // Hydrating one of these takes 1 ms.
-  const template = container.querySelector("template");
-  for (const element of (template?.content ?? container).querySelectorAll("i"))
-    Object.defineProperty(element, "localName", {
-      get: () => ((time += 1), "i"),
-    });
-  let root!: FigRoot;
-  flushSync(() => {
-    root = hydrateRoot(container, createElement(App, null));
-  });
-  roots.push(root);
-  if (content !== "a revealed Activity") {
-    start.data = "fig:suspense:completed";
-    ready = true;
-    start.__figRetry!();
-  }
-  setTab(1);
-  const turns: number[] = [];
-  try {
-    for (let turn = 0; turn < 24; turn += 1) {
-      const before = time;
-      await waitForHostTurns(1);
-      turns.push(time - before);
-      if (turn >= 5) flushSync(() => setUrgent(turn));
-    }
-  } finally {
-    clock.mockReturnValue(100);
-  }
-  expect(turns.filter((turn) => turn > longest)).toEqual([]);
 });

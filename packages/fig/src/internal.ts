@@ -143,10 +143,7 @@ export {
   type SerializedAssetResource,
 } from "./payload-format.ts";
 export { abort } from "./abort.ts";
-export {
-  elementDelivery,
-  wrappedClientComponent,
-} from "./payload-client-reference.ts";
+export { wrappedClientComponent } from "./payload-client-reference.ts";
 export {
   type AssetResourceDestination,
   type AssetResourceHostProps,
