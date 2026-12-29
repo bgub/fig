@@ -120,4 +120,52 @@ describe("root data store without @bgub/fig", () => {
         .find((entry) => entry.canonicalKey === '["late"]')?.stale,
     ).toBe(true);
   });
+
+  it("preserves pre-install invalidation ordering across hydrate, awaitTransferForms, and hydrateMissing", async () => {
+    const { createRoot } = createRenderer(host);
+    const root = createRoot(new TestElement("root"));
+    const data = root.data as FigDataStore;
+
+    // 1) Pre-install hydrate followed by key/prefix invalidation must discard
+    //    the buffered transfer forms once the real store installs.
+    data.hydrate([
+      { key: ["pre-key", "1"], value: "stale-key-form" },
+      { key: ["pre-prefix", "a"], value: "stale-prefix-form" },
+    ]);
+    data.invalidateDataKey(["pre-key", "1"]);
+    data.invalidateDataPrefix(["pre-prefix"]);
+
+    // 2) Pre-install awaitTransferForms followed by invalidateDataKey must
+    //    discard a subsequent late hydrateMissing and never park the load.
+    data.awaitTransferForms([["pre-streamed"]]);
+    data.invalidateDataKey(["pre-streamed"]);
+    data.hydrateMissing([{ key: ["pre-streamed"], value: "late-stream-form" }]);
+
+    const { dataResource } = await import("@bgub/fig");
+    const seen: Record<string, unknown> = {};
+    const makeTransferred = (name: string, key: [string, ...string[]]) =>
+      dataResource<[], string, string>({
+        key: () => key,
+        transfer: (value) => value,
+        load: ({ transferred }) => {
+          seen[name] = transferred;
+          return `fresh:${name}:${String(transferred)}`;
+        },
+      });
+
+    const byKey = makeTransferred("key", ["pre-key", "1"]);
+    const byPrefix = makeTransferred("prefix", ["pre-prefix", "a"]);
+    const streamed = makeTransferred("streamed", ["pre-streamed"]);
+
+    expect(await data.ensureData(byKey)).toBe("fresh:key:undefined");
+    expect(await data.ensureData(byPrefix)).toBe("fresh:prefix:undefined");
+    expect(await data.ensureData(streamed)).toBe("fresh:streamed:undefined");
+    expect(seen).toEqual({
+      key: undefined,
+      prefix: undefined,
+      streamed: undefined,
+    });
+
+    root.unmount();
+  });
 });

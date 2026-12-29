@@ -16,11 +16,14 @@ import {
 // until the first real data-resource operation installs the implementation.
 const DataStoreFactorySymbol = Symbol.for("fig.data-store-factory");
 
+type PendingOp = (store: FigDataStore) => void;
+
 export function createRootDataStore(host: FigDataStoreHost): FigDataStore {
   let inner: FigDataStore | null = null;
   let buffered: FigDataHydrationEntry[] | null = null;
-  // Keys a server stream promised forms for, until a store exists.
-  let awaited: DataResourceKey[] | null = null;
+  // Ordered pre-install operations replayed once the first resource installs
+  // the real store, preserving hydrate/await/invalidate ordering.
+  let pending: PendingOp[] | null = null;
   let disposed = false;
 
   function installStore<TArgs extends unknown[], TValue>(
@@ -39,11 +42,14 @@ export function createRootDataStore(host: FigDataStoreHost): FigDataStore {
     }
 
     inner = factory(host);
-    if (buffered !== null) inner.hydrate(buffered);
-    // After the buffered rows, so a form that already arrived is not awaited.
-    if (awaited !== null) inner.awaitTransferForms(awaited);
     buffered = null;
-    awaited = null;
+    // Clear `pending` after installing `inner` so replay is non-reentrant;
+    // callbacks fired during replay observe the live store directly.
+    if (pending !== null) {
+      const ops = pending;
+      pending = null;
+      for (const op of ops) op(inner);
+    }
     return inner;
   }
 
@@ -60,25 +66,33 @@ export function createRootDataStore(host: FigDataStoreHost): FigDataStore {
 
   const store: FigDataStore = {
     hydrate(entries: readonly FigDataHydrationEntry[]): void {
-      if (inner !== null) {
-        inner.hydrate(entries);
-        return;
+      if (inner !== null) inner.hydrate(entries);
+      else if (!disposed) {
+        const copy = entries.slice();
+        (buffered ??= []).push(...copy);
+        (pending ??= []).push((s) => s.hydrate(copy));
       }
-      (buffered ??= []).push(...entries);
     },
     hydrateMissing(entries: readonly FigDataHydrationEntry[]): void {
       if (inner !== null) inner.hydrateMissing(entries);
-      // Until a store exists the buffer holds the only values, so rows placed
-      // ahead of it fill only keys a later buffered entry does not replace.
-      else buffered = [...entries, ...(buffered ?? [])];
+      else if (!disposed) {
+        const copy = entries.slice();
+        // Until a store exists the buffer holds the only values, so rows placed
+        // ahead of it fill only keys a later buffered entry does not replace.
+        buffered = [...copy, ...(buffered ?? [])];
+        (pending ??= []).push((s) => s.hydrateMissing(copy));
+      }
     },
     awaitTransferForms(keys: readonly DataResourceKey[]): void {
       if (inner !== null) inner.awaitTransferForms(keys);
-      else (awaited ??= []).push(...keys);
+      else if (!disposed) {
+        const copy = keys.slice();
+        (pending ??= []).push((s) => s.awaitTransferForms(copy));
+      }
     },
     releaseTransferForms(): void {
       if (inner !== null) inner.releaseTransferForms();
-      else awaited = null;
+      else pending?.push((s) => s.releaseTransferForms());
     },
     run<T>(callback: () => T): T {
       return withDataStore(inner ?? store, callback);
@@ -98,10 +112,12 @@ export function createRootDataStore(host: FigDataStoreHost): FigDataStore {
       return inner?.invalidateDataError(error) ?? false;
     },
     invalidateDataKey(key: DataResourceKey): void {
-      inner?.invalidateDataKey(key);
+      if (inner !== null) inner.invalidateDataKey(key);
+      else pending?.push((s) => s.invalidateDataKey(key));
     },
     invalidateDataPrefix(prefix: DataResourceKey): void {
-      inner?.invalidateDataPrefix(prefix);
+      if (inner !== null) inner.invalidateDataPrefix(prefix);
+      else pending?.push((s) => s.invalidateDataPrefix(prefix));
     },
     areDataDependenciesConsistent(reads: FigDataReads): boolean {
       return inner?.areDataDependenciesConsistent(reads) ?? true;
@@ -123,7 +139,7 @@ export function createRootDataStore(host: FigDataStoreHost): FigDataStore {
       inner?.dispose();
       inner = null;
       buffered = null;
-      awaited = null;
+      pending = null;
     },
     inspectDataEntries() {
       return inner?.inspectDataEntries() ?? [];

@@ -87,6 +87,7 @@ async function runNavigationBlockers(
   broker.pendingAttempt = undefined;
   try {
     for (const blocker of Array.from(broker.blockers)) {
+      if (!broker.blockers.has(blocker)) continue;
       if (await blocker.blockerFn(args)) {
         attempt?.onBlocked();
         return true;

@@ -3166,6 +3166,85 @@ describe("ViewTransition", () => {
       frame.remove();
     }
   });
+
+  it("serializes multiple commits chained behind the same active transition", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    const ownerDocument = document as unknown as MockViewTransitionDocument;
+    const previousStart = ownerDocument.startViewTransition;
+    const resolvers: Array<() => void> = [];
+    const started: number[] = [];
+    const finished: number[] = [];
+    let active = 0;
+    let maxActive = 0;
+
+    ownerDocument.startViewTransition = (update) => {
+      const id = started.length + 1;
+      started.push(id);
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      update();
+      let resolveFinished!: () => void;
+      const done = new Promise<void>((resolve) => {
+        resolveFinished = () => {
+          active -= 1;
+          resolve();
+        };
+      });
+      resolvers.push(resolveFinished);
+      return { finished: done, ready: Promise.resolve() };
+    };
+
+    const startCommit = (id: number) =>
+      viewTransitionHostConfig.commit(
+        container,
+        { interrupt: false, types: [] },
+        () => undefined,
+        () => ({
+          cancelRootSnapshot: false,
+          cancelTransition: false,
+          canceledNames: [],
+        }),
+        () => undefined,
+        () => {
+          finished.push(id);
+        },
+      );
+
+    try {
+      startCommit(1);
+      startCommit(2);
+      startCommit(3);
+
+      expect(started).toEqual([1]);
+      expect(active).toBe(1);
+
+      // Finishing transition 1 wakes both waiters 2 and 3 in the same turn;
+      // waiter 2 acquires the document lock and waiter 3 must re-chain.
+      resolvers[0]!();
+      await waitForHostTurns(4);
+      expect(started).toEqual([1, 2]);
+      expect(finished).toEqual([1]);
+      expect(active).toBe(1);
+      expect(maxActive).toBe(1);
+
+      resolvers[1]!();
+      await waitForHostTurns(4);
+      expect(started).toEqual([1, 2, 3]);
+      expect(finished).toEqual([1, 2]);
+      expect(active).toBe(1);
+      expect(maxActive).toBe(1);
+
+      resolvers[2]!();
+      await waitForHostTurns(4);
+      expect(finished).toEqual([1, 2, 3]);
+      expect(active).toBe(0);
+      expect(maxActive).toBe(1);
+    } finally {
+      ownerDocument.startViewTransition = previousStart;
+      container.remove();
+    }
+  });
 });
 
 function surfaceStyle(container: Element): CSSStyleDeclaration & {

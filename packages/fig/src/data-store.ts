@@ -100,6 +100,8 @@ interface PendingLoad<T> {
   // Errors rejected by streamed holes inside this load's value; allocated
   // lazily on first attribution.
   errors?: WeakSet<object>;
+  // Set when this pending load's preload timer fired while held by a retainer.
+  expired?: boolean;
   promise: Promise<DataRefreshResult<T>>;
   resolve: (result: DataRefreshResult<T>) => void;
   watch?: true;
@@ -253,7 +255,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
         const entry = entryMap.get(key);
         if (entry === undefined) continue;
         const sizeBefore = entry.subscribers.size;
-        clearTimer(entry);
+        clearTimer(entry, true);
         entry.subscribers.add(owner);
         entry.retainers.delete(reads!);
         const changed = entry.subscribers.size !== sizeBefore;
@@ -655,7 +657,9 @@ export function createRendererDataStore<Owner extends object, Lane>(
     reads?: FigDataReads,
   ): TValue {
     const entry = entryFor(resource, args, true);
-    clearTimer(entry, true);
+    // Keep any preload timer armed until commit claims the entry so an
+    // abandoned speculative render does not leak an unclaimed preload.
+    clearTimer(entry);
     if (reads !== undefined) holdDataRead(reads, entry.canonicalKey);
     recordWatchSource(entry, resource, args);
     revalidateIfStale(entry, resource, args);
@@ -865,7 +869,13 @@ export function createRendererDataStore<Owner extends object, Lane>(
   }
 
   function scheduleWatchReconcile(entry: Entry<Owner>): void {
-    if (entry.watchSource === null && entry.watchController === null) return;
+    if (
+      entry.watchSource === null &&
+      entry.watchController === null &&
+      !entry.pending?.expired
+    ) {
+      return;
+    }
     if (pendingWatchReconciles !== null) {
       pendingWatchReconciles.add(entry);
       return;
@@ -884,15 +894,14 @@ export function createRendererDataStore<Owner extends object, Lane>(
       source === null ||
       disposed ||
       host.watchSources !== true ||
-      !hasEntry(entry)
+      !hasEntry(entry) ||
+      entry.status === "rejected"
     ) {
       return false;
     }
     return (
       entry.subscribers.size > 0 ||
-      (source.resource.load === undefined &&
-        entry.status !== "rejected" &&
-        isHeld(entry))
+      (source.resource.load === undefined && isHeld(entry))
     );
   }
 
@@ -902,7 +911,12 @@ export function createRendererDataStore<Owner extends object, Lane>(
     else if (!wanted && entry.watchController !== null) {
       stopWatch(entry, "released");
     }
-    if (!wanted && entry.pending?.watch === true && !isHeld(entry)) {
+    const pending = entry.pending;
+    if (
+      pending !== null &&
+      !isHeld(entry) &&
+      ((!wanted && pending.watch === true) || pending.expired)
+    ) {
       evictEntry(entry, "evicted");
     }
   }
@@ -974,6 +988,7 @@ export function createRendererDataStore<Owner extends object, Lane>(
           entryHasValue(entry) ? null : entry.pending,
           host.getLane(),
         );
+        scheduleWatchReconcile(entry);
       },
       refresh: () =>
         live()
@@ -1192,6 +1207,9 @@ export function createRendererDataStore<Owner extends object, Lane>(
     entry.timer = scheduleStoreTimer(() => {
       entry.timer = null;
       entry.isPreloadTimer = false;
+      if (entry.pending !== null && !entryHasValue(entry)) {
+        entry.pending.expired = true;
+      }
       // At most one applies: a pending entry is never inactive.
       scheduleInactiveCleanup(entry);
       abortOrphanedLoad(entry);
@@ -1362,6 +1380,7 @@ function clearTimer<Owner extends object>(
   entry: Entry<Owner>,
   clearPreload = false,
 ): void {
+  if (clearPreload && entry.pending !== null) entry.pending.expired = false;
   if (entry.timer === null || (entry.isPreloadTimer && !clearPreload)) return;
   clearTimeout(entry.timer);
   entry.timer = null;

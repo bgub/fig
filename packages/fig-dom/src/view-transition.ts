@@ -90,6 +90,13 @@ function commitViewTransition(
 
   const run = (): void => {
     if (interrupted) return;
+    // Coordinate per document on every attempt: when multiple commits chain
+    // behind the same active transition, the first waiter acquires the lock
+    // and later waiters re-chain behind it instead of running concurrently.
+    if (coordinateActiveViewTransition(owner, options.interrupt, run)) {
+      chained = true;
+      return;
+    }
     prepareSnapshot();
     try {
       const update = () => {
@@ -176,11 +183,6 @@ function commitViewTransition(
   // suspend hook), so for fig-dom this chain is a fallback for renderers that
   // wire commit without suspend — chaining freezes the root until the previous
   // animation settles or times out; parking keeps rendering live.
-  if (coordinateActiveViewTransition(owner, options.interrupt, run)) {
-    chained = true;
-    return { interrupt };
-  }
-
   run();
   if (!captureReleased) return { interrupt };
   return didMutate && "committed";
