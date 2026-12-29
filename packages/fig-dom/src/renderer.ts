@@ -58,6 +58,10 @@ export function isDocumentShellName(name: string): boolean {
   return name === "html" || name === "head" || name === "body";
 }
 
+function hasOnlyText({ firstChild }: Element): boolean {
+  return firstChild?.nodeType === 3 && firstChild.nextSibling === null;
+}
+
 const initialUpdate = { initial: true };
 const newInstance = { initial: true, root: null };
 
@@ -93,7 +97,11 @@ export const hostConfig: HostConfig<Container, Element, TextLike> = {
   finalizeInitialInstance: (instance, props, type) =>
     setInitialProps(instance, type, props, newInstance),
   setTextContent: (instance, text) => {
-    if (instance.textContent !== text) instance.textContent = text;
+    // Changing the text node in place avoids replacing it.
+    if (text !== "" && hasOnlyText(instance))
+      setTextNodeValue(instance.firstChild as Text, text);
+    else if (instance.firstChild !== null || text !== "")
+      instance.textContent = text;
   },
   resolveSingletonInstance: documentSingleton,
   acquireSingletonInstance: (instance, props) => {

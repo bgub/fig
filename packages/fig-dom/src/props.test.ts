@@ -1,7 +1,7 @@
 import { createElement } from "@bgub/fig";
 import { describe, expect, it } from "vitest";
 import { createRoot, flushSync, on } from "./index.ts";
-import { FakeElement, installFakeDocument } from "./test-utils.ts";
+import { FakeElement, FakeText, installFakeDocument } from "./test-utils.ts";
 
 installFakeDocument();
 
@@ -743,5 +743,23 @@ describe("@bgub/fig-dom props", () => {
 
     flushSync(() => root.render(createElement("div", { id: "a" })));
     expect(Object.keys(div.attributes)).toEqual(["id"]);
+  });
+
+  it("updates single-text content in place without replacing the text node", () => {
+    const container = new FakeElement("root");
+    const root = createRoot(container as unknown as Element);
+
+    flushSync(() => root.render(createElement("p", null, "first")));
+    const p = container.childNodes[0] as FakeElement;
+    const textNode = p.firstChild as FakeText;
+    expect(textNode).toBeInstanceOf(FakeText);
+    expect(textNode.nodeValue).toBe("first");
+
+    flushSync(() => root.render(createElement("p", null, "second")));
+    expect(p.firstChild).toBe(textNode);
+    expect(textNode.nodeValue).toBe("second");
+
+    flushSync(() => root.render(createElement("p", null, "")));
+    expect(p.childNodes).toEqual([]);
   });
 });
