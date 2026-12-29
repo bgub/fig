@@ -81,7 +81,9 @@
       "dependsOn": ["//#lint:fix"],
       "cache": false
     },
-    "//#test:bench": {},
+    "//#test:bench": {
+      "dependsOn": ["@bgub/fig-reconciler#build", "@bgub/fig-server#build"]
+    },
     "//#test:release": {
       "dependsOn": ["@bgub/fig-tanstack-start#build"]
     }
