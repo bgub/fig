@@ -584,11 +584,12 @@ it("flushes pending resets before synchronous setValue/edit and updates DOM valu
   changes.length = 0;
 
   // Synchronous form.reset() + setValue(0.3) updates input.value immediately (before async render).
-  form.reset();
-  api.setValue(0.3);
-  expect(input.value).toBe("0.3");
-  expect(changes).toEqual([0.3]);
-  await act(() => {});
+  await act(() => {
+    form.reset();
+    api.setValue(0.3);
+    expect(input.value).toBe("0.3");
+    expect(changes).toEqual([0.3]);
+  });
   expect(input.value).toBe("0.3");
   expect(host.querySelector("output")!.textContent).toBe("0.3");
 
