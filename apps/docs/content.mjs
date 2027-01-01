@@ -146,12 +146,35 @@ function markdownPath(path) {
   return path === "/" ? "/index.md" : path + ".md";
 }
 
+const siteSources = new Map();
+for (const [file, page] of sources) {
+  const url = route(page);
+  siteSources.set(url, [file, page]);
+  siteSources.set(markdownPath(url), [file, page]);
+}
+
 // HTML links stay on the site. Agent-facing Markdown needs absolute URLs.
 function resolveLink(file, href, links) {
   const [path, hash] = href.split("#");
+  const fragment = hash ? "#" + hash : "";
   if (path === site + "/components")
-    return { html: "/components", markdown: "{{origin}}/components" };
-  if (path === skill) return { markdown: rawSkill };
+    return {
+      html: "/components" + fragment,
+      markdown: "{{origin}}/components" + fragment,
+    };
+  if (path === skill) return { markdown: rawSkill + fragment };
+  if (path === site || path.startsWith(site + "/")) {
+    const pathname = path === site ? "/" : path.slice(site.length);
+    const matched = siteSources.get(pathname);
+    if (!matched) return {};
+    const [target, dest] = matched;
+    if (hash) links.push({ file, target, hash });
+    const url = route(dest);
+    return {
+      html: url + fragment,
+      markdown: "{{origin}}" + markdownPath(url) + fragment,
+    };
+  }
   if (path.startsWith("https://") && !path.startsWith(repo)) return {};
 
   const target = path.startsWith(repo)
@@ -159,7 +182,6 @@ function resolveLink(file, href, links) {
     : path
       ? resolve(dirname(file), path)
       : file;
-  const fragment = hash ? "#" + hash : "";
   if (
     (target === demoDir || target.startsWith(demoDir + "/")) &&
     existsSync(target)
@@ -173,6 +195,18 @@ function resolveLink(file, href, links) {
       relative +
       fragment;
     return { html: url, markdown: url };
+  }
+
+  if (target.endsWith(".md.in")) {
+    throw Error(
+      "Template link in " +
+        file +
+        ": " +
+        href +
+        " (link to the canonical rendered Markdown URL under " +
+        site +
+        " instead)",
+    );
   }
 
   const dest = sources.get(target);

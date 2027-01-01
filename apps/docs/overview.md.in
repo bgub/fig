@@ -4,7 +4,7 @@ Fig is a smaller, React-inspired UI runtime with the same core programming model
 
 In a [minimal interactive example](https://github.com/bgub/fig#bundle-size), Fig’s gzipped client bundle was 51% smaller than React’s.
 
-[Getting started with Fig TanStack Start](./getting-started.md.in)
+[Getting started with Fig TanStack Start](https://fig.bgub.dev/getting-started.md)
 
 ## Work with the browser
 

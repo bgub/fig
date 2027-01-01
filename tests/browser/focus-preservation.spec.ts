@@ -934,3 +934,65 @@ for (const phase of ["bind", "before-layout", "before-paint"] as const) {
     });
   }
 }
+
+test("retains focused SSR toggle button across hydration and Space then Enter activation", async ({
+  page,
+}) => {
+  await page.evaluate(() => window.focusFixture.renderBookmarkHtml());
+  const bookmark = page.locator("#bookmark");
+  const status = page.locator("#bookmark-status");
+
+  await expect(bookmark).toHaveText("Bookmark");
+  await expect(bookmark).toHaveAttribute("aria-pressed", "false");
+  await expect(status).toHaveText("unsaved");
+
+  const original = await bookmark.elementHandle();
+  if (original === null) throw new Error("Expected SSR bookmark button.");
+  await bookmark.focus();
+  await expect(bookmark).toBeFocused();
+
+  await page.evaluate(() => window.focusFixture.hydrateBookmark());
+
+  expect(
+    await page.evaluate(() => window.focusFixture.hydrationErrors),
+  ).toEqual([]);
+  expect(
+    await original.evaluate(
+      (element) =>
+        element.isConnected &&
+        element === document.getElementById("bookmark") &&
+        element === document.activeElement,
+    ),
+  ).toBe(true);
+  await expect(bookmark).toBeFocused();
+  await expect(bookmark).toHaveAttribute("aria-pressed", "false");
+  await expect(status).toHaveText("unsaved");
+
+  await page.keyboard.press("Space");
+  await expect(bookmark).toHaveAttribute("aria-pressed", "true");
+  await expect(bookmark).toHaveText("Bookmarked");
+  await expect(status).toHaveText("saved");
+  expect(
+    await original.evaluate(
+      (element) =>
+        element.isConnected &&
+        element === document.getElementById("bookmark") &&
+        element === document.activeElement,
+    ),
+  ).toBe(true);
+  await expect(bookmark).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await expect(bookmark).toHaveAttribute("aria-pressed", "false");
+  await expect(bookmark).toHaveText("Bookmark");
+  await expect(status).toHaveText("unsaved");
+  expect(
+    await original.evaluate(
+      (element) =>
+        element.isConnected &&
+        element === document.getElementById("bookmark") &&
+        element === document.activeElement,
+    ),
+  ).toBe(true);
+  await expect(bookmark).toBeFocused();
+});
